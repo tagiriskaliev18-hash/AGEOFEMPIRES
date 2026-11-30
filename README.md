@@ -1,12 +1,12 @@
-# AGEOFEMPIRES — Age of Empires III: Remastered (Demo)
+# AGEOFEMPIRES — Age of Empires III: Remastered (Native 3D `.exe` Demo)
 
-Проект полноценной переделки **Age of Empires**. Первый этап — урезанная играбельная демо-версия в стиле **Age of Empires III: Definitive Edition** полностью в собственной реализации (`aoe3-demo/`).
+Проект полноценной переделки **Age of Empires**. Первый этап — урезанная играбельная 3D-демо в стиле **Age of Empires III: Definitive Edition**, написанная на нативном **C++20 + OpenGL 3.3 + Win32 API + WinMM** (`native-aoe3/`), **без браузера, Electron и сторонних DLL**.
 
-## Быстрый запуск демо (`aoe3-demo/`)
+## Быстрый запуск на Windows (`.exe`)
 
-1. Откройте [`aoe3-demo/Play_AoE3_Demo.html`](aoe3-demo/Play_AoE3_Demo.html) в любом браузере (Chrome / Edge / Firefox) **или** запустите [`aoe3-demo/Launch_AoE3_Demo.bat`](aoe3-demo/Launch_AoE3_Demo.bat) на Windows.
-2. Установка сторонних библиотек и движков не требуется — игра полностью автономна.
-3. Подробное описание механик, управления и архитектуры модулей — в [`aoe3-demo/README.md`](aoe3-demo/README.md).
+1. Скачайте и запустите двойным кликом готовый файл **`AGEOFEMPIRES_Demo.exe`** (`native-aoe3/build/AGEOFEMPIRES_Demo.exe` или из раздела **Releases** на GitHub).
+2. Приложение полностью автономно (~705 КБ, зависит только от системных библиотек Windows: `KERNEL32.dll`, `USER32.dll`, `GDI32.dll`, `OPENGL32.dll`, `WINMM.dll`).
+3. Подробное описание механик, управления и сборки из исходников — в [`native-aoe3/README.md`](native-aoe3/README.md).
 
 ---
 

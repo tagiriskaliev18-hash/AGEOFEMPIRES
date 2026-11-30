@@ -1,5 +1,7 @@
 # Build artifacts
 build/
+game/dist/
+node_modules/
 *.o
 *.obj
 *.pdb

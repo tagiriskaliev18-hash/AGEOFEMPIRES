@@ -1,0 +1,4712 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { BUILDINGS } from '../data/buildings.ts';
+import { BRUSH_POWERS, getBuildingModelPath } from '../data/civs.ts';
+import { JapaneseBuildings } from './JapaneseBuildings.ts';
+import type {
+  AnimalEntity,
+  BrushPowerId,
+  BuildingEntity,
+  BuildingKind,
+  CivId,
+  FogState,
+  ResourceNode,
+  SimSnapshot,
+  TeamId,
+  UnitAnimState,
+  UnitEntity,
+} from '../data/types.ts';
+import { UNITS } from '../data/units.ts';
+import {
+  AssetManager,
+  SCAFFOLDING_MODEL_PATH,
+  type LoadProgressCallback,
+  type OutlineHighlightMode,
+} from './AssetManager.ts';
+import { CameraController } from './CameraController.ts';
+import { TerrainRenderer, type FogLike, type TerrainMapLike } from './TerrainRenderer.ts';
+import { VfxSystem } from './VfxSystem.ts';
+import { WaterRenderer } from './WaterRenderer.ts';
+
+export type PickEntityType = 'unit' | 'building' | 'resource' | 'animal';
+
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
+export type TimeOfDayPhase = 'dawn' | 'day' | 'sunset' | 'night';
+
+export interface TimeOfDayState {
+  phase: TimeOfDayPhase;
+  dayTime: number;
+  comicIntensity: number;
+  nightFactor: number;
+  autoCycle: boolean;
+}
+
+export interface PickResult {
+  type: PickEntityType;
+  id: number;
+  point: THREE.Vector3;
+}
+
+export interface HoverTarget {
+  type: 'unit' | 'building';
+  id: number;
+}
+
+interface EntityOutlineEntry {
+  outline: THREE.Mesh;
+  baseMat: THREE.MeshBasicMaterial;
+  isFoliage: boolean;
+  foliageMap: THREE.Texture | null;
+  swayWind: boolean;
+  isPropOutline: boolean;
+}
+
+type VillagerPropKey =
+  | 'Tool_Axe'
+  | 'Tool_Pick'
+  | 'Tool_Hammer'
+  | 'Tool_Hoe'
+  | 'Tool_Knife'
+  | 'Carry_Wood'
+  | 'Carry_Ore'
+  | 'Carry_Grain';
+
+const VILLAGER_PROP_KEYS: readonly VillagerPropKey[] = [
+  'Tool_Axe',
+  'Tool_Pick',
+  'Tool_Hammer',
+  'Tool_Hoe',
+  'Tool_Knife',
+  'Carry_Wood',
+  'Carry_Ore',
+  'Carry_Grain',
+];
+
+interface UnitMeshMaterialEntry {
+  mesh: THREE.Mesh;
+  normalMaterial: THREE.Material | THREE.Material[];
+  flashMaterial: THREE.Material | THREE.Material[];
+}
+
+interface UnitVisual {
+  id: number;
+  kind: UnitEntity['kind'];
+  team: TeamId;
+  group: THREE.Group;
+  modelRoot: THREE.Object3D;
+  baseScale: number;
+  mixer: THREE.AnimationMixer;
+  actions: Map<UnitAnimState, THREE.AnimationAction>;
+  activeAction: THREE.AnimationAction | null;
+  currentState: UnitAnimState | null;
+  pendingAnimationDt: number;
+  lastAttackSeq: number;
+  isFlashing: boolean;
+  meshMaterials: UnitMeshMaterialEntry[];
+  props: Record<VillagerPropKey, THREE.Object3D[]>;
+  hasVillagerProps: boolean;
+  selectionRing: THREE.Mesh;
+  baseRingScale: number;
+  selectionCrest: THREE.Mesh;
+  crestBaseY: number;
+  outlineEntries: EntityOutlineEntry[];
+  highlightState: OutlineHighlightMode | null;
+  outlineLodVisible: boolean;
+  hpBarGroup: THREE.Group;
+  hpFill: THREE.Mesh;
+  hpFillMat: THREE.MeshBasicMaterial;
+  x: number;
+  y: number;
+  z: number;
+  rotation: number;
+  dustTimer: number;
+}
+
+interface BuildingVisual {
+  id: number;
+  kind: BuildingKind;
+  team: TeamId;
+  civ: CivId;
+  group: THREE.Group;
+  modelRoot: THREE.Object3D;
+  modelHeight: number;
+  scaffoldingRoot: THREE.Object3D;
+  selectionRing: THREE.Mesh;
+  baseRingScale: number;
+  cornerBrackets: THREE.Mesh;
+  outlineEntries: EntityOutlineEntry[];
+  highlightState: OutlineHighlightMode | null;
+  outlineLodVisible: boolean;
+  hpBarGroup: THREE.Group;
+  hpFill: THREE.Mesh;
+  hpFillMat: THREE.MeshBasicMaterial;
+  rallyGroup: THREE.Group;
+  rallyFlag: THREE.Mesh;
+  rallyLine: THREE.Line;
+  smokeTimer: number;
+}
+
+interface ResourceBatch {
+  kind: ResourceNode['kind'];
+  meshes: Array<{
+    instancedMesh: THREE.InstancedMesh;
+    outlineMesh?: THREE.InstancedMesh;
+    localMatrix: THREE.Matrix4;
+  }>;
+  instanceIds: number[];
+}
+
+interface ResourceSlot {
+  id: number;
+  kind: ResourceNode['kind'];
+  batchIndex: number;
+  baseMatrix: THREE.Matrix4;
+  visibleInMesh: boolean;
+  depleted: boolean;
+}
+
+type TreeResourceKind = 'tree_sakura' | 'tree_bamboo' | 'tree_maple' | 'tree_pine';
+
+interface FallingTreeVisual {
+  kind: TreeResourceKind;
+  group: THREE.Group;
+  modelRoot: THREE.Object3D;
+  resourceId: number | null;
+}
+
+type AnimalAnimState = AnimalEntity['animState'];
+
+interface AnimalVisual {
+  id: number;
+  kind: AnimalEntity['kind'];
+  team: TeamId | null;
+  group: THREE.Group;
+  modelRoot: THREE.Object3D;
+  mixer: THREE.AnimationMixer;
+  actions: Map<AnimalAnimState, THREE.AnimationAction>;
+  activeAction: THREE.AnimationAction | null;
+  currentState: AnimalAnimState | null;
+  pendingAnimationDt: number;
+  sunDiscHalo: THREE.Group | null;
+  sparkleTimer: number;
+  x: number;
+  y: number;
+  z: number;
+  rotation: number;
+}
+
+interface ValleyCrane {
+  root: THREE.Group;
+  leftWing: THREE.Group;
+  rightWing: THREE.Group;
+  centerX: number;
+  centerZ: number;
+  radiusX: number;
+  radiusZ: number;
+  altitude: number;
+  speed: number;
+  phase: number;
+  flapOffset: number;
+}
+
+interface SakuraPetalSlot {
+  relX: number;
+  y: number;
+  relZ: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  spinX: number;
+  spinY: number;
+  spinZ: number;
+  flutterPhase: number;
+  scale: number;
+}
+
+interface KaguraFireflySlot {
+  anchorX: number;
+  anchorY: number;
+  anchorZ: number;
+  radius: number;
+  heightOffset: number;
+  speed: number;
+  phase: number;
+  bobPhase: number;
+  baseScale: number;
+}
+
+const RESOURCE_MODEL_PATHS: Record<ResourceNode['kind'], string> = {
+  tree_sakura: 'models/tree_sakura.glb',
+  tree_bamboo: 'models/tree_bamboo.glb',
+  tree_maple: 'models/tree_maple.glb',
+  tree_pine: 'models/tree_pine.glb',
+  gold_mine: 'models/res_gold_mine.glb',
+  stone_mine: 'models/res_stone_mine.glb',
+  berry_bush: 'models/res_berry_bush.glb',
+};
+
+const ANIMAL_MODEL_PATHS: Record<AnimalEntity['kind'], string> = {
+  deer: 'models/animal_deer.glb',
+  fox: 'models/animal_fox.glb',
+  amaterasu_wolf: 'models/animal_amaterasu_wolf.glb',
+};
+
+const DRUM_BRIDGE_PATH = 'models/prop_drum_bridge.glb';
+const TORII_GATE_PATH = 'models/prop_torii_gate.glb';
+const STONE_LANTERN_PATH = 'models/prop_stone_lantern.glb';
+const JIZO_SHRINE_PATH = 'models/prop_jizo_shrine.glb';
+const CHOCHIN_STAND_PATH = 'models/prop_chochin_stand.glb';
+
+const DAY_CYCLE_DURATION = 180;
+const KAGURA_FIREFLY_COUNT = 96;
+const PHASE_DAY_TIME: Record<TimeOfDayPhase, number> = {
+  dawn: 0.135,
+  day: 0.40,
+  sunset: 0.69,
+  night: 0.91,
+};
+
+const UNIT_ANIM_FALLBACKS: Record<UnitAnimState, UnitAnimState[]> = {
+  Idle: ['Idle'],
+  Walk: ['Walk', 'Run', 'Idle'],
+  Run: ['Run', 'Walk', 'Idle'],
+  Attack: ['Attack', 'Attack2', 'Chop', 'Idle'],
+  Attack2: ['Attack2', 'Attack', 'Chop', 'Idle'],
+  Chop: ['Chop', 'Attack', 'Build', 'Idle'],
+  Mine: ['Mine', 'Chop', 'Attack', 'Idle'],
+  Farm: ['Farm', 'Build', 'Chop', 'Idle'],
+  Forage: ['Forage', 'Farm', 'Chop', 'Idle'],
+  Butcher: ['Butcher', 'Chop', 'Attack', 'Idle'],
+  Build: ['Build', 'Chop', 'Attack', 'Idle'],
+  Carry: ['Carry', 'Walk', 'Run', 'Idle'],
+  Death: ['Death'],
+};
+
+const ANIMAL_ANIM_FALLBACKS: Record<AnimalAnimState, AnimalAnimState[]> = {
+  Idle: ['Idle'],
+  Walk: ['Walk', 'Run', 'Idle'],
+  Run: ['Run', 'Walk', 'Idle'],
+  Attack: ['Attack', 'Run', 'Idle'],
+  Death: ['Death'],
+};
+
+const MAX_CONTACT_SHADOWS = 512;
+const SHADOW_FRUSTUM_HALF = 34;
+const SAKURA_PETAL_COUNT = 240;
+const SAKURA_BOX_SPAN = 76;
+
+function isTreeResourceKind(kind: ResourceNode['kind']): kind is TreeResourceKind {
+  return (
+    kind === 'tree_sakura' ||
+    kind === 'tree_bamboo' ||
+    kind === 'tree_maple' ||
+    kind === 'tree_pine'
+  );
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function hashId(id: number, salt: number): number {
+  let x = (id * 73856093) ^ (salt * 19349663);
+  x = ((x >>> 16) ^ x) * 0x45d9f3b;
+  x = ((x >>> 16) ^ x) * 0x45d9f3b;
+  x = (x >>> 16) ^ x;
+  return (x >>> 0) / 4294967296;
+}
+
+function createSeededRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function addVertexColors(geo: THREE.BufferGeometry, bottomHex: number, topHex: number): THREE.BufferGeometry {
+  const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
+  if (geo.index) geo.dispose();
+  if (!nonIndexed.attributes.normal) nonIndexed.computeVertexNormals();
+  const pos = nonIndexed.attributes.position as THREE.BufferAttribute;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const span = Math.max(0.001, maxY - minY);
+  const cBot = new THREE.Color(bottomHex);
+  const cTop = new THREE.Color(topHex);
+  const tmp = new THREE.Color();
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const t = clamp((pos.getY(i) - minY) / span, 0, 1);
+    tmp.copy(cBot).lerp(cTop, t);
+    colors[i * 3] = tmp.r;
+    colors[i * 3 + 1] = tmp.g;
+    colors[i * 3 + 2] = tmp.b;
+  }
+  nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  if (nonIndexed.attributes.uv) {
+    nonIndexed.deleteAttribute('uv');
+  }
+  return nonIndexed;
+}
+
+interface TaperedBladeOptions {
+  baseWidth: number;
+  height: number;
+  yaw: number;
+  outTilt: number;
+  arch: number;
+  radialOffset?: number;
+  yOffset?: number;
+  segments?: number;
+  baseHex: number;
+  midHex: number;
+  tipHex: number;
+}
+
+/**
+ * Builds a single curved, calligraphic tapered grass/petal/reed blade whose width
+ * narrows smoothly to zero at a sharp pointed tip (zero rectangular quads).
+ */
+function createTaperedBladeGeometry(opts: TaperedBladeOptions): THREE.BufferGeometry {
+  const segs = Math.max(2, opts.segments ?? 4);
+  const r0 = opts.radialOffset ?? 0;
+  const y0 = opts.yOffset ?? 0;
+  const cosY = Math.cos(opts.yaw);
+  const sinY = Math.sin(opts.yaw);
+  // Lateral direction perpendicular to blade radial axis in XZ
+  const latX = -sinY;
+  const latZ = cosY;
+
+  const cBase = new THREE.Color(opts.baseHex);
+  const cMid = new THREE.Color(opts.midHex);
+  const cTip = new THREE.Color(opts.tipHex);
+  const tmpColor = new THREE.Color();
+
+  const positions: number[] = [];
+  const colors: number[] = [];
+
+  const sampleColor = (t: number): THREE.Color => {
+    if (t <= 0.55) {
+      return tmpColor.copy(cBase).lerp(cMid, t / 0.55);
+    }
+    return tmpColor.copy(cMid).lerp(cTip, (t - 0.55) / 0.45);
+  };
+
+  const ringPoint = (t: number, side: -1 | 0 | 1): [number, number, number] => {
+    const w = side === 0 ? 0 : opts.baseWidth * Math.pow(Math.max(0, 1 - t), 1.18);
+    const r = r0 + opts.outTilt * t + opts.arch * t * t;
+    const y = y0 + opts.height * t * (1 - 0.1 * Math.abs(opts.arch) * t);
+    const halfW = w * 0.5 * side;
+    return [r * cosY + latX * halfW, y, r * sinY + latZ * halfW];
+  };
+
+  const pushTri = (
+    p0: [number, number, number],
+    c0: THREE.Color,
+    p1: [number, number, number],
+    c1: THREE.Color,
+    p2: [number, number, number],
+    c2: THREE.Color,
+  ): void => {
+    positions.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]);
+    colors.push(c0.r, c0.g, c0.b, c1.r, c1.g, c1.b, c2.r, c2.g, c2.b);
+  };
+
+  for (let i = 0; i < segs; i++) {
+    const t0 = i / segs;
+    const t1 = (i + 1) / segs;
+    const l0 = ringPoint(t0, -1);
+    const r0Pt = ringPoint(t0, 1);
+    const col0 = sampleColor(t0).clone();
+    const col1 = sampleColor(t1).clone();
+
+    if (i === segs - 1) {
+      // Pointed calligraphic tip (width -> 0)
+      const tip = ringPoint(t1, 0);
+      pushTri(l0, col0, r0Pt, col0, tip, col1);
+    } else {
+      const l1 = ringPoint(t1, -1);
+      const r1 = ringPoint(t1, 1);
+      pushTri(l0, col0, r0Pt, col0, r1, col1);
+      pushTri(l0, col0, r1, col1, l1, col1);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * 5 curved, slender pointed grass blades radiating naturally (0.35..0.75m) with
+ * dark emerald base fading to bright spring tip.
+ */
+function createGrassTuftGeometry(): THREE.BufferGeometry {
+  const blades: Array<{ h: number; w: number; yaw: number; tilt: number; arch: number; rOff: number }> = [
+    { h: 0.38, w: 0.058, yaw: 0.18, tilt: 0.11, arch: 0.08, rOff: 0.03 },
+    { h: 0.56, w: 0.068, yaw: 1.44, tilt: 0.13, arch: 0.11, rOff: 0.02 },
+    { h: 0.72, w: 0.072, yaw: 2.71, tilt: 0.08, arch: 0.13, rOff: 0.01 },
+    { h: 0.45, w: 0.060, yaw: 3.96, tilt: 0.14, arch: 0.09, rOff: 0.03 },
+    { h: 0.64, w: 0.066, yaw: 5.22, tilt: 0.10, arch: 0.12, rOff: 0.02 },
+  ];
+  const parts = blades.map((b) =>
+    createTaperedBladeGeometry({
+      baseWidth: b.w,
+      height: b.h,
+      yaw: b.yaw,
+      outTilt: b.tilt,
+      arch: b.arch,
+      radialOffset: b.rOff,
+      segments: 4,
+      baseHex: 0x0c2414,
+      midHex: 0x4ca33d,
+      tipHex: 0xa4eb5e,
+    }),
+  );
+  const merged = mergeGeometries(parts)!;
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+/**
+ * Slender delicate tapered stem + basal leaves + 6-petal star Higanbana spider lily crown
+ * with vertex color gradient and soft sumi-ink petal tips.
+ */
+function createHiganbanaFlowerGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  // Crossed slender tapered stem (two perpendicular 3-segment tapered ribbons, width -> 0 at crown)
+  for (let s = 0; s < 2; s++) {
+    parts.push(
+      createTaperedBladeGeometry({
+        baseWidth: 0.026,
+        height: 0.53,
+        yaw: s * (Math.PI * 0.5) + 0.25,
+        outTilt: 0.02,
+        arch: 0.015,
+        segments: 3,
+        baseHex: 0x184522,
+        midHex: 0x3b7634,
+        tipHex: 0x629b44,
+      }),
+    );
+  }
+  // Two slender basal grass leaves
+  parts.push(
+    createTaperedBladeGeometry({
+      baseWidth: 0.042,
+      height: 0.27,
+      yaw: 0.8,
+      outTilt: 0.12,
+      arch: 0.08,
+      radialOffset: 0.01,
+      segments: 3,
+      baseHex: 0x174420,
+      midHex: 0x428f39,
+      tipHex: 0x87d454,
+    }),
+    createTaperedBladeGeometry({
+      baseWidth: 0.038,
+      height: 0.22,
+      yaw: 3.7,
+      outTilt: 0.11,
+      arch: 0.07,
+      radialOffset: 0.01,
+      segments: 3,
+      baseHex: 0x174420,
+      midHex: 0x428f39,
+      tipHex: 0x87d454,
+    }),
+  );
+
+  // 6 radiating star-petals at stem crown with crimson -> vermilion -> soft sumi-ink tip
+  for (let k = 0; k < 6; k++) {
+    const yaw = (k * Math.PI) / 3;
+    parts.push(
+      createTaperedBladeGeometry({
+        baseWidth: 0.032,
+        height: 0.055,
+        yaw,
+        outTilt: 0.145,
+        arch: -0.055,
+        radialOffset: 0.006,
+        yOffset: 0.51,
+        segments: 3,
+        baseHex: 0xa61826,
+        midHex: 0xf43b4c,
+        tipHex: 0x3b0e18,
+      }),
+    );
+  }
+  // 5 delicate arching stamens rising from the spider-lily crown
+  for (let k = 0; k < 5; k++) {
+    const yaw = (k * Math.PI * 2) / 5 + 0.31;
+    parts.push(
+      createTaperedBladeGeometry({
+        baseWidth: 0.011,
+        height: 0.135,
+        yaw,
+        outTilt: 0.075,
+        arch: 0.04,
+        radialOffset: 0.005,
+        yOffset: 0.52,
+        segments: 3,
+        baseHex: 0xc92234,
+        midHex: 0xff6b7c,
+        tipHex: 0x47121e,
+      }),
+    );
+  }
+
+  const merged = mergeGeometries(parts)!;
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+function createPaintedEnsoRingTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+
+  ctx.clearRect(0, 0, size, size);
+  const radial = ctx.createRadialGradient(c, c, size * 0.28, c, c, size * 0.49);
+  radial.addColorStop(0.0, 'rgba(255, 224, 110, 0.0)');
+  radial.addColorStop(0.62, 'rgba(255, 224, 110, 0.14)');
+  radial.addColorStop(0.84, 'rgba(255, 232, 136, 0.28)');
+  radial.addColorStop(1.0, 'rgba(255, 224, 110, 0.0)');
+  ctx.fillStyle = radial;
+  ctx.fillRect(0, 0, size, size);
+
+  for (let pass = 0; pass < 3; pass++) {
+    const steps = 80;
+    for (let i = 0; i < steps; i++) {
+      const t = i / steps;
+      const a0 = -Math.PI * 0.85 + t * Math.PI * 1.94;
+      const a1 = a0 + (Math.PI * 1.94) / steps + 0.02;
+      const r = size * (0.43 + (pass - 1) * 0.011 + Math.sin(t * 8.0) * 0.004);
+      const width = size * (0.042 * Math.sin(t * Math.PI) + 0.014) * (pass === 1 ? 1.0 : 0.55);
+      ctx.strokeStyle = pass === 1 ? 'rgba(255, 246, 212, 0.96)' : 'rgba(255, 210, 92, 0.55)';
+      ctx.lineWidth = Math.max(2, width);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(c, c, r, a0, a1);
+      ctx.stroke();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const NOOP_INDICATOR_RAYCAST = (): void => {};
+const ALLY_GOLD_COLOR = new THREE.Color(0xffe166);
+const ALLY_JADE_COLOR = new THREE.Color(0x68f59a);
+
+/**
+ * Generates a 256x256 hand-painted Japanese calligraphic Ensō (円相) brush circle.
+ * Uses pure white/bright ivory strokes with a crisp dark sumi-e outer shadow border
+ * so material.color tints richly while staying razor-sharp on sunlit grass.
+ */
+function createCalligraphicEnsoTexture(variant: 'selected' | 'hover'): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+
+  if (variant === 'selected') {
+    // Subtle luminous aura behind the brush ring
+    const radial = ctx.createRadialGradient(c, c, size * 0.3, c, c, size * 0.49);
+    radial.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+    radial.addColorStop(0.65, 'rgba(255, 255, 255, 0.14)');
+    radial.addColorStop(0.84, 'rgba(255, 255, 255, 0.28)');
+    radial.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = radial;
+    ctx.fillRect(0, 0, size, size);
+
+    const startA = -Math.PI * 0.84;
+    const spanA = Math.PI * 1.84;
+    const steps = 96;
+
+    // 1. Crisp sumi-e ink shadow border underneath for contrast on bright grass
+    ctx.lineCap = 'round';
+    for (let i = 0; i < steps; i++) {
+      const t = i / steps;
+      const a0 = startA + t * spanA;
+      const a1 = a0 + spanA / steps + 0.025;
+      const wobble = Math.sin(t * 9.0) * 0.0045 + Math.cos(t * 17.0) * 0.002;
+      const r = size * (0.405 + wobble);
+      const taper = Math.sin(Math.pow(t, 0.72) * Math.PI);
+      const w = size * (0.044 * taper + 0.016);
+      ctx.strokeStyle = 'rgba(14, 11, 16, 0.88)';
+      ctx.lineWidth = Math.max(3, w + 4.5);
+      ctx.beginPath();
+      ctx.arc(c, c, r, a0, a1);
+      ctx.stroke();
+    }
+
+    // 2. Main bold tapered calligraphic brush stroke
+    for (let i = 0; i < steps; i++) {
+      const t = i / steps;
+      const a0 = startA + t * spanA;
+      const a1 = a0 + spanA / steps + 0.022;
+      const wobble = Math.sin(t * 9.0) * 0.0045 + Math.cos(t * 17.0) * 0.002;
+      const r = size * (0.405 + wobble);
+      const taper = Math.sin(Math.pow(t, 0.72) * Math.PI);
+      const w = size * (0.042 * taper + 0.011);
+      const alpha = t < 0.85 ? 0.98 : 0.98 - (t - 0.85) * 2.2;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${Math.max(0.28, alpha).toFixed(3)})`;
+      ctx.lineWidth = Math.max(2, w);
+      ctx.beginPath();
+      ctx.arc(c, c, r, a0, a1);
+      ctx.stroke();
+    }
+
+    // 3. Bristled dry-brush tail hair streaks trailing from the Ensō opening
+    const tailStart = startA + spanA * 0.82;
+    const tailSpan = spanA * 0.25;
+    for (let b = 0; b < 5; b++) {
+      const radialOffset = (b - 2) * 0.0085;
+      const bristleSteps = 22;
+      for (let i = 0; i < bristleSteps; i++) {
+        const t = i / bristleSteps;
+        const a0 = tailStart + t * tailSpan;
+        const a1 = a0 + tailSpan / bristleSteps + 0.015;
+        const r = size * (0.405 + radialOffset + Math.sin(t * 6.0 + b) * 0.003);
+        const alpha = (1.0 - t) * (b % 2 === 0 ? 0.78 : 0.48);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${Math.max(0.05, alpha).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.2, (1.0 - t * 0.75) * 2.8);
+        ctx.beginPath();
+        ctx.arc(c, c, r, a0, a1);
+        ctx.stroke();
+      }
+    }
+
+    // 4. 4 subtle cardinal Kamon diamond ticks
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2;
+      const dist = size * 0.452;
+      const dx = c + Math.cos(ang) * dist;
+      const dy = c + Math.sin(ang) * dist;
+      ctx.save();
+      ctx.translate(dx, dy);
+      ctx.rotate(ang + Math.PI / 4);
+      ctx.fillStyle = 'rgba(14, 11, 16, 0.92)';
+      ctx.fillRect(-7.5, -7.5, 15, 15);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
+      ctx.fillRect(-4.5, -4.5, 9, 9);
+      ctx.restore();
+    }
+  } else {
+    // Hover preview: lighter dashed calligraphic brush ring
+    const dashCount = 10;
+    const slotAngle = (Math.PI * 2) / dashCount;
+    const dashSpan = slotAngle * 0.56;
+    const segs = 12;
+
+    ctx.lineCap = 'round';
+    for (let d = 0; d < dashCount; d++) {
+      const baseA = d * slotAngle;
+      for (let i = 0; i < segs; i++) {
+        const t = i / segs;
+        const a0 = baseA + t * dashSpan;
+        const a1 = a0 + dashSpan / segs + 0.018;
+        const r = size * (0.405 + Math.sin(t * Math.PI + d) * 0.003);
+        const taper = Math.sin(t * Math.PI);
+        const w = size * (0.018 * taper + 0.008);
+
+        ctx.strokeStyle = 'rgba(14, 11, 16, 0.65)';
+        ctx.lineWidth = w + 3.0;
+        ctx.beginPath();
+        ctx.arc(c, c, r, a0, a1);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.55 + 0.4 * taper).toFixed(3)})`;
+        ctx.lineWidth = w;
+        ctx.beginPath();
+        ctx.arc(c, c, r, a0, a1);
+        ctx.stroke();
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates 4 hand-painted Japanese calligraphic corner brackets (「 」「 」)
+ * framing selected buildings around their footprint perimeter.
+ */
+function createBuildingBracketsTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+
+  const arm = size * 0.145;
+  const edge = size * 0.445;
+
+  for (let k = 0; k < 4; k++) {
+    ctx.save();
+    ctx.translate(c, c);
+    ctx.rotate((k * Math.PI) / 2);
+
+    // Dark sumi-e ink shadow stroke
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(14, 11, 16, 0.88)';
+    ctx.lineWidth = 11.5;
+    ctx.beginPath();
+    ctx.moveTo(edge - arm, -edge);
+    ctx.lineTo(edge, -edge);
+    ctx.lineTo(edge, -edge + arm);
+    ctx.stroke();
+
+    // Luminous calligraphic brush bracket
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.98)';
+    ctx.lineWidth = 6.2;
+    ctx.beginPath();
+    ctx.moveTo(edge - arm, -edge);
+    ctx.lineTo(edge, -edge);
+    ctx.lineTo(edge, -edge + arm);
+    ctx.stroke();
+
+    // Corner kamon diamond flourish
+    ctx.save();
+    ctx.translate(edge + 2, -edge - 2);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = 'rgba(14, 11, 16, 0.92)';
+    ctx.fillRect(-6, -6, 12, 12);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
+    ctx.fillRect(-3.4, -3.4, 6.8, 6.8);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a crisp floating Japanese diamond / Kamon ink crest indicator
+ * rendered above selected units so they stay readable behind trees & in dense melee.
+ */
+function createSelectionCrestTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+
+  ctx.save();
+  ctx.translate(c, c);
+  ctx.rotate(Math.PI / 4);
+
+  // Outer sumi-e ink diamond border
+  ctx.fillStyle = 'rgba(14, 11, 16, 0.95)';
+  ctx.fillRect(-30, -30, 60, 60);
+
+  // Luminous body (tinted by material.color)
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
+  ctx.fillRect(-22, -22, 44, 44);
+
+  // Inner ink diamond + jewel center
+  ctx.fillStyle = 'rgba(14, 11, 16, 0.88)';
+  ctx.fillRect(-10, -10, 20, 20);
+  ctx.fillStyle = 'rgba(255, 255, 255, 1.0)';
+  ctx.fillRect(-5, -5, 10, 10);
+
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export class WorldRenderer {
+  public readonly renderer: THREE.WebGLRenderer;
+  private readonly japaneseBuildings = new JapaneseBuildings();
+  public readonly scene: THREE.Scene;
+  public readonly cameraController: CameraController;
+  public readonly assetManager: AssetManager;
+  public readonly vfx: VfxSystem;
+
+  private readonly sunLight: THREE.DirectionalLight;
+  // 36 deg golden-hour sun elevation
+  private readonly sunDirection = new THREE.Vector3(0.6375, 0.5878, 0.4981).normalize();
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly nightLanternLights: THREE.PointLight[] = [];
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private skyDomeMesh: THREE.Mesh | null = null;
+  private skyDomeGeo: THREE.SphereGeometry | null = null;
+  private skyDomeMat: THREE.ShaderMaterial | null = null;
+  private readonly skyUniforms = {
+    uTime: { value: 0 },
+    uDayTime: { value: 0.28 },
+    uDawnWeight: { value: 0 },
+    uSunsetWeight: { value: 0 },
+    uNightWeight: { value: 0 },
+    uSunDir: { value: new THREE.Vector3(0.6375, 0.5878, 0.4981).normalize() },
+    uHorizonFogColor: { value: new THREE.Color(0xe6dcc4) },
+  };
+
+  private dayTime = 0.28;
+  private autoDayCycle = true;
+  private currentSunsetWeight = 0;
+  private currentNightFactor = 0;
+  private currentComicIntensity = 0;
+  private readonly waterSkyColor = new THREE.Color(0x5292cc);
+  private readonly fogColorTarget = new THREE.Color(0xe6dcc4);
+  private fogDensityTarget = 0.0026;
+
+  private shadowMapRes = 1536;
+  private quality: GraphicsQuality = 'high';
+  private outlinesEnabled = true;
+
+  private map: TerrainMapLike | null = null;
+  private terrainRenderer: TerrainRenderer | null = null;
+  private waterRenderer: WaterRenderer | null = null;
+
+  private readonly unitsGroup = new THREE.Group();
+  private readonly buildingsGroup = new THREE.Group();
+  private readonly resourcesGroup = new THREE.Group();
+  private readonly animalsGroup = new THREE.Group();
+  private readonly decorGroup = new THREE.Group();
+  private readonly cranesGroup = new THREE.Group();
+  private readonly ghostGroup = new THREE.Group();
+
+  private readonly unitVisuals = new Map<number, UnitVisual>();
+  private readonly buildingVisuals = new Map<number, BuildingVisual>();
+  private readonly animalVisuals = new Map<number, AnimalVisual>();
+
+  // Resource InstancedMesh batches + falling tree pool
+  private readonly resourceBatches = new Map<ResourceNode['kind'], ResourceBatch>();
+  private readonly resourceSlots = new Map<number, ResourceSlot>();
+  private resourceLayoutKey = '';
+  private readonly fallingTreePool: FallingTreeVisual[] = [];
+  private readonly fallingTreeActive = new Map<number, FallingTreeVisual>();
+
+  // FoliageDecor 4 InstancedMeshes + Landmarks
+  private grassMesh: THREE.InstancedMesh | null = null;
+  private flowersMesh: THREE.InstancedMesh | null = null;
+  private reedsMesh: THREE.InstancedMesh | null = null;
+  private pebblesMesh: THREE.InstancedMesh | null = null;
+  private maxGrassCount = 0;
+  private maxFlowersCount = 0;
+  private maxReedsCount = 0;
+  private maxPebblesCount = 0;
+  private readonly decorDisposables: Array<{ dispose: () => void }> = [];
+
+  // 240 Drifting Pink Sakura Petals (1 InstancedMesh draw call)
+  private readonly sakuraPetalGeo: THREE.BufferGeometry;
+  private readonly sakuraPetalMat: THREE.MeshBasicMaterial;
+  private readonly sakuraPetalMesh: THREE.InstancedMesh;
+  private readonly sakuraPetals: SakuraPetalSlot[] = [];
+
+  // 96 Luminous Kagura Spirit Fireflies (蛍, 1 InstancedMesh draw call)
+  private fireflyMesh: THREE.InstancedMesh | null = null;
+  private fireflyMat: THREE.MeshBasicMaterial | null = null;
+  private readonly fireflySlots: KaguraFireflySlot[] = [];
+
+  // Ground contact AO shadows (1 InstancedMesh draw call)
+  private readonly contactShadowGeo: THREE.PlaneGeometry;
+  private readonly contactShadowTex: THREE.CanvasTexture;
+  private readonly contactShadowMat: THREE.MeshBasicMaterial;
+  private readonly contactShadowMesh: THREE.InstancedMesh;
+
+  // Celestial Brush targeting ensō ring
+  private readonly brushTargetGroup = new THREE.Group();
+  private readonly brushTargetMesh: THREE.Mesh;
+  private readonly brushTargetMat: THREE.MeshBasicMaterial;
+  private readonly brushTargetTex: THREE.CanvasTexture;
+  private activeBrushTarget: BrushPowerId | null = null;
+
+  // 8 gliding white Japanese red-crowned cranes (鶴)
+  private readonly cranes: ValleyCrane[] = [];
+  private readonly craneDisposables: Array<{ dispose: () => void }> = [];
+
+  private ghostCache = new Map<
+    string,
+    { root: THREE.Object3D; ring: THREE.Mesh; mats: THREE.MeshStandardMaterial[] }
+  >();
+  private activeGhostKey: string | null = null;
+
+  // Shared UI/indicator geometries & calligraphic selection textures
+  private readonly hpBgGeo = new THREE.PlaneGeometry(1.15, 0.14);
+  private readonly hpFillGeo = new THREE.PlaneGeometry(1.08, 0.085);
+  private readonly hpBgMat = new THREE.MeshBasicMaterial({
+    color: 0x161419,
+    depthTest: false,
+    depthWrite: false,
+  });
+  private readonly ensoPlaneGeo = new THREE.PlaneGeometry(2.3, 2.3);
+  private readonly crestGeo = new THREE.PlaneGeometry(0.46, 0.46);
+  private readonly selectedEnsoTex: THREE.CanvasTexture;
+  private readonly hoverEnsoTex: THREE.CanvasTexture;
+  private readonly buildingBracketsTex: THREE.CanvasTexture;
+  private readonly selectionCrestTex: THREE.CanvasTexture;
+  private hoveredTarget: HoverTarget | null = null;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly ndcVec = new THREE.Vector2();
+  private readonly fallbackPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+  // Zero-GC scratch buffers
+  private readonly frustum = new THREE.Frustum();
+  private readonly projScreenMatrix = new THREE.Matrix4();
+  private readonly cullSphere = new THREE.Sphere();
+  private readonly tmpVec3 = new THREE.Vector3();
+  private readonly tmpVec3B = new THREE.Vector3();
+  private readonly tmpMat4 = new THREE.Matrix4();
+  private readonly tmpMat4B = new THREE.Matrix4();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpEuler = new THREE.Euler();
+  private readonly tmpScale = new THREE.Vector3();
+  private readonly tmpColor = new THREE.Color();
+  private readonly zeroScaleMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  private readonly seenUnitIds = new Set<number>();
+  private readonly seenBuildingIds = new Set<number>();
+  private readonly seenAnimalIds = new Set<number>();
+  private readonly seenFallingIds = new Set<number>();
+
+  private readonly uFoliageTime = { value: 0 };
+  private readonly uFoliageFogMap = { value: null as unknown as THREE.DataTexture };
+  private readonly uFoliageWorldSize = { value: 192 };
+  private readonly uFoliageWorldHalf = { value: 96 };
+
+  private elapsedSeconds = 0;
+  private frameCounter = 0;
+
+  constructor(canvas: HTMLCanvasElement, assetManager: AssetManager) {
+    this.assetManager = assetManager;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.assetManager.setMaxAnisotropy(
+      Math.min(16, this.renderer.capabilities.getMaxAnisotropy()),
+    );
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setSize(
+      canvas.clientWidth || window.innerWidth,
+      canvas.clientHeight || window.innerHeight,
+      false,
+    );
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+
+    this.scene = new THREE.Scene();
+    // Warm golden washi atmospheric mist — zero gray fog!
+    this.scene.background = new THREE.Color(0xe6dcc4);
+    this.scene.fog = new THREE.FogExp2(0xe6dcc4, 0.0026);
+
+    this.buildGoldenHourEnvironment();
+    this.buildUkiyoESkyBackdrop();
+
+    // Dramatic Golden-Hour Sun Light (36 deg elevation, 2048x2048 hardware PCF, +-44m frustum)
+    this.sunLight = new THREE.DirectionalLight(0xffe7ba, 3.25);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(this.shadowMapRes, this.shadowMapRes);
+    this.sunLight.shadow.camera.left = -SHADOW_FRUSTUM_HALF;
+    this.sunLight.shadow.camera.right = SHADOW_FRUSTUM_HALF;
+    this.sunLight.shadow.camera.top = SHADOW_FRUSTUM_HALF;
+    this.sunLight.shadow.camera.bottom = -SHADOW_FRUSTUM_HALF;
+    this.sunLight.shadow.camera.near = 5;
+    this.sunLight.shadow.camera.far = 200;
+    this.sunLight.shadow.bias = -0.00045;
+    this.sunLight.shadow.normalBias = 0.03;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    // Cool ukiyo-e sky / warm washi earth HemisphereLight for luminous indigo shadow contrast
+    this.hemiLight = new THREE.HemisphereLight(0x88bef2, 0x5c4f3a, 0.62);
+    this.scene.add(this.hemiLight);
+
+    // 3 lightweight pooled PointLights for warm Night Lantern pools (village + 2 Drum Bridges)
+    for (let i = 0; i < 3; i++) {
+      const pl = new THREE.PointLight(0xff9b42, 0, 26, 1.5);
+      pl.visible = false;
+      pl.castShadow = false;
+      this.nightLanternLights.push(pl);
+      this.scene.add(pl);
+    }
+
+    this.cameraController = new CameraController({ canvas });
+    this.resize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
+
+    this.vfx = new VfxSystem(
+      (x, z) => (this.map ? this.map.sampleHeight(x, z) : 0),
+      (intensity) => this.cameraController.addShake(intensity),
+    );
+
+    this.ensoPlaneGeo.rotateX(-Math.PI / 2);
+    this.selectedEnsoTex = createCalligraphicEnsoTexture('selected');
+    this.hoverEnsoTex = createCalligraphicEnsoTexture('hover');
+    this.buildingBracketsTex = createBuildingBracketsTexture();
+    this.selectionCrestTex = createSelectionCrestTexture();
+
+    // Ground Contact AO Shadow InstancedMesh (1 draw call for all units & animals)
+    this.contactShadowGeo = new THREE.PlaneGeometry(2, 2);
+    this.contactShadowGeo.rotateX(-Math.PI / 2);
+    this.contactShadowTex = this.createContactShadowTexture();
+    this.contactShadowMat = new THREE.MeshBasicMaterial({
+      map: this.contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    this.contactShadowMesh = new THREE.InstancedMesh(
+      this.contactShadowGeo,
+      this.contactShadowMat,
+      MAX_CONTACT_SHADOWS,
+    );
+    this.contactShadowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.contactShadowMesh.castShadow = false;
+    this.contactShadowMesh.receiveShadow = false;
+    this.contactShadowMesh.frustumCulled = false;
+    this.contactShadowMesh.renderOrder = 2;
+    this.contactShadowMesh.count = 0;
+
+    // 240 Drifting Pink Sakura Petals (1 InstancedMesh draw call)
+    this.sakuraPetalGeo = this.createSakuraPetalGeometry();
+    this.sakuraPetalMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.sakuraPetalMesh = new THREE.InstancedMesh(
+      this.sakuraPetalGeo,
+      this.sakuraPetalMat,
+      SAKURA_PETAL_COUNT,
+    );
+    this.sakuraPetalMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.sakuraPetalMesh.castShadow = false;
+    this.sakuraPetalMesh.receiveShadow = false;
+    this.sakuraPetalMesh.frustumCulled = false;
+    this.sakuraPetalMesh.renderOrder = 5;
+    this.initSakuraPetals();
+
+    // Celestial Brush Targeting Ensō Ring
+    this.brushTargetTex = createPaintedEnsoRingTexture();
+    const brushGeo = new THREE.PlaneGeometry(2, 2);
+    brushGeo.rotateX(-Math.PI / 2);
+    this.brushTargetMat = new THREE.MeshBasicMaterial({
+      map: this.brushTargetTex,
+      color: 0xffe066,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.brushTargetMesh = new THREE.Mesh(brushGeo, this.brushTargetMat);
+    this.brushTargetMesh.castShadow = false;
+    this.brushTargetMesh.receiveShadow = false;
+    this.brushTargetGroup.add(this.brushTargetMesh);
+    this.brushTargetGroup.visible = false;
+    this.brushTargetGroup.renderOrder = 6;
+
+    this.buildJapaneseCranes();
+
+    this.ghostGroup.visible = false;
+    this.scene.add(
+      this.decorGroup,
+      this.contactShadowMesh,
+      this.unitsGroup,
+      this.buildingsGroup,
+      this.resourcesGroup,
+      this.animalsGroup,
+      this.cranesGroup,
+      this.sakuraPetalMesh,
+      this.vfx.group,
+      this.brushTargetGroup,
+      this.ghostGroup,
+    );
+
+    this.updateDayNightCycle(0);
+  }
+
+  public setQuality(level: GraphicsQuality): void {
+    this.quality = level;
+    const dpr = window.devicePixelRatio || 1;
+    const maxDpr = level === 'high' ? 1.5 : level === 'medium' ? 1.25 : 1.0;
+    this.renderer.setPixelRatio(Math.min(dpr, maxDpr));
+    this.renderer.setSize(
+      this.renderer.domElement.clientWidth || window.innerWidth,
+      this.renderer.domElement.clientHeight || window.innerHeight,
+      false,
+    );
+
+    if (level === 'low') {
+      this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
+    } else {
+      const targetRes = level === 'high' ? 1536 : 1024;
+      this.renderer.shadowMap.enabled = true;
+      this.sunLight.castShadow = true;
+      if (this.shadowMapRes !== targetRes) {
+        this.shadowMapRes = targetRes;
+        this.sunLight.shadow.mapSize.set(targetRes, targetRes);
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+        this.sunLight.shadow.needsUpdate = true;
+      }
+    }
+
+    const density = level === 'high' ? 1.0 : level === 'medium' ? 0.55 : 0.2;
+    if (this.grassMesh) {
+      this.grassMesh.count = Math.round(this.maxGrassCount * density);
+    }
+    if (this.flowersMesh) {
+      this.flowersMesh.count = Math.round(this.maxFlowersCount * density);
+    }
+    if (this.reedsMesh) {
+      this.reedsMesh.count = Math.round(this.maxReedsCount * density);
+    }
+    if (this.pebblesMesh) {
+      this.pebblesMesh.count = Math.round(this.maxPebblesCount * density);
+    }
+    this.sakuraPetalMesh.count =
+      level === 'high' ? SAKURA_PETAL_COUNT : level === 'medium' ? 140 : 60;
+
+    this.outlinesEnabled = level !== 'low';
+    this.syncOutlineVisibility();
+  }
+
+  public setHoveredTarget(target: HoverTarget | null): void {
+    if (this.hoveredTarget?.type === target?.type && this.hoveredTarget?.id === target?.id) {
+      return;
+    }
+    this.hoveredTarget = target ? { type: target.type, id: target.id } : null;
+  }
+
+  private collectOutlineEntries(root: THREE.Object3D): EntityOutlineEntry[] {
+    const entries: EntityOutlineEntry[] = [];
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.userData?.isMangaOutline) return;
+      const baseMat =
+        (mesh.userData.baseOutlineMat as THREE.MeshBasicMaterial | undefined) ??
+        (mesh.material as THREE.MeshBasicMaterial);
+      mesh.userData.baseOutlineMat = baseMat;
+      entries.push({
+        outline: mesh,
+        baseMat,
+        isFoliage: Boolean(mesh.userData.isFoliage),
+        foliageMap: (mesh.userData.foliageMap as THREE.Texture | null | undefined) ?? null,
+        swayWind: Boolean(mesh.userData.swayWind),
+        isPropOutline: Boolean(mesh.userData.isPropOutline),
+      });
+    });
+    return entries;
+  }
+
+  private applyOutlineHighlight(
+    entries: EntityOutlineEntry[],
+    highlight: OutlineHighlightMode | null,
+  ): void {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i]!;
+      entry.outline.material = highlight
+        ? this.assetManager.getHighlightOutlineMaterial(
+            highlight,
+            entry.isFoliage,
+            entry.foliageMap,
+            entry.swayWind,
+          )
+        : entry.baseMat;
+      if (!entry.isPropOutline) {
+        entry.outline.visible = highlight !== null || this.outlinesEnabled;
+      }
+    }
+  }
+
+  private syncOutlineVisibility(): void {
+    const show = this.outlinesEnabled;
+    for (const vis of this.unitVisuals.values()) {
+      const showUnit = vis.highlightState !== null || show;
+      vis.outlineLodVisible = showUnit;
+      for (let i = 0; i < vis.outlineEntries.length; i++) {
+        const entry = vis.outlineEntries[i]!;
+        if (!entry.isPropOutline) {
+          entry.outline.visible = showUnit;
+        }
+      }
+    }
+    for (const vis of this.buildingVisuals.values()) {
+      const showBldg = vis.highlightState !== null || show;
+      vis.outlineLodVisible = showBldg;
+      for (let i = 0; i < vis.outlineEntries.length; i++) {
+        const entry = vis.outlineEntries[i]!;
+        if (!entry.isPropOutline) {
+          entry.outline.visible = showBldg;
+        }
+      }
+    }
+    const applyToGroup = (root: THREE.Object3D): void => {
+      root.traverse((obj) => {
+        if (obj.userData?.isMangaOutline) {
+          obj.visible = show;
+        }
+      });
+    };
+    applyToGroup(this.animalsGroup);
+    applyToGroup(this.decorGroup);
+    for (const batch of this.resourceBatches.values()) {
+      for (let i = 0; i < batch.meshes.length; i++) {
+        const om = batch.meshes[i]!.outlineMesh;
+        if (om) om.visible = show;
+      }
+    }
+    for (const f of this.fallingTreePool) {
+      applyToGroup(f.group);
+    }
+  }
+
+  public prewarm(): void {
+    this.assetManager.prewarmTeamMaterials();
+    this.renderer.compile(this.scene, this.cameraController.camera);
+  }
+
+  private buildGoldenHourEnvironment(): void {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+
+    const envScene = new THREE.Scene();
+
+    const skyGeo = new THREE.SphereGeometry(50, 24, 16);
+    const posAttr = skyGeo.attributes.position as THREE.BufferAttribute;
+    const colors = new Float32Array(posAttr.count * 3);
+
+    const zenithCol = new THREE.Color(0x4784c2);
+    const horizonCol = new THREE.Color(0xf6d899);
+    const groundCol = new THREE.Color(0x524834);
+    const tmp = new THREE.Color();
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const y = posAttr.getY(i) / 50;
+      if (y >= 0) {
+        const t = Math.pow(y, 0.52);
+        tmp.copy(horizonCol).lerp(zenithCol, t);
+      } else {
+        const t = Math.min(1, Math.pow(-y, 0.45));
+        tmp.copy(horizonCol).lerp(groundCol, t);
+      }
+      colors[i * 3] = tmp.r;
+      colors[i * 3 + 1] = tmp.g;
+      colors[i * 3 + 2] = tmp.b;
+    }
+    skyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+    const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide });
+    const skyDome = new THREE.Mesh(skyGeo, skyMat);
+    envScene.add(skyDome);
+
+    const sunGeo = new THREE.SphereGeometry(4.8, 16, 12);
+    const sunMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xffe9b5).multiplyScalar(3.6),
+    });
+    const sunDisc = new THREE.Mesh(sunGeo, sunMat);
+    sunDisc.position.copy(this.sunDirection).multiplyScalar(38);
+    envScene.add(sunDisc);
+
+    this.envRenderTarget = pmrem.fromScene(envScene, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 1.08;
+
+    skyGeo.dispose();
+    skyMat.dispose();
+    sunGeo.dispose();
+    sunMat.dispose();
+    pmrem.dispose();
+  }
+
+  public getTimeOfDayState(): TimeOfDayState {
+    return {
+      phase: this.getPhaseFromDayTime(this.dayTime),
+      dayTime: this.dayTime,
+      comicIntensity: this.currentComicIntensity,
+      nightFactor: this.currentNightFactor,
+      autoCycle: this.autoDayCycle,
+    };
+  }
+
+  public setTimeOfDayPhase(phase: TimeOfDayPhase): void {
+    this.dayTime = PHASE_DAY_TIME[phase];
+    this.updateDayNightCycle(0);
+  }
+
+  public cycleTimeOfDay(): TimeOfDayPhase {
+    const order: readonly TimeOfDayPhase[] = ['dawn', 'day', 'sunset', 'night'];
+    const current = this.getPhaseFromDayTime(this.dayTime);
+    const next = order[(order.indexOf(current) + 1) % order.length]!;
+    this.setTimeOfDayPhase(next);
+    return next;
+  }
+
+  public setDayCycleAuto(enabled: boolean): void {
+    this.autoDayCycle = enabled;
+  }
+
+  public isDayCycleAuto(): boolean {
+    return this.autoDayCycle;
+  }
+
+  private getPhaseFromDayTime(t: number): TimeOfDayPhase {
+    if (t >= 0.06 && t < 0.23) return 'dawn';
+    if (t >= 0.23 && t < 0.59) return 'day';
+    if (t >= 0.59 && t < 0.79) return 'sunset';
+    return 'night';
+  }
+
+  private updateDayNightCycle(dt: number): void {
+    if (this.autoDayCycle && dt > 0) {
+      this.dayTime = (this.dayTime + dt / DAY_CYCLE_DURATION) % 1;
+      if (this.dayTime < 0) this.dayTime += 1;
+    }
+
+    const t = this.dayTime;
+    const smooth01 = (x: number): number => {
+      const c = clamp(x, 0, 1);
+      return c * c * (3 - 2 * c);
+    };
+
+    let dawnW = 0;
+    let dayW = 0;
+    let sunsetW = 0;
+    let nightW = 0;
+
+    if (t >= 0.135 && t < 0.40) {
+      const u = smooth01((t - 0.17) / (0.29 - 0.17));
+      dawnW = 1 - u;
+      dayW = u;
+    } else if (t >= 0.40 && t < 0.69) {
+      const u = smooth01((t - 0.53) / (0.65 - 0.53));
+      dayW = 1 - u;
+      sunsetW = u;
+    } else if (t >= 0.69 && t < 0.91) {
+      const u = smooth01((t - 0.73) / (0.85 - 0.73));
+      sunsetW = 1 - u;
+      nightW = u;
+    } else {
+      const wt = t < 0.135 ? t + 1 : t;
+      const u = smooth01((wt - 1.00) / (1.12 - 1.00));
+      nightW = 1 - u;
+      dawnW = u;
+    }
+
+    this.currentSunsetWeight = sunsetW;
+    this.currentComicIntensity = clamp(dawnW + sunsetW + nightW * 0.92, 0, 1);
+    this.currentNightFactor = clamp(nightW + sunsetW * 0.35, 0, 1);
+
+    // Sun / Moon trajectory: low East at Dawn -> high SE at Day -> low West at Sunset -> high Moon at Night
+    const sx = dawnW * 0.89 + dayW * 0.6375 + sunsetW * -0.90 + nightW * 0.52;
+    const sy = dawnW * 0.25 + dayW * 0.5878 + sunsetW * 0.22 + nightW * 0.68;
+    const sz = dawnW * 0.38 + dayW * 0.4981 + sunsetW * 0.38 + nightW * 0.51;
+    this.sunDirection.set(sx, sy, sz).normalize();
+
+    // Directional Sun / Moon light color & intensity
+    const sunR = dawnW * 1.00 + dayW * 1.00 + sunsetW * 1.00 + nightW * (0x8f / 255);
+    const sunG = dawnW * (0x9c / 255) + dayW * (0xe7 / 255) + sunsetW * (0x68 / 255) + nightW * (0xb8 / 255);
+    const sunB = dawnW * (0x6e / 255) + dayW * (0xba / 255) + sunsetW * (0x30 / 255) + nightW * (0xf5 / 255);
+    this.sunLight.color.setRGB(sunR, sunG, sunB);
+    this.sunLight.intensity = dawnW * 2.95 + dayW * 3.25 + sunsetW * 3.10 + nightW * 1.55;
+
+    // Hemisphere ambient sky/ground colors
+    const hSkyR = dawnW * 1.00 + dayW * (0x88 / 255) + sunsetW * (0xd9 / 255) + nightW * (0x3c / 255);
+    const hSkyG = dawnW * (0xbe / 255) + dayW * (0xbe / 255) + sunsetW * (0x6b / 255) + nightW * (0x5a / 255);
+    const hSkyB = dawnW * (0x9e / 255) + dayW * (0xf2 / 255) + sunsetW * (0x52 / 255) + nightW * (0x99 / 255);
+    this.hemiLight.color.setRGB(hSkyR, hSkyG, hSkyB);
+
+    const hGndR = dawnW * (0x5c / 255) + dayW * (0x5c / 255) + sunsetW * (0x47 / 255) + nightW * (0x20 / 255);
+    const hGndG = dawnW * (0x3f / 255) + dayW * (0x4f / 255) + sunsetW * (0x2f / 255) + nightW * (0x2b / 255);
+    const hGndB = dawnW * (0x42 / 255) + dayW * (0x3a / 255) + sunsetW * (0x45 / 255) + nightW * (0x47 / 255);
+    this.hemiLight.groundColor.setRGB(hGndR, hGndG, hGndB);
+    this.hemiLight.intensity = dawnW * 0.66 + dayW * 0.62 + sunsetW * 0.64 + nightW * 0.78;
+
+    // Fog & Background
+    const fogR = dawnW * (0xf0 / 255) + dayW * (0xe6 / 255) + sunsetW * (0xdf / 255) + nightW * (0x1b / 255);
+    const fogG = dawnW * (0xc4 / 255) + dayW * (0xdc / 255) + sunsetW * (0x8b / 255) + nightW * (0x29 / 255);
+    const fogB = dawnW * (0xa8 / 255) + dayW * (0xc4 / 255) + sunsetW * (0x62 / 255) + nightW * (0x4a / 255);
+    this.fogColorTarget.setRGB(fogR, fogG, fogB);
+    this.fogDensityTarget = dawnW * 0.0028 + dayW * 0.0026 + sunsetW * 0.0029 + nightW * 0.0025;
+
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.copy(this.fogColorTarget);
+    }
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.copy(this.fogColorTarget);
+      this.scene.fog.density = this.fogDensityTarget;
+    }
+
+    this.renderer.toneMappingExposure =
+      dawnW * 1.06 + dayW * 1.08 + sunsetW * 1.06 + nightW * 1.02;
+    this.scene.environmentIntensity = 1.08 - nightW * 0.44;
+
+    // Sky reflection color for river water
+    const wSkyR = dawnW * 0.85 + dayW * 0.32 + sunsetW * 0.77 + nightW * 0.14;
+    const wSkyG = dawnW * 0.49 + dayW * 0.57 + sunsetW * 0.28 + nightW * 0.22;
+    const wSkyB = dawnW * 0.41 + dayW * 0.80 + sunsetW * 0.18 + nightW * 0.40;
+    this.waterSkyColor.setRGB(wSkyR, wSkyG, wSkyB);
+
+    if (this.waterRenderer) {
+      this.waterRenderer.updateLighting(
+        this.sunDirection,
+        this.sunLight.color,
+        this.waterSkyColor,
+        this.fogColorTarget,
+        this.fogDensityTarget,
+      );
+    }
+
+    // Update sky dome uniforms (zero CPU canvas redraws!)
+    this.skyUniforms.uTime.value = this.elapsedSeconds;
+    this.skyUniforms.uDayTime.value = this.dayTime;
+    this.skyUniforms.uDawnWeight.value = dawnW;
+    this.skyUniforms.uSunsetWeight.value = sunsetW;
+    this.skyUniforms.uNightWeight.value = nightW;
+    this.skyUniforms.uSunDir.value.copy(this.sunDirection);
+    this.skyUniforms.uHorizonFogColor.value.copy(this.fogColorTarget);
+
+    // Night lantern & crystal emissive glow + 3 pooled warm village/bridge PointLights
+    this.assetManager.setNightGlow(this.currentNightFactor);
+    const lanternPoolStrength = clamp(nightW * 1.0 + sunsetW * 0.55, 0, 1);
+    for (let i = 0; i < this.nightLanternLights.length; i++) {
+      const pl = this.nightLanternLights[i]!;
+      if (lanternPoolStrength > 0.01) {
+        const flicker = 0.92 + 0.08 * Math.sin(this.elapsedSeconds * 5.2 + i * 2.1);
+        pl.intensity = lanternPoolStrength * 6.5 * flicker;
+        pl.visible = true;
+      } else {
+        pl.intensity = 0;
+        pl.visible = false;
+      }
+    }
+
+    this.updateKaguraFireflies();
+  }
+
+  /**
+   * Live Procedural GLSL Comic-Book Sky Dome:
+   * - Smooth Dawn / Day / Sunset / Night palette
+   * - Old Japanese Kyokujitsu (旭日) 16-ray sunburst + halftone screentone + rotating 16-petal Imperial Chrysanthemum Crest (菊花紋章)
+   * - Moonlit Night Sky with manga cross-stars & inked Full Moon (満月)
+   * - Woodblock mountain ridges & Snow-Capped Mount Fuji (富士山)
+   */
+  private buildUkiyoESkyBackdrop(): void {
+    this.skyDomeGeo = new THREE.SphereGeometry(340, 48, 28);
+    this.skyDomeMat = new THREE.ShaderMaterial({
+      uniforms: this.skyUniforms,
+      side: THREE.BackSide,
+      fog: false,
+      depthWrite: false,
+      vertexShader: /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform float uDayTime;
+        uniform float uDawnWeight;
+        uniform float uSunsetWeight;
+        uniform float uNightWeight;
+        uniform vec3 uSunDir;
+        uniform vec3 uHorizonFogColor;
+
+        varying vec3 vDir;
+
+        vec3 srgbLin(vec3 c) {
+          return pow(max(c, vec3(0.0)), vec3(2.2));
+        }
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.23);
+          return fract(p.x * p.y);
+        }
+
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          vec3 dir = normalize(vDir);
+          float el = dir.y;
+          float az = atan(dir.z, dir.x);
+          float dayW = max(0.0, 1.0 - uDawnWeight - uSunsetWeight - uNightWeight);
+
+          // 1. Multi-phase sky gradient
+          float skyT = smoothstep(-0.02, 0.68, el);
+          vec3 dawnSky = mix(srgbLin(vec3(1.000, 0.922, 0.769)), srgbLin(vec3(0.910, 0.384, 0.282)), skyT);
+          vec3 daySky = mix(srgbLin(vec3(0.941, 0.851, 0.651)), srgbLin(vec3(0.176, 0.392, 0.659)), skyT);
+          vec3 sunsetSky = mix(srgbLin(vec3(1.000, 0.518, 0.220)), srgbLin(vec3(0.722, 0.141, 0.110)), skyT);
+          vec3 nightSky = mix(srgbLin(vec3(0.118, 0.188, 0.345)), srgbLin(vec3(0.043, 0.078, 0.173)), skyT);
+
+          vec3 skyCol = dawnSky * uDawnWeight + daySky * dayW + sunsetSky * uSunsetWeight + nightSky * uNightWeight;
+
+          // 2. Tangent frame around Sun / Moon direction
+          vec3 sunD = normalize(uSunDir);
+          vec3 refUp = abs(sunD.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+          vec3 sunRight = normalize(cross(refUp, sunD));
+          vec3 sunUp = normalize(cross(sunD, sunRight));
+          float sx = dot(dir, sunRight);
+          float sy = dot(dir, sunUp);
+          float sunCos = dot(dir, sunD);
+          float sunDist = acos(clamp(sunCos, -1.0, 1.0));
+          float sunAng = atan(sy, sx);
+
+          float aboveHorizon = smoothstep(-0.06, 0.04, el);
+
+          // 3. Comic-Book Kyokujitsu (旭日) 16-Ray Sunburst + Halftone + 16-Petal Imperial Chrysanthemum (菊花紋章)
+          float kyokuW = clamp(uDawnWeight + uSunsetWeight, 0.0, 1.0);
+          if (kyokuW > 0.005 && aboveHorizon > 0.005) {
+            float rayWave = cos(16.0 * sunAng);
+            float rayMask = smoothstep(-0.08, 0.08, rayWave);
+            float rayInkLine = 1.0 - smoothstep(0.0, 0.085, abs(rayWave));
+
+            vec3 vermilionRay = srgbLin(vec3(0.839, 0.133, 0.094)); // #d62218
+            vec3 creamGoldRay = srgbLin(vec3(1.000, 0.945, 0.800)); // #fff1cc
+            vec3 rayCol = mix(creamGoldRay, vermilionRay, rayMask);
+
+            // Manga halftone screentone dots (網点) across the sunburst rays
+            vec2 stUv = vec2(gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y) * (0.70710678 / 6.0);
+            float dotDist = length(fract(stUv) - 0.5);
+            float dotRad = mix(0.12, 0.28, clamp(sunDist / 1.45, 0.0, 1.0));
+            float halftone = 1.0 - smoothstep(dotRad - 0.07, dotRad + 0.07, dotDist);
+            vec3 inkTone = srgbLin(vec3(0.08, 0.04, 0.06));
+            rayCol = mix(rayCol, inkTone, halftone * 0.16 * smoothstep(0.18, 0.85, sunDist));
+            rayCol = mix(rayCol, inkTone, rayInkLine * 0.72);
+
+            float rayPresence = kyokuW * aboveHorizon * smoothstep(-0.55, 0.25, sunCos);
+            skyCol = mix(skyCol, rayCol, rayPresence * 0.84);
+
+            // Rotating 16-petal Imperial Chrysanthemum Crest (菊花紋章) around the sun corona
+            float kikuAng = sunAng + uTime * 0.14;
+            float petalLobe = abs(cos(8.0 * kikuAng));
+            float kikuInner = 0.092;
+            float kikuOuter = 0.142 + 0.088 * pow(petalLobe, 0.72);
+            float kikuFill = smoothstep(kikuInner - 0.005, kikuInner + 0.005, sunDist)
+                           * (1.0 - smoothstep(kikuOuter - 0.007, kikuOuter + 0.007, sunDist));
+            float kikuEdgeInk = smoothstep(kikuOuter - 0.015, kikuOuter - 0.005, sunDist)
+                              * (1.0 - smoothstep(kikuOuter + 0.005, kikuOuter + 0.015, sunDist));
+            float kikuSeamInk = (1.0 - smoothstep(0.03, 0.15, petalLobe))
+                              * smoothstep(kikuInner, kikuInner + 0.015, sunDist)
+                              * (1.0 - smoothstep(kikuOuter - 0.015, kikuOuter, sunDist));
+            vec3 kikuGold = srgbLin(vec3(1.000, 0.847, 0.349)) * 1.35; // #ffd859
+            skyCol = mix(skyCol, kikuGold, kikuFill * kyokuW * aboveHorizon * 0.94);
+            skyCol = mix(skyCol, srgbLin(vec3(0.04, 0.025, 0.035)), clamp(kikuEdgeInk + kikuSeamInk * 0.75, 0.0, 1.0) * kyokuW * aboveHorizon);
+
+            // Giant Crimson Sun Disc (日輪) with bold black sumi-e ink ring
+            float sunDisc = 1.0 - smoothstep(0.096, 0.104, sunDist);
+            float sunInkRing = smoothstep(0.094, 0.101, sunDist) * (1.0 - smoothstep(0.105, 0.114, sunDist));
+            vec3 sunDiscCol = mix(srgbLin(vec3(0.95, 0.18, 0.12)), srgbLin(vec3(1.0, 0.55, 0.24)), smoothstep(0.10, 0.0, sunDist)) * 1.45;
+            skyCol = mix(skyCol, sunDiscCol, sunDisc * kyokuW * aboveHorizon);
+            skyCol = mix(skyCol, srgbLin(vec3(0.03, 0.02, 0.03)), sunInkRing * kyokuW * aboveHorizon);
+          }
+
+          // 4. Clear Day Sun Disc & soft corona
+          if (dayW > 0.01 && aboveHorizon > 0.01) {
+            float dayHalo = exp(-sunDist * 7.5) * 0.55;
+            float dayDisc = 1.0 - smoothstep(0.046, 0.054, sunDist);
+            vec3 daySunCol = srgbLin(vec3(1.0, 0.94, 0.74)) * 1.65;
+            skyCol += srgbLin(vec3(1.0, 0.85, 0.52)) * dayHalo * dayW * aboveHorizon;
+            skyCol = mix(skyCol, daySunCol, dayDisc * dayW * aboveHorizon);
+          }
+
+          // 5. Moonlit Night Sky: Stylized twinkling manga cross-stars + Full Moon (満月)
+          if (uNightWeight > 0.005 && el > -0.02) {
+            vec2 starGrid = vec2(az * 22.0, el * 22.0);
+            vec2 starCell = floor(starGrid);
+            vec2 starLocal = fract(starGrid) - 0.5;
+            float starSeed = hash21(starCell);
+            if (starSeed > 0.80) {
+              vec2 starOff = vec2(hash21(starCell + 7.1) - 0.5, hash21(starCell + 19.3) - 0.5) * 0.45;
+              vec2 d = starLocal - starOff;
+              float twinkle = 0.55 + 0.45 * sin(uTime * (2.2 + starSeed * 3.5) + starSeed * 40.0);
+              float crossStar = exp(-abs(d.x) * 28.0) * exp(-abs(d.y) * 7.5)
+                              + exp(-abs(d.y) * 28.0) * exp(-abs(d.x) * 7.5);
+              float starCore = smoothstep(0.11, 0.02, length(d));
+              float starBright = clamp(crossStar * 0.75 + starCore, 0.0, 1.0) * twinkle * smoothstep(0.03, 0.16, el);
+              skyCol += srgbLin(vec3(0.92, 0.95, 1.00)) * starBright * uNightWeight * 1.25;
+            }
+
+            // Full Moon (満月) with bold ink ring & subtle Chrysanthemum moon halo
+            float moonHalo = (0.65 + 0.35 * abs(cos(8.0 * (sunAng + uTime * 0.06)))) * exp(-sunDist * 9.5) * 0.55;
+            float moonDisc = 1.0 - smoothstep(0.068, 0.075, sunDist);
+            float moonInkRing = smoothstep(0.066, 0.072, sunDist) * (1.0 - smoothstep(0.076, 0.084, sunDist));
+            float moonCrater = valueNoise(vec2(sx, sy) * 32.0);
+            vec3 moonCol = mix(srgbLin(vec3(0.92, 0.91, 0.80)), srgbLin(vec3(1.00, 0.97, 0.86)), moonCrater) * 1.45;
+            skyCol += srgbLin(vec3(0.76, 0.86, 1.00)) * moonHalo * uNightWeight * aboveHorizon;
+            skyCol = mix(skyCol, moonCol, moonDisc * uNightWeight * aboveHorizon);
+            skyCol = mix(skyCol, srgbLin(vec3(0.03, 0.04, 0.08)), moonInkRing * uNightWeight * aboveHorizon);
+          }
+
+          // 6. Swirling Ukiyo-e Woodblock Cloud Wisps
+          float cloudBand = smoothstep(0.05, 0.22, el) * (1.0 - smoothstep(0.32, 0.58, el));
+          if (cloudBand > 0.01) {
+            float cNoise = valueNoise(vec2(az * 4.5 + uTime * 0.012, el * 14.0));
+            float cMask = smoothstep(0.54, 0.76, cNoise) * cloudBand;
+            vec3 cloudCol = uDawnWeight * srgbLin(vec3(1.0, 0.88, 0.78))
+                          + dayW * srgbLin(vec3(0.99, 0.96, 0.88))
+                          + uSunsetWeight * srgbLin(vec3(1.0, 0.72, 0.48))
+                          + uNightWeight * srgbLin(vec3(0.22, 0.32, 0.54));
+            skyCol = mix(skyCol, cloudCol, cMask * 0.34);
+          }
+
+          // 7. Distant Woodblock Indigo Mountain Chains (2 layered ridges)
+          float ridgeFarH = 0.035
+                          + abs(sin(az * 3.0 + 0.4) * 0.045 + sin(az * 6.3 - 0.28) * 0.022 + cos(az * 12.9 + 1.1) * 0.010);
+          float ridgeNearH = 0.015
+                           + abs(sin(az * 5.0 + 2.1) * 0.028 + sin(az * 10.5 - 1.47) * 0.014 + cos(az * 21.5 + 1.1) * 0.007);
+
+          float farFill = 1.0 - smoothstep(ridgeFarH - 0.004, ridgeFarH + 0.004, el);
+          float farInk = smoothstep(ridgeFarH - 0.005, ridgeFarH - 0.001, el) * (1.0 - smoothstep(ridgeFarH + 0.001, ridgeFarH + 0.005, el));
+          vec3 farCol = mix(srgbLin(vec3(0.26, 0.33, 0.46)), srgbLin(vec3(0.11, 0.16, 0.28)), uNightWeight);
+          farCol = mix(farCol, srgbLin(vec3(0.36, 0.22, 0.28)), kyokuW * 0.55);
+          skyCol = mix(skyCol, farCol, farFill * 0.78);
+          skyCol = mix(skyCol, srgbLin(vec3(0.05, 0.05, 0.09)), farInk * 0.55);
+
+          float nearFill = 1.0 - smoothstep(ridgeNearH - 0.003, ridgeNearH + 0.003, el);
+          float nearInk = smoothstep(ridgeNearH - 0.004, ridgeNearH - 0.001, el) * (1.0 - smoothstep(ridgeNearH + 0.001, ridgeNearH + 0.004, el));
+          vec3 nearCol = mix(srgbLin(vec3(0.19, 0.25, 0.36)), srgbLin(vec3(0.08, 0.12, 0.22)), uNightWeight);
+          nearCol = mix(nearCol, srgbLin(vec3(0.25, 0.15, 0.22)), kyokuW * 0.55);
+          skyCol = mix(skyCol, nearCol, nearFill * 0.90);
+          skyCol = mix(skyCol, srgbLin(vec3(0.03, 0.03, 0.06)), nearInk * 0.72);
+
+          // 8. Snow-Capped Mount Fuji (富士山) silhouetted on NE horizon (az = -0.7854)
+          float dFujiAz = atan(sin(az + 0.785398), cos(az + 0.785398));
+          float absFuji = abs(dFujiAz);
+          if (absFuji < 0.42) {
+            float fujiSlope = 0.205 * exp(-pow(max(0.0, absFuji - 0.035) / 0.175, 1.25));
+            float fujiH = min(0.188, fujiSlope) - 0.012;
+            float fujiMask = 1.0 - smoothstep(fujiH - 0.003, fujiH + 0.003, el);
+            float fujiInk = smoothstep(fujiH - 0.005, fujiH - 0.001, el) * (1.0 - smoothstep(fujiH + 0.001, fujiH + 0.005, el));
+
+            vec3 fujiBody = mix(srgbLin(vec3(0.17, 0.23, 0.35)), srgbLin(vec3(0.07, 0.11, 0.21)), uNightWeight);
+            fujiBody = mix(fujiBody, srgbLin(vec3(0.26, 0.14, 0.20)), kyokuW * 0.50);
+
+            // Jagged woodblock snow cap
+            float snowLine = 0.118 + 0.011 * sin(dFujiAz * 56.0) + 0.006 * cos(dFujiAz * 92.0);
+            float snowMask = smoothstep(snowLine - 0.004, snowLine + 0.004, el) * fujiMask;
+            vec3 snowDay = srgbLin(vec3(0.985, 0.965, 0.922));
+            vec3 snowWarm = srgbLin(vec3(1.000, 0.800, 0.680));
+            vec3 snowNight = srgbLin(vec3(0.720, 0.820, 0.960));
+            vec3 snowCol = mix(snowDay, snowWarm, kyokuW * 0.78);
+            snowCol = mix(snowCol, snowNight, uNightWeight);
+
+            vec3 fujiFinal = mix(fujiBody, snowCol, snowMask);
+            skyCol = mix(skyCol, fujiFinal, fujiMask);
+            skyCol = mix(skyCol, srgbLin(vec3(0.03, 0.03, 0.05)), fujiInk * 0.88);
+          }
+
+          // 9. Lower horizon mist veil blending seamlessly into scene fog
+          float mist = 1.0 - smoothstep(-0.045, 0.025, el);
+          skyCol = mix(skyCol, uHorizonFogColor, mist);
+
+          gl_FragColor = vec4(skyCol, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+    this.skyDomeMesh = new THREE.Mesh(this.skyDomeGeo, this.skyDomeMat);
+    this.skyDomeMesh.position.set(0, -10, 0);
+    this.skyDomeMesh.renderOrder = -10;
+    this.scene.add(this.skyDomeMesh);
+  }
+
+  private createContactShadowTexture(): THREE.CanvasTexture {
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const c = size * 0.5;
+    const grad = ctx.createRadialGradient(c, c, size * 0.06, c, c, size * 0.48);
+    grad.addColorStop(0.0, 'rgba(18, 20, 34, 0.48)');
+    grad.addColorStop(0.5, 'rgba(20, 24, 38, 0.26)');
+    grad.addColorStop(0.82, 'rgba(20, 24, 38, 0.08)');
+    grad.addColorStop(1.0, 'rgba(20, 24, 38, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private createSakuraPetalGeometry(): THREE.BufferGeometry {
+    const geo = new THREE.PlaneGeometry(0.19, 0.14);
+    // Gentle curved petal fold
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      pos.setZ(i, Math.abs(x) * 0.18);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  private initSakuraPetals(): void {
+    const rng = createSeededRng(90210);
+    const col = new THREE.Color();
+    for (let i = 0; i < SAKURA_PETAL_COUNT; i++) {
+      const slot: SakuraPetalSlot = {
+        relX: (rng() - 0.5) * SAKURA_BOX_SPAN,
+        y: 1.5 + rng() * 14.0,
+        relZ: (rng() - 0.5) * SAKURA_BOX_SPAN,
+        vx: 1.1 + rng() * 0.9,
+        vy: -(0.75 + rng() * 0.75),
+        vz: 0.45 + rng() * 0.65,
+        rotX: rng() * Math.PI * 2,
+        rotY: rng() * Math.PI * 2,
+        rotZ: rng() * Math.PI * 2,
+        spinX: (rng() - 0.5) * 4.5,
+        spinY: (rng() - 0.5) * 4.5,
+        spinZ: (rng() - 0.5) * 4.5,
+        flutterPhase: rng() * Math.PI * 2,
+        scale: 0.75 + rng() * 0.65,
+      };
+      this.sakuraPetals.push(slot);
+
+      const tintRoll = rng();
+      if (tintRoll > 0.65) {
+        col.setHex(0xffd8e6);
+      } else if (tintRoll > 0.25) {
+        col.setHex(0xffb7cf);
+      } else {
+        col.setHex(0xff9ebe);
+      }
+      this.sakuraPetalMesh.setColorAt(i, col);
+    }
+    if (this.sakuraPetalMesh.instanceColor) {
+      this.sakuraPetalMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private updateSakuraPetals(dt: number): void {
+    const count = this.sakuraPetalMesh.count;
+    if (count <= 0) return;
+
+    const target = this.cameraController.getTarget();
+    const halfSpan = SAKURA_BOX_SPAN * 0.5;
+    const t = this.elapsedSeconds;
+
+    for (let i = 0; i < count; i++) {
+      const p = this.sakuraPetals[i]!;
+      const flutter = Math.sin(t * 2.6 + p.flutterPhase);
+      p.relX += (p.vx + flutter * 0.45) * dt;
+      p.relZ += (p.vz + Math.cos(t * 2.1 + p.flutterPhase) * 0.35) * dt;
+      p.y += p.vy * dt;
+
+      p.rotX += p.spinX * dt;
+      p.rotY += p.spinY * dt;
+      p.rotZ += p.spinZ * dt;
+
+      if (p.y < 0.2) {
+        p.y += 14.0;
+      }
+      if (p.relX > halfSpan) p.relX -= SAKURA_BOX_SPAN;
+      else if (p.relX < -halfSpan) p.relX += SAKURA_BOX_SPAN;
+      if (p.relZ > halfSpan) p.relZ -= SAKURA_BOX_SPAN;
+      else if (p.relZ < -halfSpan) p.relZ += SAKURA_BOX_SPAN;
+
+      this.tmpVec3.set(target.x + p.relX, target.y + p.y, target.z + p.relZ);
+      this.tmpEuler.set(p.rotX, p.rotY, p.rotZ);
+      this.tmpQuat.setFromEuler(this.tmpEuler);
+      this.tmpScale.setScalar(p.scale);
+      this.tmpMat4.compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
+      this.sakuraPetalMesh.setMatrixAt(i, this.tmpMat4);
+    }
+    this.sakuraPetalMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
+   * 8 White Japanese Red-Crowned Cranes (鶴, Tancho) gliding peacefully overhead.
+   */
+  private buildJapaneseCranes(): void {
+    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xfbf7ef, side: THREE.DoubleSide });
+    const blackTipMat = new THREE.MeshBasicMaterial({ color: 0x1a1820, side: THREE.DoubleSide });
+    const redCrownMat = new THREE.MeshBasicMaterial({ color: 0xd92626 });
+
+    const bodyGeo = new THREE.ConeGeometry(0.065, 0.56, 5);
+    bodyGeo.rotateX(Math.PI / 2);
+
+    const neckGeo = new THREE.CylinderGeometry(0.022, 0.032, 0.38, 5);
+    neckGeo.rotateX(Math.PI / 2);
+    neckGeo.translate(0, 0.02, 0.42);
+
+    const crownGeo = new THREE.SphereGeometry(0.034, 6, 5);
+    crownGeo.translate(0, 0.048, 0.56);
+
+    const innerWingGeo = new THREE.BufferGeometry();
+    innerWingGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0, 0, 0.14,
+          0.44, 0.04, -0.02,
+          0, 0, -0.14,
+          0, 0, 0.14,
+          0.44, 0.04, -0.02,
+          0.26, 0.02, 0.12,
+        ]),
+        3,
+      ),
+    );
+    innerWingGeo.computeVertexNormals();
+
+    const tipWingGeo = new THREE.BufferGeometry();
+    tipWingGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(
+        new Float32Array([
+          0.44, 0.04, -0.02,
+          0.74, 0.07, -0.11,
+          0.32, 0.02, -0.14,
+        ]),
+        3,
+      ),
+    );
+    tipWingGeo.computeVertexNormals();
+
+    const innerWingLeftGeo = innerWingGeo.clone();
+    innerWingLeftGeo.scale(-1, 1, 1);
+    const tipWingLeftGeo = tipWingGeo.clone();
+    tipWingLeftGeo.scale(-1, 1, 1);
+
+    this.craneDisposables.push(
+      whiteMat,
+      blackTipMat,
+      redCrownMat,
+      bodyGeo,
+      neckGeo,
+      crownGeo,
+      innerWingGeo,
+      tipWingGeo,
+      innerWingLeftGeo,
+      tipWingLeftGeo,
+    );
+
+    for (let i = 0; i < 8; i++) {
+      const root = new THREE.Group();
+      const body = new THREE.Mesh(bodyGeo, whiteMat);
+      const neck = new THREE.Mesh(neckGeo, whiteMat);
+      const crown = new THREE.Mesh(crownGeo, redCrownMat);
+
+      const rightWing = new THREE.Group();
+      const rInner = new THREE.Mesh(innerWingGeo, whiteMat);
+      const rTip = new THREE.Mesh(tipWingGeo, blackTipMat);
+      rightWing.add(rInner, rTip);
+
+      const leftWing = new THREE.Group();
+      const lInner = new THREE.Mesh(innerWingLeftGeo, whiteMat);
+      const lTip = new THREE.Mesh(tipWingLeftGeo, blackTipMat);
+      leftWing.add(lInner, lTip);
+
+      root.add(body, neck, crown, rightWing, leftWing);
+      root.scale.setScalar(1.0 + (i % 3) * 0.18);
+      this.cranesGroup.add(root);
+
+      this.cranes.push({
+        root,
+        leftWing,
+        rightWing,
+        centerX: (i % 2 === 0 ? -18 : 18) + Math.sin(i * 2.1) * 14,
+        centerZ: (i < 4 ? -12 : 12) + Math.cos(i * 1.7) * 14,
+        radiusX: 28 + (i % 4) * 9,
+        radiusZ: 24 + ((i + 2) % 4) * 9,
+        altitude: 19 + (i % 4) * 1.9,
+        speed: (0.12 + (i % 3) * 0.035) * (i % 2 === 0 ? 1 : -1),
+        phase: i * 0.85,
+        flapOffset: i * 1.37,
+      });
+    }
+  }
+
+  private updateCranes(dt: number): void {
+    const t = this.elapsedSeconds;
+    for (let i = 0; i < this.cranes.length; i++) {
+      const c = this.cranes[i]!;
+      const ang = c.phase + t * c.speed;
+      const x = c.centerX + Math.cos(ang) * c.radiusX;
+      const z = c.centerZ + Math.sin(ang) * c.radiusZ;
+      const vx = -Math.sin(ang) * c.radiusX * c.speed;
+      const vz = Math.cos(ang) * c.radiusZ * c.speed;
+      const y = c.altitude + Math.sin(t * 0.85 + c.flapOffset) * 0.72;
+
+      c.root.position.set(x, y, z);
+      c.root.rotation.y = Math.atan2(vx, vz);
+      c.root.rotation.z = c.speed > 0 ? -0.15 : 0.15;
+
+      // Graceful crane wingbeats + serene gliding
+      const glideCycle = Math.sin(t * 0.72 + c.flapOffset);
+      const flapAmp = glideCycle > -0.15 ? 0.44 : 0.06;
+      const flapAngle = Math.sin(t * 8.2 + c.flapOffset) * flapAmp + 0.05;
+      c.rightWing.rotation.z = flapAngle;
+      c.leftWing.rotation.z = -flapAngle;
+    }
+    void dt;
+  }
+
+  public async loadAssets(onProgress?: LoadProgressCallback): Promise<void> {
+    await this.assetManager.loadAll(onProgress);
+  }
+
+  public getAnimationDebugStats(): {
+    activeUnits: number;
+    totalMixers: number;
+    loadedReal: number;
+    fallbacks: number;
+    failedPaths: string[];
+    unitClips: Array<{
+      id: number;
+      kind: UnitEntity['kind'];
+      team: TeamId;
+      animState: UnitAnimState | null;
+      activeClip: string | null;
+      clipCount: number;
+      actionRunning: boolean;
+    }>;
+  } {
+    const unitClips: Array<{
+      id: number;
+      kind: UnitEntity['kind'];
+      team: TeamId;
+      animState: UnitAnimState | null;
+      activeClip: string | null;
+      clipCount: number;
+      actionRunning: boolean;
+    }> = [];
+
+    for (const vis of this.unitVisuals.values()) {
+      if (!vis.group.visible) continue;
+      unitClips.push({
+        id: vis.id,
+        kind: vis.kind,
+        team: vis.team,
+        animState: vis.currentState,
+        activeClip: vis.activeAction ? vis.activeAction.getClip().name : null,
+        clipCount: vis.actions.size,
+        actionRunning: vis.activeAction ? vis.activeAction.isRunning() : false,
+      });
+    }
+
+    const loadSummary = this.assetManager.getLoadSummary();
+    return {
+      activeUnits: unitClips.length,
+      totalMixers: this.unitVisuals.size + this.animalVisuals.size,
+      loadedReal: loadSummary.loadedReal,
+      fallbacks: loadSummary.fallbacks,
+      failedPaths: loadSummary.failedPaths,
+      unitClips,
+    };
+  }
+
+  public async setMap(map: TerrainMapLike): Promise<void> {
+    this.clearVisualPools();
+    this.clearMapDecor();
+    this.setBuildGhost(null);
+    this.setBrushTargetRing(null);
+
+    if (this.terrainRenderer) {
+      this.scene.remove(this.terrainRenderer.group);
+      this.terrainRenderer.dispose();
+      this.terrainRenderer = null;
+    }
+    if (this.waterRenderer) {
+      this.scene.remove(this.waterRenderer.mesh);
+      this.waterRenderer.dispose();
+      this.waterRenderer = null;
+    }
+
+    this.map = map;
+    this.cameraController.setGroundHeightSampler((x, z) => map.sampleHeight(x, z), map.worldSize * 0.5);
+    this.vfx.setGroundHeightSampler((x, z) => map.sampleHeight(x, z));
+
+    const terrain = new TerrainRenderer(map);
+    this.terrainRenderer = terrain;
+    this.scene.add(terrain.group);
+
+    this.uFoliageFogMap.value = terrain.getFogTexture();
+    this.uFoliageWorldSize.value = map.worldSize;
+    this.uFoliageWorldHalf.value = map.worldSize * 0.5;
+
+    const water = new WaterRenderer(map, terrain.getFogTexture(), this.sunDirection, this.sunLight.color);
+    this.waterRenderer = water;
+    this.scene.add(water.mesh);
+
+    this.buildMapDecor(map);
+    this.positionNightLanternLights(map);
+    this.setQuality(this.quality);
+    this.updateDayNightCycle(0);
+
+    await terrain.loadTextures();
+    this.prewarm();
+  }
+
+  private positionNightLanternLights(map: TerrainMapLike): void {
+    const basePos = map.playerBase ?? { x: -54, z: 52 };
+    const positions: Array<{ x: number; y: number; z: number }> = [
+      { x: basePos.x, y: map.sampleHeight(basePos.x, basePos.z) + 4.2, z: basePos.z },
+    ];
+    if (map.fords && map.fords.length > 0) {
+      for (let i = 0; i < Math.min(2, map.fords.length); i++) {
+        const ford = map.fords[i]!;
+        positions.push({ x: ford.x, y: map.waterLevel + 3.4, z: ford.z });
+      }
+    }
+    while (positions.length < 3) {
+      const idx = positions.length;
+      const fx = idx === 1 ? -18 : 18;
+      const fz = idx === 1 ? -18 : 18;
+      positions.push({ x: fx, y: map.sampleHeight(fx, fz) + 3.4, z: fz });
+    }
+    for (let i = 0; i < this.nightLanternLights.length; i++) {
+      const p = positions[i]!;
+      this.nightLanternLights[i]!.position.set(p.x, p.y, p.z);
+    }
+  }
+
+  private clearMapDecor(): void {
+    this.decorGroup.clear();
+    this.grassMesh = null;
+    this.flowersMesh = null;
+    this.reedsMesh = null;
+    this.pebblesMesh = null;
+    this.fireflyMesh = null;
+    this.fireflyMat = null;
+    this.fireflySlots.length = 0;
+    this.maxGrassCount = 0;
+    this.maxFlowersCount = 0;
+    this.maxReedsCount = 0;
+    this.maxPebblesCount = 0;
+    for (const d of this.decorDisposables) {
+      d.dispose();
+    }
+    this.decorDisposables.length = 0;
+  }
+
+  private createFoliageMaterial(
+    windStrength: number,
+    fadeStart: number,
+    fadeEnd: number,
+  ): THREE.MeshStandardMaterial {
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.82,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.uFoliageTime;
+      shader.uniforms.uFogMap = this.uFoliageFogMap;
+      shader.uniforms.uWorldSize = this.uFoliageWorldSize;
+      shader.uniforms.uWorldHalf = this.uFoliageWorldHalf;
+
+      shader.vertexShader =
+        `uniform float uTime;
+        varying vec2 vFoliageMapUv;
+        varying vec3 vFoliageWorldPos;
+        varying float vFoliageLocalY;
+        uniform float uWorldSize;
+        uniform float uWorldHalf;\n` + shader.vertexShader;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vFoliageLocalY = transformed.y;
+        #ifdef USE_INSTANCING
+          vec4 fWorld = modelMatrix * instanceMatrix * vec4( transformed, 1.0 );
+        #else
+          vec4 fWorld = modelMatrix * vec4( transformed, 1.0 );
+        #endif
+        vFoliageWorldPos = fWorld.xyz;
+        vFoliageMapUv = clamp( ( fWorld.xz + uWorldHalf ) / uWorldSize, vec2( 0.004 ), vec2( 0.996 ) );
+        float distF = length( cameraPosition - fWorld.xyz );
+        float distFade = 1.0 - smoothstep( ${fadeStart.toFixed(1)}, ${fadeEnd.toFixed(1)}, distF );
+        transformed *= distFade;
+        float swayWeight = max( 0.0, transformed.y );
+        float phase = fWorld.x * 0.42 + fWorld.z * 0.36;
+        float gust = sin( uTime * 2.1 + phase ) * ${windStrength.toFixed(3)} + cos( uTime * 3.4 + phase * 1.5 ) * ${(windStrength * 0.35).toFixed(3)};
+        transformed.x += gust * swayWeight;
+        transformed.z += gust * 0.55 * swayWeight;`,
+      );
+
+      shader.fragmentShader =
+        `uniform sampler2D uFogMap;
+        varying vec2 vFoliageMapUv;
+        varying vec3 vFoliageWorldPos;
+        varying float vFoliageLocalY;
+
+        float fHash( vec2 p ) {
+          p = fract( p * vec2( 127.1, 311.7 ) );
+          p += dot( p, p + 34.23 );
+          return fract( p.x * p.y );
+        }
+        float fNoise( vec2 p ) {
+          vec2 i = floor( p );
+          vec2 f = fract( p );
+          vec2 u = f * f * ( 3.0 - 2.0 * f );
+          return mix(
+            mix( fHash( i ), fHash( i + vec2( 1.0, 0.0 ) ), u.x ),
+            mix( fHash( i + vec2( 0.0, 1.0 ) ), fHash( i + vec2( 1.0, 1.0 ) ), u.x ),
+            u.y
+          );
+        }\n` + shader.fragmentShader;
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        float fAlbedoLum = max( 0.04, dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) );
+        float fDirectLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
+        float fLightLvl = clamp( fDirectLum / fAlbedoLum, 0.0, 1.6 );
+        float fBand = smoothstep( 0.16, 0.34, fLightLvl );
+        reflectedLight.directDiffuse *= mix( 0.45, 1.18, fBand );
+        reflectedLight.indirectDiffuse = mix( reflectedLight.indirectDiffuse * vec3( 0.78, 0.86, 1.10 ), reflectedLight.indirectDiffuse * 1.08, fBand );`,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `// Crisp sumi-e dark base + ink tip/grazing outline on grass blades, lilies, reeds & pebbles
+        float fBaseInk = 1.0 - smoothstep( 0.0, 0.13, vFoliageLocalY );
+        float fRim = 1.0 - clamp( abs( dot( normalize( normal ), normalize( vViewPosition ) ) ), 0.0, 1.0 );
+        float fEdgeInk = smoothstep( 0.64, 0.88, fRim );
+        float fTipInk = smoothstep( 0.56, 0.74, vFoliageLocalY ) * smoothstep( 0.42, 0.72, fRim );
+        float fInkMask = clamp( max( fBaseInk * 0.72, max( fEdgeInk * 0.76, fTipInk * 0.62 ) ), 0.0, 0.88 );
+        outgoingLight = mix( outgoingLight, vec3( 0.010, 0.008, 0.014 ), fInkMask );
+        #include <opaque_fragment>`,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <fog_fragment>',
+        `#include <fog_fragment>
+        float fogRawF = texture2D( uFogMap, vFoliageMapUv ).r * 255.0;
+        float exploredF = smoothstep( 0.15, 0.85, fogRawF );
+        float visibleF = smoothstep( 1.15, 1.85, fogRawF );
+        float lumaF = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) );
+        vec3 memoryF = mix( vec3( lumaF ) * vec3( 0.72, 0.68, 0.64 ), gl_FragColor.rgb * vec3( 0.62, 0.66, 0.78 ), 0.52 );
+        vec2 fScroll = vFoliageWorldPos.xz * 0.045;
+        float fWarp = fNoise( fScroll + vec2( 3.1, 7.4 ) );
+        float fCloudRaw = fNoise( fScroll * 1.8 + vec2( fWarp * 1.8, -fWarp * 1.4 ) );
+        float fCloud = smoothstep( 0.34, 0.74, fCloudRaw );
+        float fInkA = smoothstep( 0.35, 0.42, fCloudRaw ) * ( 1.0 - smoothstep( 0.43, 0.50, fCloudRaw ) );
+        float fInkB = smoothstep( 0.63, 0.68, fCloudRaw ) * ( 1.0 - smoothstep( 0.69, 0.75, fCloudRaw ) );
+        vec2 fStUv = vec2( gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y ) * ( 0.70710678 / 5.5 );
+        float fDot = 1.0 - smoothstep( 0.16, 0.26, length( fract( fStUv ) - 0.5 ) );
+        vec3 shroudF = mix( vec3( 0.855, 0.788, 0.655 ), vec3( 0.48, 0.41, 0.34 ), fCloud * 0.56 );
+        shroudF = mix( shroudF, vec3( 0.34, 0.28, 0.23 ), fDot * fCloud * 0.38 );
+        shroudF = mix( shroudF, vec3( 0.12, 0.095, 0.085 ), clamp( fInkA + fInkB * 0.75, 0.0, 1.0 ) * 0.72 );
+        gl_FragColor.rgb = mix( shroudF, mix( memoryF, gl_FragColor.rgb, visibleF ), exploredF );`,
+      );
+    };
+    mat.customProgramCacheKey = () => `okami-foliage-manga-v4-${windStrength.toFixed(2)}`;
+    return mat;
+  }
+
+  private buildMapDecor(map: TerrainMapLike): void {
+    const rng = createSeededRng(42077);
+    const half = map.worldSize * 0.5;
+    const n = map.gridSize;
+    const cell = map.cellSize;
+
+    const sampleBiomeAt = (x: number, z: number): { grass: number; mud: number; road: number; rock: number } => {
+      const cx = clamp(Math.floor((x + half) / cell), 0, n - 1);
+      const cz = clamp(Math.floor((z + half) / cell), 0, n - 1);
+      const b = (cz * n + cx) * 4;
+      return {
+        grass: (map.biomeWeights[b] ?? 0) / 255,
+        mud: (map.biomeWeights[b + 1] ?? 0) / 255,
+        road: (map.biomeWeights[b + 2] ?? 0) / 255,
+        rock: (map.biomeWeights[b + 3] ?? 0) / 255,
+      };
+    };
+
+    const isInBuildingClearing = (x: number, z: number): boolean => {
+      if (map.initialBuildings) {
+        for (let i = 0; i < map.initialBuildings.length; i++) {
+          const b = map.initialBuildings[i]!;
+          if (Math.hypot(x - b.x, z - b.z) < 5.5) return true;
+        }
+      } else {
+        if (Math.hypot(x + 54, z - 52) < 6.5 || Math.hypot(x - 54, z + 52) < 6.5) return true;
+      }
+      return false;
+    };
+
+    // 1. ~3,200 Ōkami Tapered Calligraphic Grass Blade-Fans (5 curved pointed blades each)
+    const grassGeo = createGrassTuftGeometry();
+    const grassMat = this.createFoliageMaterial(0.09, 58, 92);
+
+    const grassTarget = 3200;
+    const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, grassTarget);
+    grassMesh.castShadow = false;
+    grassMesh.receiveShadow = true;
+
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    let grassPlaced = 0;
+    let attempts = 0;
+
+    while (grassPlaced < grassTarget && attempts < grassTarget * 7) {
+      attempts++;
+      const x = (rng() * 2 - 1) * (half - 3.5);
+      const z = (rng() * 2 - 1) * (half - 3.5);
+      const h = map.sampleHeight(x, z);
+      if (h < map.waterLevel + 0.35 || h > 4.6) continue;
+
+      const bw = sampleBiomeAt(x, z);
+      if (bw.grass < 0.40 || bw.road > 0.22 || bw.rock > 0.35) continue;
+      if (isInBuildingClearing(x, z)) continue;
+
+      const s = 0.78 + rng() * 0.62;
+      dummy.position.set(x, h - 0.02, z);
+      dummy.rotation.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
+      dummy.scale.set(s, s * (0.88 + rng() * 0.38), s);
+      dummy.updateMatrix();
+      grassMesh.setMatrixAt(grassPlaced, dummy.matrix);
+
+      const tintRoll = rng();
+      if (tintRoll > 0.86) {
+        // Warm golden susuki meadow plume tint
+        col.setHex(0xdfd068);
+      } else if (tintRoll > 0.45) {
+        // Sunlit spring matcha green
+        col.setHex(0xb4eb7c);
+      } else {
+        // Deep Shinshu jade emerald
+        col.setHex(0x88cf74);
+      }
+      grassMesh.setColorAt(grassPlaced, col);
+      grassPlaced++;
+    }
+    grassMesh.count = grassPlaced;
+    grassMesh.instanceMatrix.needsUpdate = true;
+    if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
+    this.grassMesh = grassMesh;
+    this.maxGrassCount = grassPlaced;
+    this.decorGroup.add(grassMesh);
+    this.decorDisposables.push(grassGeo, grassMat);
+
+    // 1b. ~480 Crimson Higanbana Spider Lilies (彼岸花) with Tapered Stems & Star-Petal Crowns
+    const flowerGeo = createHiganbanaFlowerGeometry();
+    const flowerMat = this.createFoliageMaterial(0.085, 56, 90);
+    const flowersTarget = 480;
+    const flowersMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, flowersTarget);
+    flowersMesh.castShadow = false;
+    flowersMesh.receiveShadow = true;
+
+    let flowersPlaced = 0;
+    attempts = 0;
+    while (flowersPlaced < flowersTarget && attempts < flowersTarget * 12) {
+      attempts++;
+      const x = (rng() * 2 - 1) * (half - 4.0);
+      const z = (rng() * 2 - 1) * (half - 4.0);
+      const h = map.sampleHeight(x, z);
+      if (h < map.waterLevel + 0.42 || h > 4.4) continue;
+
+      const bw = sampleBiomeAt(x, z);
+      if (bw.grass < 0.44 || bw.road > 0.18 || bw.rock > 0.30) continue;
+      if (isInBuildingClearing(x, z)) continue;
+
+      const s = 0.82 + rng() * 0.52;
+      dummy.position.set(x, h - 0.02, z);
+      dummy.rotation.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
+      dummy.scale.set(s, s * (0.9 + rng() * 0.32), s);
+      dummy.updateMatrix();
+      flowersMesh.setMatrixAt(flowersPlaced, dummy.matrix);
+
+      const fRoll = rng();
+      if (fRoll > 0.84) {
+        // Warm golden-amber spider lily / wildflower highlight
+        col.setHex(0xffe9b5);
+      } else if (fRoll > 0.50) {
+        // Pure crimson-vermilion Higanbana (stem stays lush emerald via vertex color)
+        col.setHex(0xffffff);
+      } else {
+        // Soft sakura-tinted Higanbana variant
+        col.setHex(0xffe0e8);
+      }
+      flowersMesh.setColorAt(flowersPlaced, col);
+      flowersPlaced++;
+    }
+    flowersMesh.count = flowersPlaced;
+    flowersMesh.instanceMatrix.needsUpdate = true;
+    if (flowersMesh.instanceColor) flowersMesh.instanceColor.needsUpdate = true;
+    this.flowersMesh = flowersMesh;
+    this.maxFlowersCount = flowersPlaced;
+    this.decorGroup.add(flowersMesh);
+    this.decorDisposables.push(flowerGeo, flowerMat);
+
+    // 2. ~750 Tapered Pointed Riverbank Reeds & Floating Lotus Flowers (zero rectangular quads)
+    const reedParts: THREE.BufferGeometry[] = [];
+    const reedSpecs = [
+      { h: 0.82, w: 0.052, yaw: 0.25, tilt: 0.14, arch: 0.10, rOff: 0.05 },
+      { h: 1.08, w: 0.058, yaw: 1.52, tilt: 0.11, arch: 0.14, rOff: 0.03 },
+      { h: 0.94, w: 0.050, yaw: 2.78, tilt: 0.16, arch: 0.11, rOff: 0.06 },
+      { h: 1.18, w: 0.060, yaw: 4.02, tilt: 0.09, arch: 0.15, rOff: 0.02 },
+      { h: 0.76, w: 0.046, yaw: 5.28, tilt: 0.17, arch: 0.09, rOff: 0.05 },
+    ];
+    for (const rs of reedSpecs) {
+      reedParts.push(
+        createTaperedBladeGeometry({
+          baseWidth: rs.w,
+          height: rs.h,
+          yaw: rs.yaw,
+          outTilt: rs.tilt,
+          arch: rs.arch,
+          radialOffset: rs.rOff,
+          segments: 4,
+          baseHex: 0x1c4e2d,
+          midHex: 0x4b9342,
+          tipHex: 0x99de66,
+        }),
+      );
+    }
+    // Floating rounded lotus pad + tapered star-petal lotus blossom
+    const lotusPad = new THREE.CylinderGeometry(0.21, 0.21, 0.025, 9);
+    lotusPad.translate(0.18, 0.045, 0.14);
+    reedParts.push(addVertexColors(lotusPad, 0x266b40, 0x52ad68));
+
+    for (let p = 0; p < 6; p++) {
+      const petal = createTaperedBladeGeometry({
+        baseWidth: 0.058,
+        height: 0.11,
+        yaw: (p * Math.PI) / 3,
+        outTilt: 0.09,
+        arch: 0.03,
+        radialOffset: 0.012,
+        yOffset: 0.065,
+        segments: 3,
+        baseHex: 0xf482ac,
+        midHex: 0xffc8de,
+        tipHex: 0xfff5f9,
+      });
+      petal.translate(0.18, 0, 0.14);
+      reedParts.push(petal);
+    }
+
+    const reedsGeo = mergeGeometries(reedParts)!;
+    for (const p of reedParts) p.dispose();
+    const reedsMat = this.createFoliageMaterial(0.115, 62, 98);
+
+    const reedsTarget = 750;
+    const reedsMesh = new THREE.InstancedMesh(reedsGeo, reedsMat, reedsTarget);
+    reedsMesh.castShadow = false;
+    reedsMesh.receiveShadow = true;
+
+    let reedsPlaced = 0;
+    attempts = 0;
+    while (reedsPlaced < reedsTarget && attempts < reedsTarget * 28) {
+      attempts++;
+      const x = (rng() * 2 - 1) * (half - 4);
+      const z = (rng() * 2 - 1) * (half - 4);
+      if (Math.abs(x - z) > 38) continue;
+      const h = map.sampleHeight(x, z);
+      if (h < map.waterLevel - 0.14 || h > map.waterLevel + 0.56) continue;
+
+      const bw = sampleBiomeAt(x, z);
+      if (bw.road > 0.38) continue;
+
+      const s = 0.78 + rng() * 0.55;
+      dummy.position.set(x, h - 0.04, z);
+      dummy.rotation.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
+      dummy.scale.set(s, s * (0.85 + rng() * 0.35), s);
+      dummy.updateMatrix();
+      reedsMesh.setMatrixAt(reedsPlaced, dummy.matrix);
+      if (rng() > 0.72) {
+        col.setHex(0xffdfeb);
+      } else {
+        col.setRGB(0.84 + rng() * 0.22, 0.94 + rng() * 0.18, 0.80 + rng() * 0.15);
+      }
+      reedsMesh.setColorAt(reedsPlaced, col);
+      reedsPlaced++;
+    }
+    reedsMesh.count = reedsPlaced;
+    reedsMesh.instanceMatrix.needsUpdate = true;
+    if (reedsMesh.instanceColor) reedsMesh.instanceColor.needsUpdate = true;
+    this.reedsMesh = reedsMesh;
+    this.maxReedsCount = reedsPlaced;
+    this.decorGroup.add(reedsMesh);
+    this.decorDisposables.push(reedsGeo, reedsMat);
+
+    // 3. ~550 Ink-Contoured Mossy River Stones & Pebbles
+    const pMain = new THREE.DodecahedronGeometry(0.18, 0);
+    pMain.scale(1.2, 0.58, 0.95);
+    const pSide = new THREE.DodecahedronGeometry(0.11, 0);
+    pSide.scale(1.1, 0.65, 1.0);
+    pSide.translate(0.18, -0.02, 0.11);
+    const pebbleGeo = mergeGeometries([
+      addVertexColors(pMain, 0x455469, 0x8ea198),
+      addVertexColors(pSide, 0x3b485c, 0x7c8e8a),
+    ])!;
+    const pebbleMat = this.createFoliageMaterial(0.0, 60, 96);
+
+    const pebblesTarget = 550;
+    const pebblesMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebblesTarget);
+    pebblesMesh.castShadow = false;
+    pebblesMesh.receiveShadow = true;
+
+    let pebblesPlaced = 0;
+    attempts = 0;
+    while (pebblesPlaced < pebblesTarget && attempts < pebblesTarget * 18) {
+      attempts++;
+      const x = (rng() * 2 - 1) * (half - 3.5);
+      const z = (rng() * 2 - 1) * (half - 3.5);
+      const h = map.sampleHeight(x, z);
+      if (h < map.waterLevel - 0.08) continue;
+
+      const bw = sampleBiomeAt(x, z);
+      const isRoadside = bw.road >= 0.12 && bw.road <= 0.55;
+      const isRiverbank = h <= map.waterLevel + 0.72;
+      const isRocky = bw.rock >= 0.25;
+      if (!isRoadside && !isRiverbank && !isRocky) continue;
+
+      const s = 0.65 + rng() * 0.95;
+      dummy.position.set(x, h + 0.02, z);
+      dummy.rotation.set((rng() - 0.5) * 0.3, rng() * Math.PI * 2, (rng() - 0.5) * 0.3);
+      dummy.scale.set(s, s * (0.7 + rng() * 0.45), s);
+      dummy.updateMatrix();
+      pebblesMesh.setMatrixAt(pebblesPlaced, dummy.matrix);
+      const v = 0.78 + rng() * 0.28;
+      col.setRGB(v * 0.92, v * 0.98, v * 1.02);
+      pebblesMesh.setColorAt(pebblesPlaced, col);
+      pebblesPlaced++;
+    }
+    pebblesMesh.count = pebblesPlaced;
+    pebblesMesh.instanceMatrix.needsUpdate = true;
+    if (pebblesMesh.instanceColor) pebblesMesh.instanceColor.needsUpdate = true;
+    this.pebblesMesh = pebblesMesh;
+    this.maxPebblesCount = pebblesPlaced;
+    this.decorGroup.add(pebblesMesh);
+    this.decorDisposables.push(pebbleGeo, pebbleMat);
+
+    // 4. Vermilion Drum Bridges, Stone Lanterns & Sacred Torii Gates
+    this.buildJapaneseLandmarks(map, rng);
+  }
+
+  private fitPropToSpan(obj: THREE.Object3D, targetSpan: number): void {
+    obj.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(obj);
+    const span = Math.max(0.25, box.max.x - box.min.x, box.max.z - box.min.z);
+    const scale = clamp(targetSpan / span, 0.25, 4.0);
+    obj.scale.setScalar(scale);
+    obj.updateMatrixWorld(true);
+  }
+
+  private buildJapaneseLandmarks(map: TerrainMapLike, rng: () => number): void {
+    const landmarkAnchors: Array<{ x: number; y: number; z: number }> = [];
+    const placedPositions: Array<{ x: number; z: number }> = [];
+    const half = map.worldSize * 0.5;
+    const fords = map.fords;
+
+    const isSafeLandmarkSpot = (x: number, z: number, minClearing = 2.6): boolean => {
+      if (Math.abs(x) > half - 6 || Math.abs(z) > half - 6) return false;
+      const h = map.sampleHeight(x, z);
+      if (h < map.waterLevel + 0.35) return false;
+
+      if (fords) {
+        for (let f = 0; f < fords.length; f++) {
+          const ford = fords[f]!;
+          if (Math.hypot(x - ford.x, z - ford.z) < 6.4) return false;
+        }
+      }
+
+      if (map.initialBuildings) {
+        for (let i = 0; i < map.initialBuildings.length; i++) {
+          const b = map.initialBuildings[i]!;
+          if (Math.hypot(x - b.x, z - b.z) < 5.0) return false;
+        }
+      }
+
+      for (let i = 0; i < placedPositions.length; i++) {
+        const p = placedPositions[i]!;
+        if (Math.hypot(x - p.x, z - p.z) < minClearing) return false;
+      }
+      return true;
+    };
+
+    const disableShadowCasting = (root: THREE.Object3D): void => {
+      root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          (obj as THREE.Mesh).castShadow = false;
+        }
+      });
+    };
+
+    const placeJizoShrine = (x: number, z: number, yaw: number): boolean => {
+      if (!isSafeLandmarkSpot(x, z, 2.8)) return false;
+      const y = map.sampleHeight(x, z);
+      const jizo = this.assetManager.cloneAnimatedModel(JIZO_SHRINE_PATH, null).scene;
+      disableShadowCasting(jizo);
+      this.fitPropToSpan(jizo, 1.55);
+      jizo.position.set(x, y, z);
+      jizo.rotation.y = yaw;
+      this.decorGroup.add(jizo);
+      placedPositions.push({ x, z });
+      landmarkAnchors.push({ x, y: y + 0.9, z });
+      return true;
+    };
+
+    const placeChochinStand = (x: number, z: number, yaw: number): boolean => {
+      if (!isSafeLandmarkSpot(x, z, 2.5)) return false;
+      const y = map.sampleHeight(x, z);
+      const chochin = this.assetManager.cloneAnimatedModel(CHOCHIN_STAND_PATH, null).scene;
+      disableShadowCasting(chochin);
+      this.fitPropToSpan(chochin, 2.9);
+      chochin.position.set(x, y, z);
+      chochin.rotation.y = yaw;
+      this.decorGroup.add(chochin);
+      placedPositions.push({ x, z });
+      landmarkAnchors.push({ x, y: y + 1.5, z });
+      return true;
+    };
+
+    let jizoCount = 0;
+    let chochinCount = 0;
+
+    if (fords && fords.length > 0) {
+      const boulderMat = new THREE.MeshStandardMaterial({ color: 0x5c687c, roughness: 0.88 });
+      this.assetManager.applyOkamiMaterial(boulderMat);
+      const rockGeo = new THREE.DodecahedronGeometry(0.55, 1);
+      this.decorDisposables.push(boulderMat, rockGeo);
+
+      for (let f = 0; f < fords.length; f++) {
+        const ford = fords[f]!;
+        let angle = ford.angle;
+        if (angle === undefined) {
+          let bestAngle = -Math.PI * 0.25;
+          let bestScore = -Infinity;
+          for (let s = 0; s < 16; s++) {
+            const a = (s / 16) * Math.PI;
+            const hA = map.sampleHeight(ford.x + Math.sin(a) * 8, ford.z + Math.cos(a) * 8);
+            const hB = map.sampleHeight(ford.x - Math.sin(a) * 8, ford.z - Math.cos(a) * 8);
+            const score = hA + hB;
+            if (score > bestScore) {
+              bestScore = score;
+              bestAngle = a;
+            }
+          }
+          angle = bestAngle;
+        }
+
+        // Crossing axis along local +Z when rotated by angle
+        const fwdX = Math.sin(angle);
+        const fwdZ = Math.cos(angle);
+        const sideX = Math.cos(angle);
+        const sideZ = -Math.sin(angle);
+
+        const fordGroup = new THREE.Group();
+
+        // Vermilion Japanese Drum Bridge (太鼓橋) spanning cleanly across the river
+        const bridge = this.assetManager.cloneAnimatedModel(DRUM_BRIDGE_PATH, null).scene;
+        this.fitPropToSpan(bridge, 11.2);
+        bridge.position.set(ford.x, map.waterLevel + 0.04, ford.z);
+        bridge.rotation.y = angle;
+        fordGroup.add(bridge);
+        landmarkAnchors.push({ x: ford.x, y: map.waterLevel + 1.4, z: ford.z });
+
+        // 2 warm glowing Stone Lanterns (石灯籠) flanking each bridge end
+        for (const endSign of [-1, 1] as const) {
+          for (const sideSign of [-1, 1] as const) {
+            const lx = ford.x + fwdX * (endSign * 5.8) + sideX * (sideSign * 3.1);
+            const lz = ford.z + fwdZ * (endSign * 5.8) + sideZ * (sideSign * 3.1);
+            const ly = map.sampleHeight(lx, lz);
+            const lantern = this.assetManager.cloneAnimatedModel(STONE_LANTERN_PATH, null).scene;
+            disableShadowCasting(lantern);
+            this.fitPropToSpan(lantern, 1.15);
+            lantern.position.set(lx, ly, lz);
+            lantern.rotation.y = angle + (sideSign > 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+            fordGroup.add(lantern);
+          }
+        }
+
+        // Kunitsu-Gami Chōchin paper-lantern stand & scenic Jizō shrine beside bridge approaches
+        const chSide = f % 2 === 0 ? 1 : -1;
+        const cx = ford.x + fwdX * 7.6 + sideX * (chSide * 3.8);
+        const cz = ford.z + fwdZ * 7.6 + sideZ * (chSide * 3.8);
+        if (chochinCount < 6 && placeChochinStand(cx, cz, angle - chSide * Math.PI * 0.4)) {
+          chochinCount++;
+        }
+
+        const jx = ford.x - fwdX * 8.1 - sideX * (chSide * 4.9);
+        const jz = ford.z - fwdZ * 8.1 - sideZ * (chSide * 4.9);
+        if (jizoCount < 8 && placeJizoShrine(jx, jz, angle + chSide * Math.PI * 0.35)) {
+          jizoCount++;
+        }
+
+        // Ink-contoured mossy riverside boulders flanking the bridge approaches
+        const boulderOutlineMat = this.assetManager.createMangaOutlineMaterial(1.08, false);
+        for (let b = 0; b < 6; b++) {
+          const sideSign = b % 2 === 0 ? 1 : -1;
+          const alongOff = (rng() - 0.5) * 9.5;
+          const sideOff = sideSign * (4.3 + rng() * 1.6);
+          const bx = ford.x + fwdX * alongOff + sideX * sideOff;
+          const bz = ford.z + fwdZ * alongOff + sideZ * sideOff;
+          const by = map.sampleHeight(bx, bz);
+          const rock = new THREE.Mesh(rockGeo, boulderMat);
+          const rs = 0.65 + rng() * 0.75;
+          rock.position.set(bx, by + 0.12, bz);
+          rock.scale.set(rs * 1.25, rs * 0.68, rs);
+          rock.rotation.set(rng() * 0.4, rng() * Math.PI * 2, rng() * 0.4);
+          rock.castShadow = true;
+          rock.receiveShadow = true;
+
+          const rockOutline = new THREE.Mesh(rockGeo, boulderOutlineMat);
+          rockOutline.name = '__manga_outline';
+          rockOutline.userData.isMangaOutline = true;
+          rockOutline.castShadow = false;
+          rockOutline.receiveShadow = false;
+          rockOutline.raycast = () => {};
+          rockOutline.visible = this.outlinesEnabled;
+          rock.add(rockOutline);
+
+          fordGroup.add(rock);
+        }
+
+        this.decorGroup.add(fordGroup);
+      }
+    }
+
+    // Proud Vermilion Torii Gates (鳥居) framing temple paths / sacred groves + flanking Jizō & Chōchin
+    const toriiSpots = map.toriiSpots;
+    if (toriiSpots && toriiSpots.length > 0) {
+      for (let i = 0; i < toriiSpots.length; i++) {
+        const spot = toriiSpots[i]!;
+        const toriiYaw = spot.rotation ?? spot.angle ?? Math.PI * 0.25;
+        const torii = this.assetManager.cloneAnimatedModel(TORII_GATE_PATH, null).scene;
+        this.fitPropToSpan(torii, 5.4);
+        const ty = map.sampleHeight(spot.x, spot.z);
+        torii.position.set(spot.x, ty, spot.z);
+        torii.rotation.y = toriiYaw;
+        this.decorGroup.add(torii);
+        placedPositions.push({ x: spot.x, z: spot.z });
+        landmarkAnchors.push({ x: spot.x, y: ty + 2.2, z: spot.z });
+
+        const tFwdX = Math.sin(toriiYaw);
+        const tFwdZ = Math.cos(toriiYaw);
+        const tSideX = Math.cos(toriiYaw);
+        const tSideZ = -Math.sin(toriiYaw);
+
+        // Place Jizō Shrines beside each Torii Gate
+        for (const sSign of [-1, 1] as const) {
+          if (jizoCount >= 8) break;
+          const jx = spot.x + tSideX * (sSign * 3.8) + tFwdX * (sSign * 1.1);
+          const jz = spot.z + tSideZ * (sSign * 3.8) + tFwdZ * (sSign * 1.1);
+          if (placeJizoShrine(jx, jz, toriiYaw - sSign * 0.35)) {
+            jizoCount++;
+          }
+        }
+
+        // Place Chōchin Stands flanking Torii approach path
+        if (chochinCount < 6) {
+          const sSign = i % 2 === 0 ? 1 : -1;
+          const cx = spot.x + tSideX * (sSign * 2.9) - tFwdX * 3.3;
+          const cz = spot.z + tSideZ * (sSign * 2.9) - tFwdZ * 3.3;
+          if (placeChochinStand(cx, cz, toriiYaw + sSign * Math.PI * 0.45)) {
+            chochinCount++;
+          }
+        }
+      }
+    }
+
+    // Scenic valley bends for remaining Jizō Shrines (target 6-8 total) & Chōchin Stands (target 4-6 total)
+    const scenicJizoCandidates: Array<{ x: number; z: number; yaw: number }> = [
+      { x: -34, z: 32, yaw: 0.7 },
+      { x: 34, z: -32, yaw: -2.4 },
+      { x: -12, z: -26, yaw: 1.2 },
+      { x: 14, z: 26, yaw: -1.9 },
+      { x: -46, z: 12, yaw: 0.4 },
+      { x: 46, z: -12, yaw: 3.5 },
+      { x: -24, z: 48, yaw: 0.2 },
+      { x: 24, z: -48, yaw: 3.3 },
+    ];
+    for (let i = 0; i < scenicJizoCandidates.length && jizoCount < 7; i++) {
+      const c = scenicJizoCandidates[i]!;
+      if (placeJizoShrine(c.x, c.z, c.yaw)) {
+        jizoCount++;
+      }
+    }
+
+    const scenicChochinCandidates: Array<{ x: number; z: number; yaw: number }> = [
+      { x: -41, z: 39, yaw: 0.8 },
+      { x: 41, z: -39, yaw: -2.3 },
+      { x: -26, z: -15, yaw: 0.5 },
+      { x: 26, z: 15, yaw: -2.6 },
+      { x: -19, z: 22, yaw: 1.1 },
+    ];
+    for (let i = 0; i < scenicChochinCandidates.length && chochinCount < 5; i++) {
+      const c = scenicChochinCandidates[i]!;
+      if (placeChochinStand(c.x, c.z, c.yaw)) {
+        chochinCount++;
+      }
+    }
+
+    // 96 Luminous Gold-Vermilion Kagura Spirit Fireflies (蛍, 1 InstancedMesh draw call)
+    if (landmarkAnchors.length === 0) {
+      landmarkAnchors.push({ x: 0, y: 1.6, z: 0 });
+    }
+    const fireflyGeo = new THREE.OctahedronGeometry(0.095, 0);
+    const fireflyMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const fireflyMesh = new THREE.InstancedMesh(fireflyGeo, fireflyMat, KAGURA_FIREFLY_COUNT);
+    fireflyMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    fireflyMesh.castShadow = false;
+    fireflyMesh.receiveShadow = false;
+    fireflyMesh.frustumCulled = false;
+    fireflyMesh.renderOrder = 6;
+
+    const fCol = new THREE.Color();
+    for (let i = 0; i < KAGURA_FIREFLY_COUNT; i++) {
+      const anchor = landmarkAnchors[i % landmarkAnchors.length]!;
+      this.fireflySlots.push({
+        anchorX: anchor.x,
+        anchorY: anchor.y,
+        anchorZ: anchor.z,
+        radius: 1.4 + rng() * 4.6,
+        heightOffset: 0.35 + rng() * 2.5,
+        speed: (0.45 + rng() * 0.65) * (rng() > 0.5 ? 1 : -1),
+        phase: rng() * Math.PI * 2,
+        bobPhase: rng() * Math.PI * 2,
+        baseScale: 0.72 + rng() * 0.65,
+      });
+      fCol.setHex(i % 3 === 0 ? 0xff9e58 : 0xffe27a);
+      fireflyMesh.setColorAt(i, fCol);
+    }
+    if (fireflyMesh.instanceColor) {
+      fireflyMesh.instanceColor.needsUpdate = true;
+    }
+
+    this.fireflyMesh = fireflyMesh;
+    this.fireflyMat = fireflyMat;
+    this.decorGroup.add(fireflyMesh);
+    this.decorDisposables.push(fireflyGeo, fireflyMat);
+    this.updateKaguraFireflies();
+  }
+
+  private updateKaguraFireflies(): void {
+    if (!this.fireflyMesh || this.fireflySlots.length === 0) return;
+
+    const glowFactor = clamp(
+      Math.max(this.currentNightFactor, this.currentSunsetWeight * 0.85),
+      0,
+      1,
+    );
+    const phaseScale = 0.55 + glowFactor * 0.70;
+    if (this.fireflyMat) {
+      this.fireflyMat.opacity = 0.62 + glowFactor * 0.34;
+    }
+
+    const t = this.elapsedSeconds;
+    for (let i = 0; i < this.fireflySlots.length; i++) {
+      const s = this.fireflySlots[i]!;
+      const ang = s.phase + t * s.speed;
+      const fx = s.anchorX + Math.cos(ang) * s.radius;
+      const fz = s.anchorZ + Math.sin(ang) * s.radius;
+      const fy = s.anchorY + s.heightOffset + Math.sin(t * 2.1 + s.bobPhase) * 0.38;
+      const twinkle = 0.78 + 0.28 * Math.sin(t * 4.4 + s.phase * 2.0);
+
+      this.tmpVec3.set(fx, fy, fz);
+      this.tmpQuat.identity();
+      this.tmpScale.setScalar(s.baseScale * phaseScale * twinkle);
+      this.tmpMat4.compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
+      this.fireflyMesh.setMatrixAt(i, this.tmpMat4);
+    }
+    this.fireflyMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public resize(width: number, height: number): void {
+    if (width <= 0 || height <= 0) return;
+    this.renderer.setSize(width, height, false);
+    this.cameraController.resize(width, height);
+  }
+
+  public setBrushTargetRing(power: BrushPowerId | null, x = 0, z = 0): void {
+    this.activeBrushTarget = power;
+    if (!power) {
+      this.brushTargetGroup.visible = false;
+      return;
+    }
+
+    const def = BRUSH_POWERS[power];
+    const y = this.map ? this.map.sampleHeight(x, z) : 0;
+    this.brushTargetGroup.position.set(x, y + 0.14, z);
+    this.brushTargetMesh.scale.setScalar(def.radius);
+    this.brushTargetMat.color.set(def.color);
+    this.brushTargetGroup.visible = true;
+  }
+
+  public render(dt: number, snapshot: SimSnapshot | null, fog: FogLike | null, simAlpha = 0): void {
+    const clampedDt = Math.min(dt, 0.05);
+    this.elapsedSeconds += clampedDt;
+    this.frameCounter++;
+
+    this.assetManager.update(this.elapsedSeconds);
+    this.uFoliageTime.value = this.elapsedSeconds;
+    this.updateDayNightCycle(clampedDt);
+    this.cameraController.update(clampedDt);
+    this.updateSunShadowFollow();
+
+    if (this.activeBrushTarget !== null && this.brushTargetGroup.visible) {
+      this.brushTargetMesh.rotation.y += clampedDt * 0.9;
+    }
+
+    // Update Frustum once per frame
+    const cam = this.cameraController.camera;
+    this.projScreenMatrix.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.projScreenMatrix);
+
+    if (this.terrainRenderer && fog) {
+      this.terrainRenderer.updateFog(fog, clampedDt);
+    }
+    if (this.waterRenderer) {
+      this.waterRenderer.update(this.elapsedSeconds);
+    }
+
+    this.updateCranes(clampedDt);
+    this.updateSakuraPetals(clampedDt);
+
+    if (snapshot) {
+      let shadowCount = 0;
+      shadowCount = this.syncUnits(clampedDt, snapshot.units, fog, simAlpha, shadowCount);
+      this.syncBuildings(clampedDt, snapshot.buildings, fog);
+      this.syncResources(snapshot.resources, fog);
+      shadowCount = this.syncAnimals(clampedDt, snapshot.animals, fog, simAlpha, shadowCount);
+      this.contactShadowMesh.count = shadowCount;
+      if (shadowCount > 0) {
+        this.contactShadowMesh.instanceMatrix.needsUpdate = true;
+      }
+    }
+
+    this.vfx.update(clampedDt, snapshot, (x, z) => this.sampleFogState(fog, x, z) === 2);
+    this.renderer.render(this.scene, this.cameraController.camera);
+  }
+
+  private updateSunShadowFollow(): void {
+    const target = this.cameraController.getTarget();
+    const texelWorld = (SHADOW_FRUSTUM_HALF * 2) / this.shadowMapRes;
+    const sx = Math.round(target.x / texelWorld) * texelWorld;
+    const sz = Math.round(target.z / texelWorld) * texelWorld;
+
+    this.sunLight.target.position.set(sx, 0, sz);
+    this.sunLight.position.set(
+      sx + this.sunDirection.x * 95,
+      this.sunDirection.y * 95,
+      sz + this.sunDirection.z * 95,
+    );
+    this.sunLight.target.updateMatrixWorld();
+  }
+
+  private sampleFogState(fog: FogLike | null, x: number, z: number): FogState {
+    if (!fog || !this.map) return 2;
+    const half = this.map.worldSize * 0.5;
+    const cx = Math.max(0, Math.min(fog.gridSize - 1, Math.floor((x + half) / this.map.cellSize)));
+    const cz = Math.max(0, Math.min(fog.gridSize - 1, Math.floor((z + half) / this.map.cellSize)));
+    return (fog.getPlayerFogData()[cz * fog.gridSize + cx] ?? 0) as FogState;
+  }
+
+  private syncUnits(
+    dt: number,
+    units: UnitEntity[],
+    fog: FogLike | null,
+    simAlpha: number,
+    shadowCursor: number,
+  ): number {
+    this.seenUnitIds.clear();
+    const posAlpha = 1 - Math.exp(-14 * dt);
+    const yawAlpha = 1 - Math.exp(-10 * dt);
+    const lead = clamp(simAlpha, 0, 1) * 0.05;
+    const cam = this.cameraController.camera;
+    const camPos = cam.position;
+
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i]!;
+      this.seenUnitIds.add(u.id);
+
+      let vis = this.unitVisuals.get(u.id);
+      if (!vis) {
+        vis = this.createUnitVisual(u);
+        this.unitVisuals.set(u.id, vis);
+        this.unitsGroup.add(vis.group);
+      }
+
+      const fogState = this.sampleFogState(fog, u.x, u.z);
+      const isVisible = u.garrisonedInId === null && (u.team === 0 || fogState === 2);
+      vis.group.visible = isVisible;
+
+      // Velocity-predicted target for silky 60-144 FPS gliding between 20 Hz ticks
+      const targetX = u.x + u.vx * lead;
+      const targetZ = u.z + u.vz * lead;
+      const jumpDistSq = (targetX - vis.x) * (targetX - vis.x) + (targetZ - vis.z) * (targetZ - vis.z);
+      if (jumpDistSq > 36) {
+        vis.x = u.x;
+        vis.y = u.y;
+        vis.z = u.z;
+        vis.rotation = u.rotation;
+      } else {
+        vis.x += (targetX - vis.x) * posAlpha;
+        vis.y += (u.y - vis.y) * posAlpha;
+        vis.z += (targetZ - vis.z) * posAlpha;
+        vis.rotation = lerpAngle(vis.rotation, u.rotation, yawAlpha);
+      }
+
+      vis.group.position.set(vis.x, vis.y, vis.z);
+      vis.modelRoot.rotation.y = vis.rotation;
+
+      // Frustum cull with 4m margin
+      const stats = UNITS[u.kind];
+      this.cullSphere.set(this.tmpVec3.set(vis.x, vis.y + 0.9, vis.z), stats.radius + 4.0);
+      const inFrustum = isVisible && this.frustum.intersectsSphere(this.cullSphere);
+
+      if (!inFrustum) {
+        this.updateUnitAnim(vis, u);
+        vis.pendingAnimationDt = 0;
+        vis.hpBarGroup.visible = false;
+        vis.selectionRing.visible = false;
+        vis.selectionCrest.visible = false;
+        continue;
+      }
+
+      const distSq = camPos.distanceToSquared(this.tmpVec3);
+      this.updateUnitAnim(vis, u);
+      vis.pendingAnimationDt += dt;
+      if (distSq <= 58 * 58 || ((this.frameCounter + vis.id) & 1) === 0) {
+        vis.mixer.update(vis.pendingAnimationDt);
+        vis.pendingAnimationDt = 0;
+      }
+
+      const alive = u.hp > 0;
+      const isHovered = this.hoveredTarget?.type === 'unit' && this.hoveredTarget.id === u.id;
+      const nextHighlight: OutlineHighlightMode | null = !alive
+        ? null
+        : u.selected
+          ? u.team === 0
+            ? 'selected_ally'
+            : 'selected_enemy'
+          : isHovered
+            ? u.team === 0
+              ? 'hover_ally'
+              : 'hover_enemy'
+            : null;
+
+      const highlightChanged = vis.highlightState !== nextHighlight;
+      if (highlightChanged) {
+        vis.highlightState = nextHighlight;
+        this.applyOutlineHighlight(vis.outlineEntries, nextHighlight);
+      }
+
+      const showUnitOutline =
+        vis.highlightState !== null || (this.outlinesEnabled && distSq <= 58 * 58);
+      if (vis.outlineLodVisible !== showUnitOutline || highlightChanged) {
+        vis.outlineLodVisible = showUnitOutline;
+        for (let oe = 0; oe < vis.outlineEntries.length; oe++) {
+          const entry = vis.outlineEntries[oe]!;
+          if (!entry.isPropOutline) {
+            entry.outline.visible = showUnitOutline;
+          }
+        }
+      }
+
+      if (vis.hasVillagerProps) {
+        this.updateVillagerProps(vis, u);
+      }
+
+      // Hit flash + physical recoil pitch/lean
+      if (u.hitFlashTimer > 0) {
+        const recoilT = clamp(u.hitFlashTimer / 0.14, 0, 1);
+        vis.modelRoot.rotation.x = -0.22 * recoilT;
+        if (!vis.isFlashing) {
+          vis.isFlashing = true;
+          for (let m = 0; m < vis.meshMaterials.length; m++) {
+            const entry = vis.meshMaterials[m]!;
+            entry.mesh.material = entry.flashMaterial;
+          }
+        }
+      } else {
+        vis.modelRoot.rotation.x = 0;
+        if (vis.isFlashing) {
+          vis.isFlashing = false;
+          for (let m = 0; m < vis.meshMaterials.length; m++) {
+            const entry = vis.meshMaterials[m]!;
+            entry.mesh.material = entry.normalMaterial;
+          }
+        }
+      }
+
+      vis.modelRoot.position.y = 0;
+      vis.modelRoot.rotation.z = 0;
+      if (alive && u.animState === 'Idle') {
+        const breathe = 1 + Math.sin(this.elapsedSeconds * 2.2 + u.idleVariant * 1.7 + u.id) * 0.015;
+        vis.modelRoot.scale.set(vis.baseScale, vis.baseScale * breathe, vis.baseScale);
+        const glance = Math.sin(this.elapsedSeconds * 0.65 + u.idleVariant * 2.9 + u.id * 0.5) * 0.07;
+        vis.modelRoot.rotation.y = vis.rotation + glance;
+      } else {
+        vis.modelRoot.scale.setScalar(vis.baseScale);
+      }
+
+      // Hoof / wheel dust puffs for moving cavalry & ozutsu siege cannons
+      if (
+        alive &&
+        (u.kind === 'cavalry' || u.kind === 'ozutsu') &&
+        (u.animState === 'Walk' || u.animState === 'Run')
+      ) {
+        const dustCadence = u.isCharged === true ? 0.08 : 0.16;
+        vis.dustTimer += dt;
+        if (vis.dustTimer >= dustCadence) {
+          vis.dustTimer = 0;
+          this.vfx.spawnDustPuff(vis.x, vis.y, vis.z, vis.rotation);
+        }
+      }
+
+      // Ground Contact AO Shadow
+      if (alive && shadowCursor < MAX_CONTACT_SHADOWS) {
+        const shadowScale = stats.radius * 1.32;
+        this.tmpEuler.set(0, vis.rotation, 0);
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.set(
+          shadowScale,
+          1,
+          u.kind === 'cavalry' || u.kind === 'ozutsu' ? shadowScale * 1.35 : shadowScale,
+        );
+        this.tmpVec3B.set(vis.x, vis.y + 0.045, vis.z);
+        this.tmpMat4.compose(this.tmpVec3B, this.tmpQuat, this.tmpScale);
+        this.contactShadowMesh.setMatrixAt(shadowCursor++, this.tmpMat4);
+      }
+
+      // Hand-painted Calligraphic Ensō selection & hover seal
+      const showRing = alive && (u.selected || isHovered);
+      vis.selectionRing.visible = showRing;
+      if (showRing) {
+        const ringMat = vis.selectionRing.material as THREE.MeshBasicMaterial;
+        if (u.selected) {
+          if (ringMat.map !== this.selectedEnsoTex) {
+            ringMat.map = this.selectedEnsoTex;
+          }
+          if (u.team === 0) {
+            const jadeMix = 0.16 + 0.14 * Math.sin(this.elapsedSeconds * 3.0 + vis.id * 0.5);
+            this.tmpColor.copy(ALLY_GOLD_COLOR).lerp(ALLY_JADE_COLOR, jadeMix);
+            ringMat.color.copy(this.tmpColor);
+          } else {
+            ringMat.color.setHex(0xff4738);
+          }
+          ringMat.opacity = 0.94;
+          const pulse = 1.0 + 0.035 * Math.sin(this.elapsedSeconds * 4.0 + vis.id * 0.7);
+          vis.selectionRing.rotation.y = this.elapsedSeconds * 0.55 + vis.id * 0.6;
+          vis.selectionRing.scale.setScalar(vis.baseRingScale * pulse);
+        } else {
+          if (ringMat.map !== this.hoverEnsoTex) {
+            ringMat.map = this.hoverEnsoTex;
+          }
+          ringMat.color.setHex(u.team === 0 ? 0xfff2c2 : 0xff664d);
+          ringMat.opacity = u.team === 0 ? 0.62 : 0.72;
+          const hoverPulse = 1.02 + 0.02 * Math.sin(this.elapsedSeconds * 4.0);
+          vis.selectionRing.rotation.y = this.elapsedSeconds * 0.35 + vis.id * 0.6;
+          vis.selectionRing.scale.setScalar(vis.baseRingScale * hoverPulse);
+        }
+      }
+
+      const showHp = alive && (u.selected || u.hp < u.maxHp);
+      vis.hpBarGroup.visible = showHp;
+      if (showHp) {
+        vis.hpBarGroup.quaternion.copy(cam.quaternion);
+        const ratio = Math.max(0.01, Math.min(1, u.hp / Math.max(1, u.maxHp)));
+        vis.hpFill.scale.x = ratio;
+        vis.hpFill.position.x = -(1 - ratio) * 0.54;
+        vis.hpFillMat.color.setHex(
+          u.team === 0 ? (ratio > 0.35 ? 0x45d963 : 0xf0ad3c) : 0xe04545,
+        );
+      }
+
+      // Floating golden diamond / Kamon ink crest indicator above selected units
+      const showCrest = alive && u.selected;
+      vis.selectionCrest.visible = showCrest;
+      if (showCrest) {
+        vis.selectionCrest.quaternion.copy(cam.quaternion);
+        const bob = Math.sin(this.elapsedSeconds * 3.6 + vis.id * 0.9) * 0.07;
+        vis.selectionCrest.position.y = vis.crestBaseY + (showHp ? 0.32 : 0.05) + bob;
+        const crestScale = 1.0 + 0.06 * Math.sin(this.elapsedSeconds * 4.0 + vis.id);
+        vis.selectionCrest.scale.setScalar(crestScale);
+        const crestMat = vis.selectionCrest.material as THREE.MeshBasicMaterial;
+        crestMat.color.setHex(u.team === 0 ? 0xffdf59 : 0xff4738);
+      }
+    }
+
+    for (const [id, vis] of this.unitVisuals.entries()) {
+      if (!this.seenUnitIds.has(id)) {
+        this.unitsGroup.remove(vis.group);
+        vis.mixer.stopAllAction();
+        (vis.selectionRing.material as THREE.Material).dispose();
+        (vis.selectionCrest.material as THREE.Material).dispose();
+        vis.hpFillMat.dispose();
+        this.unitVisuals.delete(id);
+      }
+    }
+
+    return shadowCursor;
+  }
+
+  private createUnitVisual(u: UnitEntity): UnitVisual {
+    const stats = UNITS[u.kind];
+    const cloned = this.assetManager.cloneAnimatedModel(stats.modelPath, u.team);
+    const group = new THREE.Group();
+    const modelRoot = cloned.scene;
+    modelRoot.scale.setScalar(stats.scale);
+    modelRoot.rotation.y = u.rotation;
+    group.add(modelRoot);
+
+    const meshMaterials: UnitMeshMaterialEntry[] = [];
+    const props: Record<VillagerPropKey, THREE.Object3D[]> = {
+      Tool_Axe: [],
+      Tool_Pick: [],
+      Tool_Hammer: [],
+      Tool_Hoe: [],
+      Tool_Knife: [],
+      Carry_Wood: [],
+      Carry_Ore: [],
+      Carry_Grain: [],
+    };
+    let hasVillagerProps = false;
+
+    modelRoot.traverse((obj) => {
+      if (u.kind === 'villager') {
+        for (let k = 0; k < VILLAGER_PROP_KEYS.length; k++) {
+          const key = VILLAGER_PROP_KEYS[k]!;
+          if (obj.name === key || obj.name.startsWith(`${key}.`) || obj.name.startsWith(`${key}_`)) {
+            props[key].push(obj);
+            obj.visible = false;
+            hasVillagerProps = true;
+          }
+        }
+      }
+
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      if (mesh.userData?.isMangaOutline) {
+        mesh.visible = this.outlinesEnabled;
+        return;
+      }
+      const normalMat = mesh.material;
+      const flashMat = Array.isArray(normalMat)
+        ? normalMat.map((m) => this.assetManager.getHitFlashMaterial(m))
+        : this.assetManager.getHitFlashMaterial(normalMat);
+      meshMaterials.push({
+        mesh,
+        normalMaterial: normalMat,
+        flashMaterial: flashMat,
+      });
+    });
+
+    if (hasVillagerProps) {
+      for (let k = 0; k < VILLAGER_PROP_KEYS.length; k++) {
+        const list = props[VILLAGER_PROP_KEYS[k]!];
+        for (let j = 0; j < list.length; j++) {
+          const propObj = list[j]!;
+          const directOutline = propObj.userData?.mangaOutline as THREE.Object3D | undefined;
+          if (directOutline) {
+            directOutline.userData.isPropOutline = true;
+            directOutline.visible = false;
+          }
+          propObj.traverse((child) => {
+            if (child.userData?.isMangaOutline) {
+              child.userData.isPropOutline = true;
+              child.visible = false;
+            }
+          });
+        }
+      }
+    }
+
+    const outlineEntries = this.collectOutlineEntries(modelRoot);
+
+    const mixer = new THREE.AnimationMixer(modelRoot);
+    const actions = this.buildActionMap<UnitAnimState>(mixer, cloned.animations, UNIT_ANIM_FALLBACKS);
+
+    const baseRingScale = Math.max(0.62, stats.radius * 1.28);
+    const ringMat = new THREE.MeshBasicMaterial({
+      map: this.selectedEnsoTex,
+      color: u.team === 0 ? 0xffe166 : 0xff4738,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const selectionRing = new THREE.Mesh(this.ensoPlaneGeo, ringMat);
+    selectionRing.scale.setScalar(baseRingScale);
+    selectionRing.position.y = 0.06;
+    selectionRing.visible = false;
+    selectionRing.renderOrder = 3;
+    selectionRing.castShadow = false;
+    selectionRing.raycast = NOOP_INDICATOR_RAYCAST;
+    group.add(selectionRing);
+
+    const barHeight =
+      stats.kind === 'ozutsu'
+        ? 2.8
+        : stats.kind === 'daimyo' || stats.kind === 'cavalry'
+          ? 2.45
+          : 2.05;
+    const { hpBarGroup, hpFill, hpFillMat } = this.createHpBar(barHeight);
+    group.add(hpBarGroup);
+
+    const crestBaseY = barHeight + 0.14;
+    const crestMat = new THREE.MeshBasicMaterial({
+      map: this.selectionCrestTex,
+      color: u.team === 0 ? 0xffdf59 : 0xff4738,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const selectionCrest = new THREE.Mesh(this.crestGeo, crestMat);
+    selectionCrest.position.y = crestBaseY;
+    selectionCrest.visible = false;
+    selectionCrest.renderOrder = 12;
+    selectionCrest.castShadow = false;
+    selectionCrest.raycast = NOOP_INDICATOR_RAYCAST;
+    group.add(selectionCrest);
+
+    group.position.set(u.x, u.y, u.z);
+    this.tagPickable(group, 'unit', u.id);
+
+    const vis: UnitVisual = {
+      id: u.id,
+      kind: u.kind,
+      team: u.team,
+      group,
+      modelRoot,
+      baseScale: stats.scale,
+      mixer,
+      actions,
+      activeAction: null,
+      currentState: null,
+      pendingAnimationDt: 0,
+      lastAttackSeq: u.attackSeq,
+      isFlashing: false,
+      meshMaterials,
+      props,
+      hasVillagerProps,
+      selectionRing,
+      baseRingScale,
+      selectionCrest,
+      crestBaseY,
+      outlineEntries,
+      highlightState: null,
+      outlineLodVisible: this.outlinesEnabled,
+      hpBarGroup,
+      hpFill,
+      hpFillMat,
+      x: u.x,
+      y: u.y,
+      z: u.z,
+      rotation: u.rotation,
+      dustTimer: Math.random() * 0.16,
+    };
+
+    this.updateUnitAnim(vis, u, true);
+    return vis;
+  }
+
+  private updateVillagerProps(vis: UnitVisual, u: UnitEntity): void {
+    for (let k = 0; k < VILLAGER_PROP_KEYS.length; k++) {
+      const list = vis.props[VILLAGER_PROP_KEYS[k]!];
+      for (let j = 0; j < list.length; j++) {
+        const propObj = list[j]!;
+        propObj.visible = false;
+        const outline = propObj.userData?.mangaOutline as THREE.Object3D | undefined;
+        if (outline) outline.visible = false;
+      }
+    }
+
+    let activeProp: VillagerPropKey | null = null;
+    switch (u.animState) {
+      case 'Chop':
+        activeProp = 'Tool_Axe';
+        break;
+      case 'Mine':
+        activeProp = 'Tool_Pick';
+        break;
+      case 'Build':
+        activeProp = 'Tool_Hammer';
+        break;
+      case 'Farm':
+        activeProp = 'Tool_Hoe';
+        break;
+      case 'Butcher':
+        activeProp = 'Tool_Knife';
+        break;
+      case 'Carry':
+        if (u.carryKind === 'wood') activeProp = 'Carry_Wood';
+        else if (u.carryKind === 'gold' || u.carryKind === 'stone') activeProp = 'Carry_Ore';
+        else if (u.carryKind === 'food') activeProp = 'Carry_Grain';
+        break;
+      default:
+        break;
+    }
+
+    if (activeProp) {
+      const list = vis.props[activeProp];
+      const showOutline = vis.outlineLodVisible;
+      for (let j = 0; j < list.length; j++) {
+        const propObj = list[j]!;
+        propObj.visible = true;
+        const outline = propObj.userData?.mangaOutline as THREE.Object3D | undefined;
+        if (outline) outline.visible = showOutline;
+      }
+    }
+  }
+
+  private updateUnitAnim(vis: UnitVisual, u: UnitEntity, initial = false): void {
+    const nextState = u.animState;
+    const attackRestarted = !initial && u.attackSeq !== vis.lastAttackSeq;
+    if (attackRestarted) {
+      vis.lastAttackSeq = u.attackSeq;
+    }
+
+    if (vis.currentState === nextState && !attackRestarted) return;
+    vis.currentState = nextState;
+
+    const nextAction = vis.actions.get(nextState);
+    if (!nextAction) return;
+
+    const isAttackState = nextState === 'Attack' || nextState === 'Attack2';
+    const stats = UNITS[vis.kind];
+    if (isAttackState) {
+      const clipDur = Math.max(0.2, nextAction.getClip().duration);
+      nextAction.timeScale = clamp(clipDur / Math.max(0.4, stats.attackRate), 0.7, 2.2);
+    } else {
+      nextAction.timeScale = 1.0;
+    }
+
+    if (nextState === 'Death') {
+      nextAction.setLoop(THREE.LoopOnce, 1);
+      nextAction.clampWhenFinished = true;
+    } else {
+      nextAction.setLoop(THREE.LoopRepeat, Infinity);
+      nextAction.clampWhenFinished = false;
+    }
+
+    nextAction.reset();
+    if (initial) {
+      const dur = nextAction.getClip().duration;
+      if (dur > 0 && nextState !== 'Death') {
+        nextAction.time = Math.random() * dur;
+      }
+      nextAction.play();
+    } else if (attackRestarted) {
+      if (vis.activeAction && vis.activeAction !== nextAction) {
+        vis.activeAction.stop();
+      }
+      nextAction.play();
+    } else if (vis.activeAction && vis.activeAction !== nextAction) {
+      nextAction.play();
+      vis.activeAction.crossFadeTo(nextAction, 0.16, true);
+    } else {
+      nextAction.play();
+    }
+    vis.activeAction = nextAction;
+  }
+
+  private syncBuildings(dt: number, buildings: BuildingEntity[], fog: FogLike | null): void {
+    this.seenBuildingIds.clear();
+    const cam = this.cameraController.camera;
+    const camPos = cam.position;
+
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i]!;
+      if (b.hp <= 0) continue;
+      this.seenBuildingIds.add(b.id);
+
+      let vis = this.buildingVisuals.get(b.id);
+      if (!vis) {
+        vis = this.createBuildingVisual(b);
+        this.buildingVisuals.set(b.id, vis);
+        this.buildingsGroup.add(vis.group);
+      }
+
+      const fogState = this.sampleFogState(fog, b.x, b.z);
+      const isVisible = b.team === 0 || fogState >= 1;
+      vis.group.visible = isVisible;
+      vis.group.position.set(b.x, b.y, b.z);
+
+      // Rising construction scaffolding (no flat Y-squash!)
+      if (!b.isConstructed) {
+        vis.scaffoldingRoot.visible = true;
+        const p = Math.max(0.02, Math.min(1, b.buildProgress));
+        vis.modelRoot.position.y = -vis.modelHeight * (1 - p);
+      } else {
+        vis.scaffoldingRoot.visible = false;
+        vis.modelRoot.position.y = 0;
+
+        // Rising temple incense & hearth smoke on Japanese settlements, forges & shrines
+        if (
+          isVisible &&
+          (b.kind === 'town_center' ||
+            b.kind === 'house' ||
+            b.kind === 'forge' ||
+            b.kind === 'shrine')
+        ) {
+          vis.smokeTimer += dt;
+          if (vis.smokeTimer >= 0.44) {
+            vis.smokeTimer = 0;
+            this.cullSphere.set(this.tmpVec3.set(b.x, b.y + vis.modelHeight * 0.8, b.z), b.radius + 4);
+            if (this.frustum.intersectsSphere(this.cullSphere)) {
+              const smokeH = vis.modelHeight * 0.92;
+              this.vfx.spawnChimneySmoke(b.x + 0.45, b.y + smokeH, b.z - 0.35);
+            }
+          }
+        }
+      }
+
+      const isHovered = this.hoveredTarget?.type === 'building' && this.hoveredTarget.id === b.id;
+      const nextHighlight: OutlineHighlightMode | null = b.selected
+        ? b.team === 0
+          ? 'selected_ally'
+          : 'selected_enemy'
+        : isHovered
+          ? b.team === 0
+            ? 'hover_ally'
+            : 'hover_enemy'
+          : null;
+
+      const highlightChanged = vis.highlightState !== nextHighlight;
+      if (highlightChanged) {
+        vis.highlightState = nextHighlight;
+        this.applyOutlineHighlight(vis.outlineEntries, nextHighlight);
+      }
+
+      const dxCam = b.x - camPos.x;
+      const dyCam = b.y - camPos.y;
+      const dzCam = b.z - camPos.z;
+      const distSq = dxCam * dxCam + dyCam * dyCam + dzCam * dzCam;
+      const showBldgOutline =
+        vis.highlightState !== null || (this.outlinesEnabled && distSq <= 58 * 58);
+      if (vis.outlineLodVisible !== showBldgOutline || highlightChanged) {
+        vis.outlineLodVisible = showBldgOutline;
+        for (let oe = 0; oe < vis.outlineEntries.length; oe++) {
+          const entry = vis.outlineEntries[oe]!;
+          if (!entry.isPropOutline) {
+            entry.outline.visible = showBldgOutline;
+          }
+        }
+      }
+
+      const showRing = b.selected || isHovered;
+      vis.selectionRing.visible = showRing;
+      if (showRing) {
+        const mat = vis.selectionRing.material as THREE.MeshBasicMaterial;
+        if (b.selected) {
+          if (mat.map !== this.selectedEnsoTex) {
+            mat.map = this.selectedEnsoTex;
+          }
+          if (b.team === 0) {
+            const jadeMix = 0.16 + 0.14 * Math.sin(this.elapsedSeconds * 3.0 + vis.id * 0.4);
+            this.tmpColor.copy(ALLY_GOLD_COLOR).lerp(ALLY_JADE_COLOR, jadeMix);
+            mat.color.copy(this.tmpColor);
+          } else {
+            mat.color.setHex(0xff4738);
+          }
+          mat.opacity = 0.94;
+          const pulse = 1.0 + 0.035 * Math.sin(this.elapsedSeconds * 4.0 + vis.id * 0.5);
+          vis.selectionRing.rotation.y = this.elapsedSeconds * 0.55 + vis.id * 0.4;
+          vis.selectionRing.scale.setScalar(vis.baseRingScale * pulse);
+        } else {
+          if (mat.map !== this.hoverEnsoTex) {
+            mat.map = this.hoverEnsoTex;
+          }
+          mat.color.setHex(b.team === 0 ? 0xfff2c2 : 0xff664d);
+          mat.opacity = b.team === 0 ? 0.62 : 0.72;
+          const hoverPulse = 1.02 + 0.02 * Math.sin(this.elapsedSeconds * 4.0);
+          vis.selectionRing.rotation.y = this.elapsedSeconds * 0.35 + vis.id * 0.4;
+          vis.selectionRing.scale.setScalar(vis.baseRingScale * hoverPulse);
+        }
+      }
+
+      vis.cornerBrackets.visible = b.selected;
+      if (b.selected) {
+        const bracketMat = vis.cornerBrackets.material as THREE.MeshBasicMaterial;
+        bracketMat.color.setHex(b.team === 0 ? 0xffe166 : 0xff4738);
+        const bracketPulse = 1.03 + 0.025 * Math.sin(this.elapsedSeconds * 3.5 + vis.id);
+        vis.cornerBrackets.scale.setScalar(vis.baseRingScale * bracketPulse);
+      }
+
+      const showHp = b.selected || b.hp < b.maxHp;
+      vis.hpBarGroup.visible = showHp;
+      if (showHp) {
+        vis.hpBarGroup.quaternion.copy(cam.quaternion);
+        const ratio = Math.max(0.01, Math.min(1, b.hp / Math.max(1, b.maxHp)));
+        vis.hpFill.scale.x = ratio;
+        vis.hpFill.position.x = -(1 - ratio) * 0.54;
+        vis.hpFillMat.color.setHex(
+          b.team === 0 ? (ratio > 0.4 ? 0x45d963 : 0xf0ad3c) : 0xe04545,
+        );
+      }
+
+      // Rally point flag when selected
+      if (b.selected && b.team === 0 && b.rallyPoint && b.isConstructed) {
+        vis.rallyGroup.visible = true;
+        const ry = this.map ? this.map.sampleHeight(b.rallyPoint.x, b.rallyPoint.z) : b.y;
+        const dx = b.rallyPoint.x - b.x;
+        const dy = ry - b.y;
+        const dz = b.rallyPoint.z - b.z;
+        vis.rallyFlag.position.set(dx, dy, dz);
+        const linePos = vis.rallyLine.geometry.attributes.position as THREE.BufferAttribute;
+        linePos.setXYZ(0, 0, 0.25, 0);
+        linePos.setXYZ(1, dx, dy + 0.25, dz);
+        linePos.needsUpdate = true;
+      } else {
+        vis.rallyGroup.visible = false;
+      }
+    }
+
+    for (const [id, vis] of this.buildingVisuals.entries()) {
+      if (!this.seenBuildingIds.has(id)) {
+        this.buildingsGroup.remove(vis.group);
+        this.terrainRenderer?.removeBuildingDecal(id);
+        (vis.selectionRing.material as THREE.Material).dispose();
+        (vis.cornerBrackets.material as THREE.Material).dispose();
+        vis.hpFillMat.dispose();
+        vis.rallyLine.geometry.dispose();
+        (vis.rallyLine.material as THREE.Material).dispose();
+        vis.rallyFlag.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh) {
+            m.geometry.dispose();
+            if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+            else m.material.dispose();
+          }
+        });
+        this.buildingVisuals.delete(id);
+      }
+    }
+  }
+
+  private fitBuildingModelToFootprint(modelRoot: THREE.Object3D, kind: BuildingKind): number {
+    const stats = BUILDINGS[kind];
+    const rawBox = new THREE.Box3().setFromObject(modelRoot);
+    const span = Math.max(0.5, rawBox.max.x - rawBox.min.x, rawBox.max.z - rawBox.min.z);
+    const mult =
+      kind === 'wall'
+        ? 2.2
+        : kind === 'farm'
+          ? 2.05
+          : kind === 'watch_tower'
+            ? 1.95
+            : kind === 'town_center' || kind === 'castle'
+              ? 2.4
+              : 2.15;
+    const targetSpan = stats.footprintRadius * mult;
+    const fitScale = Math.max(0.45, Math.min(1.45, targetSpan / span));
+    modelRoot.scale.setScalar(fitScale);
+    modelRoot.updateMatrixWorld(true);
+    const bbox = new THREE.Box3().setFromObject(modelRoot);
+    return Math.max(1.8, bbox.max.y);
+  }
+
+  private instantiateBuildingModel(civ: CivId, kind: BuildingKind, team: TeamId | null): THREE.Object3D {
+    const modelPath = getBuildingModelPath(civ, kind);
+    if (!this.assetManager.isAssetFallback(modelPath)) {
+      const sceneRoot = this.assetManager.cloneAnimatedModel(modelPath, team).scene;
+      if (!this.outlinesEnabled) {
+        sceneRoot.traverse((obj) => {
+          if (obj.userData?.isMangaOutline) obj.visible = false;
+        });
+      }
+      return sceneRoot;
+    }
+    const fallbackRoot = this.japaneseBuildings.create(kind, team);
+    fallbackRoot.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh || !m.material) return;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) {
+        this.assetManager.applyOkamiMaterial(mat);
+      }
+    });
+    this.assetManager.attachMangaOutlines(fallbackRoot, 1.08, false);
+    if (!this.outlinesEnabled) {
+      fallbackRoot.traverse((obj) => {
+        if (obj.userData?.isMangaOutline) obj.visible = false;
+      });
+    }
+    return fallbackRoot;
+  }
+
+  private createBuildingVisual(b: BuildingEntity): BuildingVisual {
+    const stats = BUILDINGS[b.kind];
+    const group = new THREE.Group();
+    group.position.set(b.x, b.y, b.z);
+
+    const modelRoot = this.instantiateBuildingModel(b.civ, b.kind, b.team);
+    const roofHeight = this.fitBuildingModelToFootprint(modelRoot, b.kind);
+    const modelHeight = roofHeight;
+    modelRoot.rotation.y = b.rotation;
+    group.add(modelRoot);
+
+    const scaffCloned = this.assetManager.cloneAnimatedModel(SCAFFOLDING_MODEL_PATH, null);
+    const scaffoldingRoot = scaffCloned.scene;
+    if (!this.outlinesEnabled) {
+      scaffoldingRoot.traverse((obj) => {
+        if (obj.userData?.isMangaOutline) obj.visible = false;
+      });
+    }
+    const scaffBox = new THREE.Box3().setFromObject(scaffoldingRoot);
+    const scaffW = Math.max(1, scaffBox.max.x - scaffBox.min.x);
+    const targetSpan = stats.footprintRadius * 1.9;
+    const scaffScale = targetSpan / scaffW;
+    scaffoldingRoot.scale.set(scaffScale, Math.max(0.75, scaffScale * 0.9), scaffScale);
+    scaffoldingRoot.visible = !b.isConstructed;
+    group.add(scaffoldingRoot);
+
+    this.terrainRenderer?.addBuildingDecal(b.id, b.x, b.z, stats.decalRadius);
+
+    const outlineEntries = [
+      ...this.collectOutlineEntries(modelRoot),
+      ...this.collectOutlineEntries(scaffoldingRoot),
+    ];
+
+    const baseRingScale = stats.footprintRadius * 1.18;
+    const ringMat = new THREE.MeshBasicMaterial({
+      map: this.selectedEnsoTex,
+      color: b.team === 0 ? 0xffe166 : 0xff4738,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const selectionRing = new THREE.Mesh(this.ensoPlaneGeo, ringMat);
+    selectionRing.scale.setScalar(baseRingScale);
+    selectionRing.position.y = 0.08;
+    selectionRing.visible = false;
+    selectionRing.renderOrder = 3;
+    selectionRing.castShadow = false;
+    selectionRing.raycast = NOOP_INDICATOR_RAYCAST;
+    group.add(selectionRing);
+
+    const bracketsMat = new THREE.MeshBasicMaterial({
+      map: this.buildingBracketsTex,
+      color: b.team === 0 ? 0xffe166 : 0xff4738,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const cornerBrackets = new THREE.Mesh(this.ensoPlaneGeo, bracketsMat);
+    cornerBrackets.scale.setScalar(baseRingScale * 1.03);
+    cornerBrackets.position.y = 0.095;
+    cornerBrackets.visible = false;
+    cornerBrackets.renderOrder = 4;
+    cornerBrackets.castShadow = false;
+    cornerBrackets.raycast = NOOP_INDICATOR_RAYCAST;
+    group.add(cornerBrackets);
+
+    const { hpBarGroup, hpFill, hpFillMat } = this.createHpBar(roofHeight + 0.75, 2.2);
+    group.add(hpBarGroup);
+
+    const rallyGroup = new THREE.Group();
+    rallyGroup.visible = false;
+
+    const poleGeo = new THREE.CylinderGeometry(0.04, 0.05, 1.8, 6);
+    poleGeo.translate(0, 0.9, 0);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x5c3c20, roughness: 0.8 });
+    const rallyFlag = new THREE.Mesh(poleGeo, poleMat);
+    rallyFlag.castShadow = false;
+
+    const pennantGeo = new THREE.ConeGeometry(0.28, 0.72, 3);
+    pennantGeo.rotateZ(-Math.PI / 2);
+    const pennantMat = new THREE.MeshStandardMaterial({
+      color: 0xe6b83c,
+      emissive: 0x6b4b0a,
+      roughness: 0.6,
+    });
+    const pennant = new THREE.Mesh(pennantGeo, pennantMat);
+    pennant.position.set(0.36, 1.55, 0);
+    pennant.castShadow = false;
+    rallyFlag.add(pennant);
+
+    const lineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0.25, 0),
+      new THREE.Vector3(0, 0.25, 0),
+    ]);
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0xf4d26b,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const rallyLine = new THREE.Line(lineGeo, lineMat);
+    rallyGroup.add(rallyFlag, rallyLine);
+    group.add(rallyGroup);
+
+    this.tagPickable(group, 'building', b.id);
+
+    return {
+      id: b.id,
+      kind: b.kind,
+      team: b.team,
+      civ: b.civ,
+      group,
+      modelRoot,
+      modelHeight,
+      scaffoldingRoot,
+      selectionRing,
+      baseRingScale,
+      cornerBrackets,
+      outlineEntries,
+      highlightState: null,
+      outlineLodVisible: this.outlinesEnabled,
+      hpBarGroup,
+      hpFill,
+      hpFillMat,
+      rallyGroup,
+      rallyFlag,
+      rallyLine,
+      smokeTimer: (b.id * 0.17) % 0.44,
+    };
+  }
+
+  private buildResourceBatches(resources: ResourceNode[]): void {
+    this.clearResourceBatches();
+
+    const byKind = new Map<ResourceNode['kind'], ResourceNode[]>();
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i]!;
+      let list = byKind.get(r.kind);
+      if (!list) {
+        list = [];
+        byKind.set(r.kind, list);
+      }
+      list.push(r);
+    }
+
+    for (const [kind, list] of byKind.entries()) {
+      if (list.length === 0) continue;
+      const submeshes = this.assetManager.getStaticSubmeshes(RESOURCE_MODEL_PATHS[kind]);
+      const instanceIds = list.map((r) => r.id);
+      const isTree = isTreeResourceKind(kind);
+
+      const batchMeshes: Array<{
+        instancedMesh: THREE.InstancedMesh;
+        outlineMesh?: THREE.InstancedMesh;
+        localMatrix: THREE.Matrix4;
+      }> = [];
+
+      for (let s = 0; s < submeshes.length; s++) {
+        const sub = submeshes[s]!;
+        const im = new THREE.InstancedMesh(sub.geometry, sub.material, list.length);
+        im.castShadow = sub.castShadow;
+        im.receiveShadow = sub.receiveShadow;
+        im.userData.entityType = 'resource';
+        im.userData.instanceIds = instanceIds;
+
+        for (let i = 0; i < list.length; i++) {
+          const r = list[i]!;
+          const safeScale = clamp(r.scale, 0.6, 1.35);
+
+          if (isTree) {
+            const h1 = hashId(r.id, 1);
+            const h2 = hashId(r.id, 2);
+            const xzScale = safeScale * (0.88 + h1 * 0.25);
+            const yScale = safeScale * (0.84 + h2 * 0.34);
+            this.tmpScale.set(xzScale, yScale, xzScale);
+          } else {
+            this.tmpScale.setScalar(safeScale);
+          }
+
+          this.tmpEuler.set(0, r.rotation, 0);
+          this.tmpQuat.setFromEuler(this.tmpEuler);
+          this.tmpVec3.set(r.x, r.y, r.z);
+          this.tmpMat4.compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
+          this.tmpMat4B.multiplyMatrices(this.tmpMat4, sub.localMatrix);
+          im.setMatrixAt(i, this.tmpMat4B);
+
+          if (isTree && sub.isCanopy) {
+            const hCol = hashId(r.id, 3);
+            if (kind === 'tree_sakura') {
+              // Pink / blush / ivory sakura Guardian Sapling blossoms
+              if (hCol > 0.62) this.tmpColor.setRGB(1.12, 0.92, 0.98);
+              else if (hCol > 0.28) this.tmpColor.setRGB(1.06, 0.84, 0.92);
+              else this.tmpColor.setRGB(1.14, 0.98, 1.02);
+            } else if (kind === 'tree_maple') {
+              // Crimson / vermilion / golden-amber autumn maples
+              if (hCol > 0.62) this.tmpColor.setRGB(1.16, 0.78, 0.62);
+              else if (hCol > 0.28) this.tmpColor.setRGB(1.12, 0.92, 0.64);
+              else this.tmpColor.setRGB(1.04, 0.68, 0.68);
+            } else if (kind === 'tree_bamboo') {
+              // Lush jade / sunlit lime emerald bamboo
+              if (hCol > 0.58) this.tmpColor.setRGB(0.86, 1.12, 0.78);
+              else if (hCol > 0.28) this.tmpColor.setRGB(0.98, 1.14, 0.72);
+              else this.tmpColor.setRGB(0.74, 0.98, 0.80);
+            } else {
+              // Lush Japanese cedar pine
+              if (hCol > 0.5) this.tmpColor.setRGB(0.88, 1.06, 0.84);
+              else this.tmpColor.setRGB(0.76, 0.96, 0.82);
+            }
+            im.setColorAt(i, this.tmpColor);
+          } else {
+            const shade = 0.92 + hashId(r.id, 4) * 0.14;
+            this.tmpColor.setRGB(shade, shade, shade);
+            im.setColorAt(i, this.tmpColor);
+          }
+        }
+
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        this.resourcesGroup.add(im);
+
+        let outlineMesh: THREE.InstancedMesh | undefined;
+        if (!sub.isCanopy) {
+          const outlineMat = this.assetManager.createMangaOutlineMaterial(1.10, false);
+          outlineMesh = new THREE.InstancedMesh(sub.geometry, outlineMat, list.length);
+          outlineMesh.instanceMatrix = im.instanceMatrix;
+          outlineMesh.count = im.count;
+          outlineMesh.castShadow = false;
+          outlineMesh.receiveShadow = false;
+          outlineMesh.name = '__manga_outline';
+          outlineMesh.userData.isMangaOutline = true;
+          outlineMesh.raycast = () => {};
+          outlineMesh.visible = this.outlinesEnabled;
+          this.resourcesGroup.add(outlineMesh);
+        }
+
+        batchMeshes.push({ instancedMesh: im, outlineMesh, localMatrix: sub.localMatrix });
+      }
+
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i]!;
+        const safeScale = clamp(r.scale, 0.6, 1.35);
+        if (isTree) {
+          const xzScale = safeScale * (0.88 + hashId(r.id, 1) * 0.25);
+          const yScale = safeScale * (0.84 + hashId(r.id, 2) * 0.34);
+          this.tmpScale.set(xzScale, yScale, xzScale);
+        } else {
+          this.tmpScale.setScalar(safeScale);
+        }
+        this.tmpEuler.set(0, r.rotation, 0);
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpVec3.set(r.x, r.y, r.z);
+        const baseMatrix = new THREE.Matrix4().compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
+
+        this.resourceSlots.set(r.id, {
+          id: r.id,
+          kind,
+          batchIndex: i,
+          baseMatrix,
+          visibleInMesh: true,
+          depleted: r.depleted,
+        });
+      }
+
+      this.resourceBatches.set(kind, {
+        kind,
+        meshes: batchMeshes,
+        instanceIds,
+      });
+    }
+
+    this.resourceLayoutKey = `${resources.length}_${resources[0]?.id ?? 0}_${resources[resources.length - 1]?.id ?? 0}`;
+  }
+
+  private clearResourceBatches(): void {
+    for (const batch of this.resourceBatches.values()) {
+      for (const entry of batch.meshes) {
+        this.resourcesGroup.remove(entry.instancedMesh);
+        if (entry.outlineMesh) {
+          this.resourcesGroup.remove(entry.outlineMesh);
+          entry.outlineMesh.dispose();
+        }
+        entry.instancedMesh.dispose();
+      }
+    }
+    this.resourceBatches.clear();
+    this.resourceSlots.clear();
+    this.resourceLayoutKey = '';
+
+    for (const f of this.fallingTreePool) {
+      this.resourcesGroup.remove(f.group);
+    }
+    this.fallingTreePool.length = 0;
+    this.fallingTreeActive.clear();
+  }
+
+  private acquireFallingTree(r: ResourceNode): FallingTreeVisual {
+    const existing = this.fallingTreeActive.get(r.id);
+    if (existing) return existing;
+
+    const kind: TreeResourceKind = isTreeResourceKind(r.kind) ? r.kind : 'tree_pine';
+    let item = this.fallingTreePool.find((f) => f.resourceId === null && f.kind === kind);
+    if (!item) {
+      const cloned = this.assetManager.cloneAnimatedModel(RESOURCE_MODEL_PATHS[kind], null);
+      const group = new THREE.Group();
+      const modelRoot = cloned.scene;
+      if (!this.outlinesEnabled) {
+        modelRoot.traverse((obj) => {
+          if (obj.userData?.isMangaOutline) obj.visible = false;
+        });
+      }
+      group.add(modelRoot);
+      this.resourcesGroup.add(group);
+      item = { kind, group, modelRoot, resourceId: null };
+      this.fallingTreePool.push(item);
+    }
+
+    item.resourceId = r.id;
+    const safeScale = clamp(r.scale, 0.6, 1.35);
+    const xzScale = safeScale * (0.88 + hashId(r.id, 1) * 0.25);
+    const yScale = safeScale * (0.84 + hashId(r.id, 2) * 0.34);
+    item.modelRoot.scale.set(xzScale, yScale, xzScale);
+    item.group.rotation.y = r.rotation;
+    item.group.position.set(r.x, r.y, r.z);
+    item.group.visible = true;
+    this.fallingTreeActive.set(r.id, item);
+    return item;
+  }
+
+  private syncResources(resources: ResourceNode[], fog: FogLike | null): void {
+    const key = `${resources.length}_${resources[0]?.id ?? 0}_${resources[resources.length - 1]?.id ?? 0}`;
+    if (this.resourceLayoutKey !== key) {
+      this.buildResourceBatches(resources);
+    }
+
+    this.seenFallingIds.clear();
+
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i]!;
+      const slot = this.resourceSlots.get(r.id);
+      if (!slot) continue;
+
+      const isTree = isTreeResourceKind(r.kind);
+      const fogState = this.sampleFogState(fog, r.x, r.z);
+      const isFalling = isTree && r.depleted && r.fallProgress > 0 && r.fallProgress < 1;
+      const shouldShowInBatch = fogState >= 1 && !r.depleted;
+
+      slot.depleted = r.depleted;
+
+      if (shouldShowInBatch !== slot.visibleInMesh) {
+        slot.visibleInMesh = shouldShowInBatch;
+        const batch = this.resourceBatches.get(slot.kind);
+        if (batch) {
+          for (let m = 0; m < batch.meshes.length; m++) {
+            const entry = batch.meshes[m]!;
+            if (shouldShowInBatch) {
+              this.tmpMat4B.multiplyMatrices(slot.baseMatrix, entry.localMatrix);
+              entry.instancedMesh.setMatrixAt(slot.batchIndex, this.tmpMat4B);
+            } else {
+              entry.instancedMesh.setMatrixAt(slot.batchIndex, this.zeroScaleMatrix);
+            }
+            entry.instancedMesh.instanceMatrix.needsUpdate = true;
+          }
+        }
+      }
+
+      if (isFalling && fogState >= 1) {
+        this.seenFallingIds.add(r.id);
+        const falling = this.acquireFallingTree(r);
+        const p = Math.min(1, r.fallProgress);
+        falling.modelRoot.rotation.z = p * p * Math.PI * 0.46;
+        falling.modelRoot.position.y = p > 0.72 ? -(p - 0.72) * 1.4 : 0;
+      }
+    }
+
+    for (const [id, falling] of this.fallingTreeActive.entries()) {
+      if (!this.seenFallingIds.has(id)) {
+        falling.group.visible = false;
+        falling.resourceId = null;
+        this.fallingTreeActive.delete(id);
+      }
+    }
+  }
+
+  private syncAnimals(
+    dt: number,
+    animals: AnimalEntity[],
+    fog: FogLike | null,
+    simAlpha: number,
+    shadowCursor: number,
+  ): number {
+    this.seenAnimalIds.clear();
+    const posAlpha = 1 - Math.exp(-14 * dt);
+    const yawAlpha = 1 - Math.exp(-10 * dt);
+    const lead = clamp(simAlpha, 0, 1) * 0.05;
+    const cam = this.cameraController.camera;
+    const camPos = cam.position;
+
+    for (let i = 0; i < animals.length; i++) {
+      const a = animals[i]!;
+      if (a.dead && a.foodRemaining <= 0) continue;
+      this.seenAnimalIds.add(a.id);
+
+      let vis = this.animalVisuals.get(a.id);
+      if (!vis) {
+        vis = this.createAnimalVisual(a);
+        this.animalVisuals.set(a.id, vis);
+        this.animalsGroup.add(vis.group);
+      }
+
+      const fogState = this.sampleFogState(fog, a.x, a.z);
+      const isVisible = a.team === 0 || a.kind === 'amaterasu_wolf' || fogState === 2;
+      vis.group.visible = isVisible;
+
+      const targetX = a.x + a.vx * lead;
+      const targetZ = a.z + a.vz * lead;
+      const jumpDistSq = (targetX - vis.x) * (targetX - vis.x) + (targetZ - vis.z) * (targetZ - vis.z);
+      if (jumpDistSq > 36) {
+        vis.x = a.x;
+        vis.y = a.y;
+        vis.z = a.z;
+        vis.rotation = a.rotation;
+      } else {
+        vis.x += (targetX - vis.x) * posAlpha;
+        vis.y += (a.y - vis.y) * posAlpha;
+        vis.z += (targetZ - vis.z) * posAlpha;
+        vis.rotation = lerpAngle(vis.rotation, a.rotation, yawAlpha);
+      }
+
+      vis.group.position.set(vis.x, vis.y, vis.z);
+      vis.modelRoot.rotation.y = vis.rotation;
+
+      this.cullSphere.set(this.tmpVec3.set(vis.x, vis.y + 0.5, vis.z), a.radius + 4.0);
+      const inFrustum = isVisible && this.frustum.intersectsSphere(this.cullSphere);
+
+      this.updateAnimalAnim(vis, a.animState);
+      if (inFrustum) {
+        const distSq = camPos.distanceToSquared(this.tmpVec3);
+        vis.pendingAnimationDt += dt;
+        if (distSq <= 58 * 58 || ((this.frameCounter + vis.id) & 1) === 0) {
+          vis.mixer.update(vis.pendingAnimationDt);
+          vis.pendingAnimationDt = 0;
+        }
+
+        // Sacred Amaterasu White Wolf Aura: rotating golden sun-disc halo + gentle sakura/gold sparkles
+        if (vis.sunDiscHalo) {
+          vis.sunDiscHalo.visible = !a.dead;
+          if (!a.dead) {
+            vis.sunDiscHalo.rotation.z += dt * 1.15;
+            vis.sunDiscHalo.position.y = 1.15 + Math.sin(this.elapsedSeconds * 2.4) * 0.08;
+            vis.sparkleTimer += dt;
+            if (vis.sparkleTimer >= 0.14) {
+              vis.sparkleTimer = 0;
+              this.vfx.spawnSakuraSparkle(vis.x, vis.y, vis.z);
+            }
+          }
+        }
+
+        if (!a.dead && shadowCursor < MAX_CONTACT_SHADOWS) {
+          const s = Math.max(0.45, a.radius * 1.25);
+          this.tmpEuler.set(0, vis.rotation, 0);
+          this.tmpQuat.setFromEuler(this.tmpEuler);
+          this.tmpScale.set(s, 1, s * 1.25);
+          this.tmpVec3B.set(vis.x, vis.y + 0.04, vis.z);
+          this.tmpMat4.compose(this.tmpVec3B, this.tmpQuat, this.tmpScale);
+          this.contactShadowMesh.setMatrixAt(shadowCursor++, this.tmpMat4);
+        }
+      } else {
+        vis.pendingAnimationDt = 0;
+      }
+    }
+
+    for (const [id, vis] of this.animalVisuals.entries()) {
+      if (!this.seenAnimalIds.has(id)) {
+        this.animalsGroup.remove(vis.group);
+        vis.mixer.stopAllAction();
+        if (vis.sunDiscHalo) {
+          vis.sunDiscHalo.traverse((o) => {
+            const m = o as THREE.Mesh;
+            if (m.isMesh) {
+              m.geometry.dispose();
+              if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+              else m.material.dispose();
+            }
+          });
+        }
+        this.animalVisuals.delete(id);
+      }
+    }
+
+    return shadowCursor;
+  }
+
+  private createAmaterasuSunHalo(): THREE.Group {
+    const haloGroup = new THREE.Group();
+    const goldMat = new THREE.MeshBasicMaterial({
+      color: 0xffe066,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ringGeo = new THREE.RingGeometry(0.42, 0.56, 20);
+    const ring = new THREE.Mesh(ringGeo, goldMat);
+    ring.castShadow = false;
+    haloGroup.add(ring);
+
+    const flameMat = new THREE.MeshBasicMaterial({
+      color: 0xff9e4a,
+      transparent: true,
+      opacity: 0.82,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const rayGeo = new THREE.ConeGeometry(0.11, 0.34, 4);
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2;
+      const ray = new THREE.Mesh(rayGeo, flameMat);
+      ray.position.set(Math.cos(ang) * 0.68, Math.sin(ang) * 0.68, 0);
+      ray.rotation.z = ang - Math.PI * 0.5;
+      ray.castShadow = false;
+      haloGroup.add(ray);
+    }
+
+    haloGroup.position.set(0, 1.15, -0.15);
+    haloGroup.rotation.x = 0.25;
+    haloGroup.renderOrder = 5;
+    return haloGroup;
+  }
+
+  private createAnimalVisual(a: AnimalEntity): AnimalVisual {
+    const path = ANIMAL_MODEL_PATHS[a.kind];
+    const cloned = this.assetManager.cloneAnimatedModel(path, a.team);
+    const group = new THREE.Group();
+    const modelRoot = cloned.scene;
+    if (!this.outlinesEnabled) {
+      modelRoot.traverse((obj) => {
+        if (obj.userData?.isMangaOutline) obj.visible = false;
+      });
+    }
+    modelRoot.rotation.y = a.rotation;
+    group.position.set(a.x, a.y, a.z);
+    group.add(modelRoot);
+
+    let sunDiscHalo: THREE.Group | null = null;
+    if (a.kind === 'amaterasu_wolf') {
+      sunDiscHalo = this.createAmaterasuSunHalo();
+      modelRoot.add(sunDiscHalo);
+    }
+
+    const mixer = new THREE.AnimationMixer(modelRoot);
+    const actions = this.buildActionMap<AnimalAnimState>(mixer, cloned.animations, ANIMAL_ANIM_FALLBACKS);
+
+    this.tagPickable(group, 'animal', a.id);
+
+    const vis: AnimalVisual = {
+      id: a.id,
+      kind: a.kind,
+      team: a.team,
+      group,
+      modelRoot,
+      mixer,
+      actions,
+      activeAction: null,
+      currentState: null,
+      pendingAnimationDt: 0,
+      sunDiscHalo,
+      sparkleTimer: 0,
+      x: a.x,
+      y: a.y,
+      z: a.z,
+      rotation: a.rotation,
+    };
+    this.updateAnimalAnim(vis, a.animState, true);
+    return vis;
+  }
+
+  private updateAnimalAnim(vis: AnimalVisual, nextState: AnimalAnimState, initial = false): void {
+    if (vis.currentState === nextState) return;
+    vis.currentState = nextState;
+
+    const nextAction = vis.actions.get(nextState);
+    if (!nextAction) return;
+
+    if (nextState === 'Death') {
+      nextAction.setLoop(THREE.LoopOnce, 1);
+      nextAction.clampWhenFinished = true;
+    } else {
+      nextAction.setLoop(THREE.LoopRepeat, Infinity);
+      nextAction.clampWhenFinished = false;
+    }
+
+    nextAction.reset();
+    if (initial) {
+      const dur = nextAction.getClip().duration;
+      if (dur > 0 && nextState !== 'Death') {
+        nextAction.time = Math.random() * dur;
+      }
+      nextAction.play();
+    } else if (vis.activeAction && vis.activeAction !== nextAction) {
+      nextAction.play();
+      vis.activeAction.crossFadeTo(nextAction, 0.18, true);
+    } else {
+      nextAction.play();
+    }
+    vis.activeAction = nextAction;
+  }
+
+  public setBuildGhost(
+    kind: BuildingKind | null,
+    civ: CivId = 'oda',
+    x = 0,
+    z = 0,
+    valid = true,
+  ): void {
+    if (!kind) {
+      this.ghostGroup.visible = false;
+      this.activeGhostKey = null;
+      return;
+    }
+
+    const key = `${civ}_${kind}`;
+    if (this.activeGhostKey !== key) {
+      this.ghostGroup.clear();
+      let entry = this.ghostCache.get(key);
+      if (!entry) {
+        const root = this.instantiateBuildingModel(civ, kind, null);
+        this.fitBuildingModelToFootprint(root, kind);
+        const mats: THREE.MeshStandardMaterial[] = [];
+
+        root.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.isMesh) return;
+          if (m.userData?.isMangaOutline) {
+            m.visible = false;
+            return;
+          }
+          m.castShadow = false;
+          m.receiveShadow = false;
+          const ghostMat = new THREE.MeshStandardMaterial({
+            color: 0x38d968,
+            emissive: 0x1e7a38,
+            emissiveIntensity: 0.45,
+            transparent: true,
+            opacity: 0.56,
+            depthWrite: false,
+            roughness: 0.7,
+          });
+          m.material = ghostMat;
+          mats.push(ghostMat);
+        });
+
+        const r = BUILDINGS[kind].footprintRadius;
+        const ringGeo = new THREE.RingGeometry(r * 0.94, r * 1.08, 40);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0x38d968,
+          transparent: true,
+          opacity: 0.85,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.position.y = 0.08;
+        ring.castShadow = false;
+
+        entry = { root, ring, mats };
+        this.ghostCache.set(key, entry);
+      }
+
+      this.ghostGroup.add(entry.root, entry.ring);
+      this.activeGhostKey = key;
+    }
+
+    const active = this.ghostCache.get(key);
+    if (active) {
+      const col = valid ? 0x38d968 : 0xe5484d;
+      const em = valid ? 0x1e7a38 : 0x821e22;
+      for (const mat of active.mats) {
+        mat.color.setHex(col);
+        mat.emissive.setHex(em);
+      }
+      (active.ring.material as THREE.MeshBasicMaterial).color.setHex(col);
+    }
+
+    const y = this.map ? this.map.sampleHeight(x, z) : 0;
+    this.ghostGroup.position.set(x, y, z);
+    this.ghostGroup.visible = true;
+  }
+
+  public screenToWorld(ndcX: number, ndcY: number): { x: number; y: number; z: number } | null {
+    this.ndcVec.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.ndcVec, this.cameraController.camera);
+
+    if (this.terrainRenderer) {
+      const hits = this.raycaster.intersectObject(this.terrainRenderer.getRaycastTarget(), false);
+      if (hits.length > 0) {
+        const pt = hits[0]!.point;
+        return { x: pt.x, y: pt.y, z: pt.z };
+      }
+    }
+
+    const waterY = this.map ? this.map.waterLevel : 0;
+    this.fallbackPlane.constant = -waterY;
+    const hit = this.raycaster.ray.intersectPlane(this.fallbackPlane, this.tmpVec3);
+    if (!hit) return null;
+    return { x: hit.x, y: hit.y, z: hit.z };
+  }
+
+  public pickEntityAt(ndcX: number, ndcY: number): PickResult | null {
+    this.ndcVec.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.ndcVec, this.cameraController.camera);
+
+    const targets: THREE.Object3D[] = [
+      this.unitsGroup,
+      this.buildingsGroup,
+      this.animalsGroup,
+      this.resourcesGroup,
+    ];
+    const hits = this.raycaster.intersectObjects(targets, true);
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i]!;
+      // InstancedMesh resource picking
+      if (h.instanceId !== undefined && h.object.userData?.instanceIds) {
+        const instanceIds = h.object.userData.instanceIds as number[];
+        const resId = instanceIds[h.instanceId];
+        if (resId !== undefined) {
+          const slot = this.resourceSlots.get(resId);
+          if (slot && slot.visibleInMesh && !slot.depleted) {
+            return {
+              type: 'resource',
+              id: resId,
+              point: h.point.clone(),
+            };
+          }
+        }
+        continue;
+      }
+
+      const info = this.findPickData(h.object);
+      if (info && this.isEntityGroupVisible(info.type, info.id)) {
+        return {
+          type: info.type,
+          id: info.id,
+          point: h.point.clone(),
+        };
+      }
+    }
+
+    // Screen-space fallback for small moving units so clicking feels responsive
+    let bestUnitId: number | null = null;
+    let bestDistSq = 0.032 * 0.032;
+    const cam = this.cameraController.camera;
+
+    for (const vis of this.unitVisuals.values()) {
+      if (!vis.group.visible) continue;
+      this.tmpVec3.set(vis.x, vis.y + 0.85, vis.z).project(cam);
+      if (this.tmpVec3.z > 1) continue;
+      const dx = this.tmpVec3.x - ndcX;
+      const dy = this.tmpVec3.y - ndcY;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestUnitId = vis.id;
+      }
+    }
+
+    if (bestUnitId !== null) {
+      const vis = this.unitVisuals.get(bestUnitId)!;
+      return {
+        type: 'unit',
+        id: bestUnitId,
+        point: new THREE.Vector3(vis.x, vis.y, vis.z),
+      };
+    }
+
+    return null;
+  }
+
+  public getPlayerUnitsInNdcBox(minX: number, minY: number, maxX: number, maxY: number): number[] {
+    const cam = this.cameraController.camera;
+    const selectedIds: number[] = [];
+
+    for (const vis of this.unitVisuals.values()) {
+      if (vis.team !== 0 || !vis.group.visible || vis.currentState === 'Death') continue;
+      this.tmpVec3.set(vis.x, vis.y + 0.75, vis.z).project(cam);
+      if (this.tmpVec3.z < -1 || this.tmpVec3.z > 1) continue;
+      if (
+        this.tmpVec3.x >= minX &&
+        this.tmpVec3.x <= maxX &&
+        this.tmpVec3.y >= minY &&
+        this.tmpVec3.y <= maxY
+      ) {
+        selectedIds.push(vis.id);
+      }
+    }
+
+    return selectedIds;
+  }
+
+  public getVisiblePlayerUnitsOfKind(kind: UnitEntity['kind']): number[] {
+    const cam = this.cameraController.camera;
+    const ids: number[] = [];
+
+    for (const vis of this.unitVisuals.values()) {
+      if (vis.team !== 0 || vis.kind !== kind || !vis.group.visible || vis.currentState === 'Death') continue;
+      this.tmpVec3.set(vis.x, vis.y + 0.75, vis.z).project(cam);
+      if (
+        this.tmpVec3.z >= -1 &&
+        this.tmpVec3.z <= 1 &&
+        Math.abs(this.tmpVec3.x) <= 1 &&
+        Math.abs(this.tmpVec3.y) <= 1
+      ) {
+        ids.push(vis.id);
+      }
+    }
+
+    return ids;
+  }
+
+  private isEntityGroupVisible(type: PickEntityType, id: number): boolean {
+    switch (type) {
+      case 'unit':
+        return this.unitVisuals.get(id)?.group.visible ?? false;
+      case 'building':
+        return this.buildingVisuals.get(id)?.group.visible ?? false;
+      case 'resource': {
+        const slot = this.resourceSlots.get(id);
+        return Boolean(slot && slot.visibleInMesh && !slot.depleted);
+      }
+      case 'animal':
+        return this.animalVisuals.get(id)?.group.visible ?? false;
+    }
+  }
+
+  private findPickData(obj: THREE.Object3D | null): { type: PickEntityType; id: number } | null {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      const t = cur.userData?.entityType as PickEntityType | undefined;
+      const id = cur.userData?.entityId as number | undefined;
+      if (t !== undefined && id !== undefined) {
+        return { type: t, id };
+      }
+      cur = cur.parent;
+    }
+    return null;
+  }
+
+  private tagPickable(root: THREE.Object3D, type: PickEntityType, id: number): void {
+    root.userData.entityType = type;
+    root.userData.entityId = id;
+    root.traverse((child) => {
+      if (child.userData?.isMangaOutline) return;
+      child.userData.entityType = type;
+      child.userData.entityId = id;
+    });
+  }
+
+  private createHpBar(height: number, widthScale = 1): {
+    hpBarGroup: THREE.Group;
+    hpFill: THREE.Mesh;
+    hpFillMat: THREE.MeshBasicMaterial;
+  } {
+    const hpBarGroup = new THREE.Group();
+    hpBarGroup.position.y = height;
+    hpBarGroup.scale.set(widthScale, widthScale > 1.5 ? 1.25 : 1, 1);
+    hpBarGroup.visible = false;
+    hpBarGroup.renderOrder = 10;
+
+    const bg = new THREE.Mesh(this.hpBgGeo, this.hpBgMat);
+    bg.renderOrder = 10;
+    bg.castShadow = false;
+    const hpFillMat = new THREE.MeshBasicMaterial({ color: 0x45d963, depthTest: false, depthWrite: false });
+    const hpFill = new THREE.Mesh(this.hpFillGeo, hpFillMat);
+    hpFill.position.z = 0.005;
+    hpFill.renderOrder = 11;
+    hpFill.castShadow = false;
+
+    hpBarGroup.add(bg, hpFill);
+    return { hpBarGroup, hpFill, hpFillMat };
+  }
+
+  private buildActionMap<T extends string>(
+    mixer: THREE.AnimationMixer,
+    clips: THREE.AnimationClip[],
+    fallbacks: Record<T, T[]>,
+  ): Map<T, THREE.AnimationAction> {
+    const map = new Map<T, THREE.AnimationAction>();
+    if (clips.length === 0) return map;
+
+    const findClip = (name: string): THREE.AnimationClip | undefined => {
+      const lower = name.toLowerCase();
+      return (
+        clips.find((c) => c.name.toLowerCase() === lower) ??
+        clips.find((c) => c.name.toLowerCase().includes(lower))
+      );
+    };
+
+    for (const key of Object.keys(fallbacks) as T[]) {
+      const candidates = fallbacks[key];
+      let matched: THREE.AnimationClip | undefined;
+      for (const cand of candidates) {
+        matched = findClip(cand);
+        if (matched) break;
+      }
+      if (!matched && key !== 'Death') {
+        matched = clips[0];
+      }
+      if (matched) {
+        map.set(key, mixer.clipAction(matched));
+      }
+    }
+
+    return map;
+  }
+
+  public clearVisualPools(): void {
+    this.hoveredTarget = null;
+    for (const vis of this.unitVisuals.values()) {
+      this.unitsGroup.remove(vis.group);
+      vis.mixer.stopAllAction();
+      (vis.selectionRing.material as THREE.Material).dispose();
+      (vis.selectionCrest.material as THREE.Material).dispose();
+      vis.hpFillMat.dispose();
+    }
+    this.unitVisuals.clear();
+
+    for (const vis of this.buildingVisuals.values()) {
+      this.buildingsGroup.remove(vis.group);
+      this.terrainRenderer?.removeBuildingDecal(vis.id);
+      (vis.selectionRing.material as THREE.Material).dispose();
+      (vis.cornerBrackets.material as THREE.Material).dispose();
+      vis.hpFillMat.dispose();
+      vis.rallyLine.geometry.dispose();
+      (vis.rallyLine.material as THREE.Material).dispose();
+    }
+    this.buildingVisuals.clear();
+
+    this.clearResourceBatches();
+
+    for (const vis of this.animalVisuals.values()) {
+      this.animalsGroup.remove(vis.group);
+      vis.mixer.stopAllAction();
+      if (vis.sunDiscHalo) {
+        vis.sunDiscHalo.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (m.isMesh) {
+            m.geometry.dispose();
+            if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+            else m.material.dispose();
+          }
+        });
+      }
+    }
+    this.animalVisuals.clear();
+
+    this.contactShadowMesh.count = 0;
+    this.vfx.clear();
+  }
+
+  public dispose(): void {
+    this.clearVisualPools();
+    this.clearMapDecor();
+    this.cameraController.dispose();
+    this.vfx.dispose();
+    this.terrainRenderer?.dispose();
+    this.waterRenderer?.dispose();
+    this.envRenderTarget?.dispose();
+    this.skyDomeGeo?.dispose();
+    this.skyDomeMat?.dispose();
+    this.hpBgGeo.dispose();
+    this.hpFillGeo.dispose();
+    this.hpBgMat.dispose();
+    this.ensoPlaneGeo.dispose();
+    this.crestGeo.dispose();
+    this.selectedEnsoTex.dispose();
+    this.hoverEnsoTex.dispose();
+    this.buildingBracketsTex.dispose();
+    this.selectionCrestTex.dispose();
+    this.contactShadowGeo.dispose();
+    this.contactShadowTex.dispose();
+    this.contactShadowMat.dispose();
+    this.sakuraPetalGeo.dispose();
+    this.sakuraPetalMat.dispose();
+    this.brushTargetMesh.geometry.dispose();
+    this.brushTargetMat.dispose();
+    this.brushTargetTex.dispose();
+
+    for (const d of this.craneDisposables) {
+      d.dispose();
+    }
+    this.craneDisposables.length = 0;
+
+    for (const entry of this.ghostCache.values()) {
+      for (const mat of entry.mats) mat.dispose();
+      entry.ring.geometry.dispose();
+      (entry.ring.material as THREE.Material).dispose();
+    }
+    this.ghostCache.clear();
+    this.japaneseBuildings.dispose();
+    this.renderer.dispose();
+  }
+}
+
+function angleDiff(a: number, b: number): number {
+  let diff = ((a - b + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  return a + angleDiff(b, a) * t;
+}

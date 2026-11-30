@@ -1,0 +1,405 @@
+export type CivId = 'oda' | 'takeda' | 'tokugawa';
+
+export type Age = 1 | 2 | 3 | 4;
+
+export type TeamId = 0 | 1; // 0 = Player, 1 = AI
+
+export type GameMode = 'skirmish' | 'training';
+
+export type ResourceKind = 'wood' | 'food' | 'gold' | 'stone';
+
+export interface Resources {
+  wood: number;
+  food: number;
+  gold: number;
+  stone: number;
+}
+
+export type VillagerTool = 'axe' | 'pick' | 'hoe' | 'hammer' | 'knife' | 'basket';
+
+export type BrushPowerId = 'bloom' | 'thunder' | 'gale';
+
+export type UnitKind =
+  | 'villager'
+  | 'ashigaru'
+  | 'samurai'
+  | 'yumi'
+  | 'cavalry'
+  | 'shinobi'
+  | 'sohei'
+  | 'teppo'
+  | 'daimyo'
+  | 'ozutsu';
+
+export type BuildingKind =
+  | 'town_center'
+  | 'house'
+  | 'mill'
+  | 'lumber_camp'
+  | 'mining_camp'
+  | 'farm'
+  | 'dojo'
+  | 'archery'
+  | 'stable'
+  | 'forge'
+  | 'shrine'
+  | 'market'
+  | 'watch_tower'
+  | 'wall'
+  | 'castle';
+
+export type BuildingModelKey =
+  | 'tc'
+  | 'house'
+  | 'mill'
+  | 'lumber'
+  | 'mining'
+  | 'farm'
+  | 'dojo'
+  | 'archery'
+  | 'stable'
+  | 'forge'
+  | 'shrine'
+  | 'market'
+  | 'tower'
+  | 'wall'
+  | 'castle';
+
+export type NatureKind =
+  | 'tree_sakura'
+  | 'tree_bamboo'
+  | 'tree_maple'
+  | 'tree_pine'
+  | 'gold_mine'
+  | 'stone_mine'
+  | 'berry_bush'
+  | 'deer'
+  | 'fox'
+  | 'amaterasu_wolf';
+
+export type UnitAnimState =
+  | 'Idle'
+  | 'Walk'
+  | 'Run'
+  | 'Attack'
+  | 'Attack2'
+  | 'Chop'
+  | 'Mine'
+  | 'Farm'
+  | 'Forage'
+  | 'Butcher'
+  | 'Build'
+  | 'Carry'
+  | 'Death';
+
+export type UnitStance = 'aggressive' | 'defensive' | 'stand_ground';
+
+export type FormationKind = 'line' | 'box' | 'staggered';
+
+export type UnitArmorClass =
+  | 'infantry'
+  | 'cavalry'
+  | 'archer'
+  | 'siege'
+  | 'villager'
+  | 'hero'
+  | 'monk'
+  | 'gunpowder';
+
+export type BonusTarget = UnitArmorClass | 'building' | 'ashigaru';
+
+export type DamageType = 'melee' | 'pierce' | 'siege' | 'gunpowder' | 'spirit';
+
+export type ProjectileKind = 'arrow' | 'shuriken' | 'boulder' | 'musket_ball' | 'spirit_bolt';
+
+export type TechId =
+  | 'straw_sandals'
+  | 'bamboo_forestry'
+  | 'tamahagane'
+  | 'oyoroi_armor'
+  | 'yumi_archery'
+  | 'stone_base'
+  | 'bushido'
+  | 'takeda_steeds'
+  | 'teppo_drills'
+  | 'shinto_blessing'
+  | 'ninja_arts'
+  | 'castle_archers';
+
+export type AgeTechId = 'age_heian' | 'age_kamakura' | 'age_sengoku';
+
+export interface Vec2 {
+  x: number;
+  z: number;
+}
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type UnitOrderKind =
+  | 'idle'
+  | 'move'
+  | 'attack_move'
+  | 'gather'
+  | 'return_resource'
+  | 'build'
+  | 'repair'
+  | 'attack_unit'
+  | 'attack_building'
+  | 'attack_animal'
+  | 'garrison'
+  | 'patrol';
+
+export interface UnitOrder {
+  kind: UnitOrderKind;
+  targetPos?: Vec2;
+  targetId?: number;
+  patrolStart?: Vec2;
+  patrolEnd?: Vec2;
+  patrolForward?: boolean;
+}
+
+export interface UnitEntity {
+  id: number;
+  kind: UnitKind;
+  team: TeamId;
+  civ: CivId;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  rotation: number; // yaw in radians
+  hp: number;
+  maxHp: number;
+  radius: number;
+  stance: UnitStance;
+  formation: FormationKind;
+  animState: UnitAnimState;
+  animTime: number;
+  order: UnitOrder;
+  waypoints: Vec2[];
+  attackCooldown: number;
+  attackSeq: number;
+  hitFlashTimer: number;
+  gatherTool: VillagerTool | null;
+  idleVariant: number;
+  pendingAttackTimer?: number;
+  pendingAttackTargetId?: number | null;
+  pendingAttackTargetType?: 'unit' | 'building' | 'animal' | null;
+  buffTimer?: number;
+  knockVx?: number;
+  knockVz?: number;
+  chargeTimer?: number;
+  isCharged?: boolean;
+  comboCount?: number;
+  smokeDashCooldown?: number;
+  warCryCooldown?: number;
+  carryKind: ResourceKind | null;
+  carryAmount: number;
+  gatherTimer: number;
+  lastGatherNodeId: number | null;
+  garrisonedInId: number | null;
+  selected: boolean;
+  controlGroup: number | null;
+  deathTimer: number;
+}
+
+export interface ProductionQueueItem {
+  kind: 'unit' | 'tech' | 'age';
+  id: UnitKind | TechId | AgeTechId;
+  progress: number;
+  totalTime: number;
+}
+
+export interface BuildingEntity {
+  id: number;
+  kind: BuildingKind;
+  team: TeamId;
+  civ: CivId;
+  x: number;
+  y: number;
+  z: number;
+  rotation: number;
+  hp: number;
+  maxHp: number;
+  radius: number;
+  isConstructed: boolean;
+  buildProgress: number; // 0..1
+  queue: ProductionQueueItem[];
+  rallyPoint: Vec2 | null;
+  garrisonedUnitIds: number[];
+  attackCooldown: number;
+  targetEntityId: number | null;
+  selected: boolean;
+  controlGroup: number | null;
+  /** Remaining food for rice paddies / farms */
+  foodRemaining?: number;
+}
+
+export interface ResourceNode {
+  id: number;
+  kind: Extract<
+    NatureKind,
+    'tree_sakura' | 'tree_bamboo' | 'tree_maple' | 'tree_pine' | 'gold_mine' | 'stone_mine' | 'berry_bush'
+  >;
+  resourceKind: ResourceKind;
+  x: number;
+  y: number;
+  z: number;
+  rotation: number;
+  scale: number;
+  amount: number;
+  maxAmount: number;
+  radius: number;
+  depleted: boolean;
+  /** Visual fall progress 0..1 when tree is chopped down */
+  fallProgress: number;
+}
+
+export interface AnimalEntity {
+  id: number;
+  kind: Extract<NatureKind, 'deer' | 'fox' | 'amaterasu_wolf'>;
+  team: TeamId | null; // null = wild/gaia
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  rotation: number;
+  hp: number;
+  maxHp: number;
+  foodRemaining: number;
+  radius: number;
+  isHostile: boolean;
+  isSacred?: boolean;
+  animState: 'Idle' | 'Walk' | 'Run' | 'Attack' | 'Death';
+  attackCooldown: number;
+  homePos: Vec2;
+  targetPos: Vec2 | null;
+  targetUnitId: number | null;
+  dead: boolean;
+}
+
+export interface ProjectileEntity {
+  id: number;
+  kind: ProjectileKind;
+  team: TeamId;
+  damage: number;
+  damageType: DamageType;
+  bonusVsBuilding: number;
+  splashRadius: number;
+  startPos: Vec3;
+  pos: Vec3;
+  targetPos: Vec3;
+  targetId: number | null;
+  targetType: 'unit' | 'building' | 'animal' | 'ground';
+  speed: number;
+  arcHeight: number;
+  progress: number; // 0..1
+  hit: boolean;
+  isFlaming?: boolean;
+}
+
+export type SimEventType =
+  | 'arrow_fired'
+  | 'fire_arrow_fired'
+  | 'musket_fired'
+  | 'shuriken_fired'
+  | 'ozutsu_fired'
+  | 'melee_hit'
+  | 'projectile_hit'
+  | 'iaido_crit'
+  | 'charge_impact'
+  | 'parry_clash'
+  | 'smoke_dash'
+  | 'war_cry'
+  | 'heal_pulse'
+  | 'wood_chop'
+  | 'mine_hit'
+  | 'farm_gather'
+  | 'forage_gather'
+  | 'butcher_gather'
+  | 'build_hammer'
+  | 'building_complete'
+  | 'building_destroyed'
+  | 'unit_trained'
+  | 'unit_died'
+  | 'age_up'
+  | 'tech_researched'
+  | 'under_attack'
+  | 'resource_dropoff'
+  | 'brush_bloom'
+  | 'brush_thunder'
+  | 'brush_gale'
+  | 'amaterasu_blessing';
+
+export interface SimEvent {
+  type: SimEventType;
+  team: TeamId;
+  pos: Vec3;
+  entityId?: number;
+  detail?: string;
+}
+
+export interface PlayerState {
+  team: TeamId;
+  civ: CivId;
+  name: string;
+  age: Age;
+  ageUpInProgress: Age | null;
+  resources: Resources;
+  spirit: number;
+  maxSpirit: number;
+  brushCooldowns: Record<BrushPowerId, number>;
+  population: number;
+  popCap: number;
+  maxPopCap: number;
+  researchedTechs: TechId[];
+  techsInProgress: TechId[];
+  stats: {
+    unitsTrained: number;
+    unitsLost: number;
+    enemiesKilled: number;
+    buildingsBuilt: number;
+    buildingsRazed: number;
+    resourcesGathered: Resources;
+  };
+  defeated: boolean;
+}
+
+export type MapSizePreset = 'small' | 'medium' | 'large';
+export type DifficultyLevel = 'easy' | 'normal' | 'hard';
+
+export interface GameConfig {
+  mode?: GameMode;
+  playerCiv: CivId;
+  aiCiv: CivId;
+  mapSize: MapSizePreset;
+  difficulty: DifficultyLevel;
+  startingAge: Age;
+  startingResources: Resources;
+  populationLimit: number;
+  seed: number;
+  revealMap: boolean;
+}
+
+export type FogState = 0 | 1 | 2; // 0 = unexplored, 1 = explored/shroud, 2 = visible
+
+export interface SimSnapshot {
+  tick: number;
+  elapsedSeconds: number;
+  paused: boolean;
+  gameSpeed: number;
+  winner: TeamId | null;
+  players: Record<TeamId, PlayerState>;
+  units: UnitEntity[];
+  buildings: BuildingEntity[];
+  resources: ResourceNode[];
+  animals: AnimalEntity[];
+  projectiles: ProjectileEntity[];
+  events: SimEvent[];
+}

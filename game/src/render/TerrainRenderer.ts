@@ -1,0 +1,799 @@
+import * as THREE from 'three';
+
+export interface TerrainMapLike {
+  gridSize: number;
+  worldSize: number;
+  cellSize: number;
+  waterLevel: number;
+  heights: Float32Array;
+  biomeWeights: Uint8Array;
+  sampleHeight(x: number, z: number): number;
+  playerBase?: { x: number; z: number };
+  aiBase?: { x: number; z: number };
+  fords?: Array<{ x: number; z: number; angle?: number }>;
+  toriiSpots?: Array<{ x: number; z: number; rotation?: number; angle?: number }>;
+  initialBuildings?: Array<{ x: number; z: number }>;
+}
+
+export interface FogLike {
+  gridSize: number;
+  version?: number;
+  getPlayerFogData(): Uint8Array;
+}
+
+const TERRAIN_LAYERS = ['grass', 'mud', 'road', 'rock', 'sand'] as const;
+const TEXTURE_ARRAY_SIZE = 512;
+const SKIRT_HALF_EXTENT = 180; // 360m x 360m outer skirt
+const SKIRT_RINGS = 12;
+
+export class TerrainRenderer {
+  public readonly group = new THREE.Group();
+  private readonly map: TerrainMapLike;
+
+  private terrainMesh: THREE.Mesh;
+  private terrainMat: THREE.MeshStandardMaterial;
+  private biomeTexture: THREE.DataTexture;
+  private fogTexture: THREE.DataTexture;
+  private fogDataBuffer: Uint8Array;
+  private lastFogVersion = -1;
+  private fogUploadAccum = 0;
+  private fogUploadedOnce = false;
+
+  private albedoArray: THREE.DataArrayTexture;
+  private normalArray: THREE.DataArrayTexture;
+  private roughArray: THREE.DataArrayTexture;
+
+  private readonly uAlbedoArray = { value: null as unknown as THREE.DataArrayTexture };
+  private readonly uNormalArray = { value: null as unknown as THREE.DataArrayTexture };
+  private readonly uRoughArray = { value: null as unknown as THREE.DataArrayTexture };
+  private readonly uBiomeMap = { value: null as unknown as THREE.DataTexture };
+  private readonly uFogMap = { value: null as unknown as THREE.DataTexture };
+  private readonly uWorldSize = { value: 192 };
+  private readonly uWorldHalf = { value: 96 };
+  private readonly uWaterLevel = { value: 0 };
+
+  private decalTexture: THREE.CanvasTexture | null = null;
+  private decalMaterial: THREE.MeshStandardMaterial | null = null;
+  private readonly decals = new Map<number, THREE.Mesh>();
+
+  constructor(map: TerrainMapLike) {
+    this.map = map;
+    this.uWorldSize.value = map.worldSize;
+    this.uWorldHalf.value = map.worldSize * 0.5;
+    this.uWaterLevel.value = map.waterLevel;
+
+    // 1. Biome RGBA DataTexture (128x128)
+    this.biomeTexture = new THREE.DataTexture(
+      new Uint8Array(map.biomeWeights),
+      map.gridSize,
+      map.gridSize,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType,
+    );
+    this.biomeTexture.magFilter = THREE.LinearFilter;
+    this.biomeTexture.minFilter = THREE.LinearFilter;
+    this.biomeTexture.wrapS = THREE.ClampToEdgeWrapping;
+    this.biomeTexture.wrapT = THREE.ClampToEdgeWrapping;
+    this.biomeTexture.needsUpdate = true;
+    this.uBiomeMap.value = this.biomeTexture;
+
+    // 2. Fog-of-War RedFormat DataTexture (128x128)
+    this.fogDataBuffer = new Uint8Array(map.gridSize * map.gridSize);
+    this.fogDataBuffer.fill(2);
+    this.fogTexture = new THREE.DataTexture(
+      this.fogDataBuffer,
+      map.gridSize,
+      map.gridSize,
+      THREE.RedFormat,
+      THREE.UnsignedByteType,
+    );
+    this.fogTexture.magFilter = THREE.LinearFilter;
+    this.fogTexture.minFilter = THREE.LinearFilter;
+    this.fogTexture.wrapS = THREE.ClampToEdgeWrapping;
+    this.fogTexture.wrapT = THREE.ClampToEdgeWrapping;
+    this.fogTexture.needsUpdate = true;
+    this.uFogMap.value = this.fogTexture;
+
+    // 3. Initial 1x1x5 placeholder texture arrays while PBR textures decode
+    this.albedoArray = this.createPlaceholderArray(
+      [
+        [88, 118, 56, 255],
+        [92, 72, 48, 255],
+        [142, 118, 86, 255],
+        [124, 122, 116, 255],
+        [188, 170, 128, 255],
+      ],
+      THREE.SRGBColorSpace,
+    );
+    this.normalArray = this.createPlaceholderArray(
+      [
+        [128, 128, 255, 255],
+        [128, 128, 255, 255],
+        [128, 128, 255, 255],
+        [128, 128, 255, 255],
+        [128, 128, 255, 255],
+      ],
+      THREE.NoColorSpace,
+    );
+    this.roughArray = this.createPlaceholderArray(
+      [
+        [220, 220, 220, 255],
+        [215, 215, 215, 255],
+        [225, 225, 225, 255],
+        [205, 205, 205, 255],
+        [210, 210, 210, 255],
+      ],
+      THREE.NoColorSpace,
+    );
+
+    this.uAlbedoArray.value = this.albedoArray;
+    this.uNormalArray.value = this.normalArray;
+    this.uRoughArray.value = this.roughArray;
+
+    // 4. PBR Terrain Material preserving PCFShadowMap + Sun + Hemi + PMREM
+    this.terrainMat = this.createTerrainMaterial();
+
+    // 5. Build 128x128 playable heightfield + seamless 360x360 rolling outer skirt
+    const geometry = this.buildUnifiedTerrainGeometry();
+    this.terrainMesh = new THREE.Mesh(geometry, this.terrainMat);
+    this.terrainMesh.receiveShadow = true;
+    this.terrainMesh.castShadow = false;
+    this.terrainMesh.name = 'terrain_surface';
+    this.group.add(this.terrainMesh);
+  }
+
+  public async loadTextures(): Promise<void> {
+    const size = TEXTURE_ARRAY_SIZE;
+    const albedoData = new Uint8Array(size * size * 4 * TERRAIN_LAYERS.length);
+    const normalData = new Uint8Array(size * size * 4 * TERRAIN_LAYERS.length);
+    const roughData = new Uint8Array(size * size * 4 * TERRAIN_LAYERS.length);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+    const loadImage = (url: string): Promise<HTMLImageElement | null> =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = () => {
+          console.warn(`[TerrainRenderer] Failed to load texture: ${url}`);
+          resolve(null);
+        };
+        img.src = url;
+      });
+
+    const writeLayer = (
+      dst: Uint8Array,
+      layerIdx: number,
+      img: HTMLImageElement | null,
+      fallbackRgba: [number, number, number, number],
+    ): void => {
+      const layerStride = size * size * 4;
+      const offset = layerIdx * layerStride;
+      if (img && ctx) {
+        ctx.clearRect(0, 0, size, size);
+        ctx.drawImage(img, 0, 0, size, size);
+        const pixels = ctx.getImageData(0, 0, size, size).data;
+        dst.set(pixels, offset);
+      } else {
+        for (let i = 0; i < size * size; i++) {
+          const p = offset + i * 4;
+          dst[p] = fallbackRgba[0];
+          dst[p + 1] = fallbackRgba[1];
+          dst[p + 2] = fallbackRgba[2];
+          dst[p + 3] = fallbackRgba[3];
+        }
+      }
+    };
+
+    const fallbackAlbedos: Array<[number, number, number, number]> = [
+      [88, 118, 56, 255],
+      [92, 72, 48, 255],
+      [142, 118, 86, 255],
+      [124, 122, 116, 255],
+      [188, 170, 128, 255],
+    ];
+
+    await Promise.all(
+      TERRAIN_LAYERS.map(async (layer, idx) => {
+        const [albImg, nrmImg, rghImg] = await Promise.all([
+          loadImage(`assets/textures/terrain/${layer}_albedo.jpg`),
+          loadImage(`assets/textures/terrain/${layer}_normal.png`),
+          loadImage(`assets/textures/terrain/${layer}_rough.jpg`),
+        ]);
+        writeLayer(albedoData, idx, albImg, fallbackAlbedos[idx]!);
+        writeLayer(normalData, idx, nrmImg, [128, 128, 255, 255]);
+        writeLayer(roughData, idx, rghImg, [216, 216, 216, 255]);
+      }),
+    );
+
+    const nextAlbedo = this.createArrayTexture(albedoData, size, TERRAIN_LAYERS.length, THREE.SRGBColorSpace);
+    const nextNormal = this.createArrayTexture(normalData, size, TERRAIN_LAYERS.length, THREE.NoColorSpace);
+    const nextRough = this.createArrayTexture(roughData, size, TERRAIN_LAYERS.length, THREE.NoColorSpace);
+
+    this.albedoArray.dispose();
+    this.normalArray.dispose();
+    this.roughArray.dispose();
+
+    this.albedoArray = nextAlbedo;
+    this.normalArray = nextNormal;
+    this.roughArray = nextRough;
+
+    this.uAlbedoArray.value = nextAlbedo;
+    this.uNormalArray.value = nextNormal;
+    this.uRoughArray.value = nextRough;
+  }
+
+  public updateFog(fog: FogLike, dt = 0.016): void {
+    if (fog.version !== undefined) {
+      if (this.fogUploadedOnce && fog.version === this.lastFogVersion) {
+        return;
+      }
+      this.lastFogVersion = fog.version;
+    } else {
+      this.fogUploadAccum += dt;
+      if (this.fogUploadedOnce && this.fogUploadAccum < 0.22) {
+        return;
+      }
+      this.fogUploadAccum = 0;
+    }
+
+    const src = fog.getPlayerFogData();
+    if (src.length === this.fogDataBuffer.length) {
+      this.fogDataBuffer.set(src);
+      this.fogTexture.needsUpdate = true;
+      this.fogUploadedOnce = true;
+    }
+  }
+
+  public getFogTexture(): THREE.DataTexture {
+    return this.fogTexture;
+  }
+
+  public getRaycastTarget(): THREE.Mesh {
+    return this.terrainMesh;
+  }
+
+  public addBuildingDecal(buildingId: number, x: number, z: number, radius: number): void {
+    this.removeBuildingDecal(buildingId);
+
+    if (!this.decalTexture) {
+      this.decalTexture = this.createFoundationDecalTexture();
+      this.decalMaterial = new THREE.MeshStandardMaterial({
+        map: this.decalTexture,
+        transparent: true,
+        depthWrite: false,
+        roughness: 0.94,
+        metalness: 0.02,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+    }
+
+    const segs = 8;
+    const size = radius * 2;
+    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    geo.rotateX(-Math.PI / 2);
+
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i);
+      const lz = pos.getZ(i);
+      const wx = x + lx;
+      const wz = z + lz;
+      pos.setY(i, this.map.sampleHeight(wx, wz) + 0.045);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+
+    const mesh = new THREE.Mesh(geo, this.decalMaterial!);
+    mesh.position.set(x, 0, z);
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+    mesh.renderOrder = 1;
+    this.group.add(mesh);
+    this.decals.set(buildingId, mesh);
+  }
+
+  public removeBuildingDecal(buildingId: number): void {
+    const existing = this.decals.get(buildingId);
+    if (!existing) return;
+    this.group.remove(existing);
+    existing.geometry.dispose();
+    this.decals.delete(buildingId);
+  }
+
+  public clearDecals(): void {
+    for (const id of Array.from(this.decals.keys())) {
+      this.removeBuildingDecal(id);
+    }
+  }
+
+  private createPlaceholderArray(
+    layers: Array<[number, number, number, number]>,
+    colorSpace: THREE.ColorSpace,
+  ): THREE.DataArrayTexture {
+    const data = new Uint8Array(layers.length * 4);
+    for (let i = 0; i < layers.length; i++) {
+      const c = layers[i]!;
+      data[i * 4] = c[0];
+      data[i * 4 + 1] = c[1];
+      data[i * 4 + 2] = c[2];
+      data[i * 4 + 3] = c[3];
+    }
+    const tex = new THREE.DataArrayTexture(data, 1, 1, layers.length);
+    tex.colorSpace = colorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private createArrayTexture(
+    data: Uint8Array<ArrayBuffer>,
+    size: number,
+    depth: number,
+    colorSpace: THREE.ColorSpace,
+  ): THREE.DataArrayTexture {
+    const tex = new THREE.DataArrayTexture(data, size, size, depth);
+    tex.colorSpace = colorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private buildUnifiedTerrainGeometry(): THREE.BufferGeometry {
+    const n = this.map.gridSize;
+    const pad = SKIRT_RINGS;
+    const total = n + pad * 2;
+    const half = this.map.worldSize * 0.5;
+    const cell = this.map.cellSize;
+    const edgeCoord = half - 0.5 * cell; // 95.25m for 128 * 1.5
+    const skirtSpan = SKIRT_HALF_EXTENT - edgeCoord;
+
+    const axisCoord = (idx: number): number => {
+      if (idx < pad) {
+        const t = (pad - idx) / pad;
+        const eased = t * (0.45 + 0.55 * t);
+        return -edgeCoord - skirtSpan * eased;
+      }
+      if (idx >= pad + n) {
+        const t = (idx - (pad + n - 1)) / pad;
+        const eased = t * (0.45 + 0.55 * t);
+        return edgeCoord + skirtSpan * eased;
+      }
+      const gx = idx - pad;
+      return -half + (gx + 0.5) * cell;
+    };
+
+    const vertexCount = total * total;
+    const positions = new Float32Array(vertexCount * 3);
+    const uvs = new Float32Array(vertexCount * 2);
+
+    for (let iz = 0; iz < total; iz++) {
+      const z = axisCoord(iz);
+      const cz = Math.max(0, Math.min(n - 1, iz - pad));
+      for (let ix = 0; ix < total; ix++) {
+        const x = axisCoord(ix);
+        const cx = Math.max(0, Math.min(n - 1, ix - pad));
+        const edgeH = this.map.heights[cz * n + cx] ?? 0;
+
+        let y = edgeH;
+        if (ix < pad || ix >= pad + n || iz < pad || iz >= pad + n) {
+          const outX = Math.max(0, Math.abs(x) - edgeCoord);
+          const outZ = Math.max(0, Math.abs(z) - edgeCoord);
+          const outDist = Math.hypot(outX, outZ);
+          const ratio = Math.min(1, outDist / skirtSpan);
+          const roll =
+            Math.sin(x * 0.042 + z * 0.025) * 1.8 +
+            Math.cos(z * 0.055 - x * 0.03) * 1.2 +
+            1.6;
+          // Preserve low river valley near NW/SE diagonal extensions
+          const diagDist = Math.abs(x - z) * Math.SQRT1_2;
+          const riverValleyMask = Math.min(1, Math.max(0, (diagDist - 8) / 14));
+          y = edgeH + roll * ratio * riverValleyMask;
+        }
+
+        const vIdx = iz * total + ix;
+        positions[vIdx * 3] = x;
+        positions[vIdx * 3 + 1] = y;
+        positions[vIdx * 3 + 2] = z;
+
+        uvs[vIdx * 2] = (x + half) / this.map.worldSize;
+        uvs[vIdx * 2 + 1] = (z + half) / this.map.worldSize;
+      }
+    }
+
+    const quadCount = (total - 1) * (total - 1);
+    const indices = new Uint32Array(quadCount * 6);
+    let ptr = 0;
+    for (let iz = 0; iz < total - 1; iz++) {
+      for (let ix = 0; ix < total - 1; ix++) {
+        const i00 = iz * total + ix;
+        const i10 = i00 + 1;
+        const i01 = i00 + total;
+        const i11 = i01 + 1;
+
+        indices[ptr++] = i00;
+        indices[ptr++] = i01;
+        indices[ptr++] = i10;
+
+        indices[ptr++] = i10;
+        indices[ptr++] = i01;
+        indices[ptr++] = i11;
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(new THREE.BufferAttribute(indices, 1));
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  private createTerrainMaterial(): THREE.MeshStandardMaterial {
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.9,
+      metalness: 0.02,
+    });
+
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uAlbedoArray = this.uAlbedoArray;
+      shader.uniforms.uNormalArray = this.uNormalArray;
+      shader.uniforms.uRoughArray = this.uRoughArray;
+      shader.uniforms.uBiomeMap = this.uBiomeMap;
+      shader.uniforms.uFogMap = this.uFogMap;
+      shader.uniforms.uWorldSize = this.uWorldSize;
+      shader.uniforms.uWorldHalf = this.uWorldHalf;
+      shader.uniforms.uWaterLevel = this.uWaterLevel;
+
+      shader.vertexShader =
+        `varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNormal;
+        varying vec3 vTerrainViewTangent;
+        varying vec3 vTerrainViewBitangent;\n` + shader.vertexShader;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vTerrainWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
+        vTerrainWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );
+        vTerrainViewTangent = normalize( normalMatrix * vec3( 1.0, 0.0, 0.0 ) );
+        vTerrainViewBitangent = normalize( normalMatrix * vec3( 0.0, 0.0, -1.0 ) );`,
+      );
+
+      shader.fragmentShader =
+        `uniform sampler2DArray uAlbedoArray;
+        uniform sampler2DArray uNormalArray;
+        uniform sampler2DArray uRoughArray;
+        uniform sampler2D uBiomeMap;
+        uniform sampler2D uFogMap;
+        uniform float uWorldSize;
+        uniform float uWorldHalf;
+        uniform float uWaterLevel;
+        varying vec3 vTerrainWorldPos;
+        varying vec3 vTerrainWorldNormal;
+        varying vec3 vTerrainViewTangent;
+        varying vec3 vTerrainViewBitangent;
+
+        float terrainHash( vec2 p ) {
+          p = fract( p * vec2( 127.1, 311.7 ) );
+          p += dot( p, p + 34.23 );
+          return fract( p.x * p.y );
+        }
+
+        float terrainMacroNoise( vec2 p ) {
+          vec2 i = floor( p );
+          vec2 f = fract( p );
+          vec2 u = f * f * ( 3.0 - 2.0 * f );
+          return mix(
+            mix( terrainHash( i ), terrainHash( i + vec2( 1.0, 0.0 ) ), u.x ),
+            mix( terrainHash( i + vec2( 0.0, 1.0 ) ), terrainHash( i + vec2( 1.0, 1.0 ) ), u.x ),
+            u.y
+          );
+        }
+
+        void computeTerrainWeights(
+          out float wGrass,
+          out float wMud,
+          out float wRoad,
+          out float wRock,
+          out float wSand,
+          out vec2 mapUv
+        ) {
+          mapUv = clamp( ( vTerrainWorldPos.xz + uWorldHalf ) / uWorldSize, vec2( 0.004 ), vec2( 0.996 ) );
+          vec4 bw = texture2D( uBiomeMap, mapUv );
+          float nearWater = 1.0 - smoothstep( uWaterLevel + 0.05, uWaterLevel + 0.85, vTerrainWorldPos.y );
+          float underwater = 1.0 - smoothstep( uWaterLevel - 0.35, uWaterLevel + 0.25, vTerrainWorldPos.y );
+          float slopeRock = smoothstep( 0.88, 0.70, vTerrainWorldNormal.y );
+
+          wGrass = bw.r;
+          wMud = bw.g;
+          wRoad = bw.b;
+          wSand = bw.a * nearWater + underwater * 0.45;
+          wRock = bw.a * ( 1.0 - nearWater ) + slopeRock * 0.75;
+
+          float invSum = 1.0 / max( 0.0001, wGrass + wMud + wRoad + wRock + wSand );
+          wGrass *= invSum;
+          wMud *= invSum;
+          wRoad *= invSum;
+          wRock *= invSum;
+          wSand *= invSum;
+        }\n` + shader.fragmentShader;
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float twGrass, twMud, twRoad, twRock, twSand;
+        vec2 tMapUv;
+        computeTerrainWeights( twGrass, twMud, twRoad, twRock, twSand, tMapUv );
+
+        vec2 tUv = vTerrainWorldPos.xz * 0.145;
+        vec2 tUvMacro = vTerrainWorldPos.xz * 0.037 + vec2( 0.37, 0.71 );
+        float macroA = terrainMacroNoise( vTerrainWorldPos.xz * 0.048 );
+        float macroB = terrainMacroNoise( vTerrainWorldPos.xz * 0.115 + vec2( 11.4, 7.2 ) );
+        // Sweeping directional sumi-e / watercolor brush-stroke modulation across meadows & temple paths
+        float brushSweep = terrainMacroNoise( vec2(
+          vTerrainWorldPos.x * 0.09 + vTerrainWorldPos.z * 0.06,
+          vTerrainWorldPos.z * 0.025 - macroA * 0.9
+        ) );
+        float brushBristle = terrainMacroNoise( vec2(
+          vTerrainWorldPos.x * 0.34 + vTerrainWorldPos.z * 0.24,
+          vTerrainWorldPos.z * 0.065 - vTerrainWorldPos.x * 0.045 + macroA * 0.8
+        ) );
+        float strokeMod = 0.88 + brushSweep * 0.16 + ( brushBristle - 0.5 ) * 0.16;
+
+        vec3 blendedAlbedo = vec3( 0.0 );
+        if ( twGrass > 0.002 ) {
+          vec3 gClose = texture( uAlbedoArray, vec3( tUv, 0.0 ) ).rgb;
+          vec3 gMacro = texture( uAlbedoArray, vec3( tUvMacro, 0.0 ) ).rgb;
+          vec3 albGrass = mix( gClose, gMacro, 0.32 );
+          float gLum = dot( albGrass, vec3( 0.299, 0.587, 0.114 ) );
+          // Rich Shinshu Field sunlit golden-green matcha vs deep jade moss with painted brush strokes
+          vec3 sunlitMatcha = vec3( 0.40, 0.68, 0.20 );
+          vec3 jadeEmerald = vec3( 0.16, 0.42, 0.18 );
+          float meadowMix = clamp( macroA * 0.44 + brushSweep * 0.36 + brushBristle * 0.20, 0.0, 1.0 );
+          vec3 shinshuGrass = mix( jadeEmerald, sunlitMatcha, smoothstep( 0.20, 0.78, meadowMix ) );
+          albGrass = mix( albGrass * vec3( 0.78, 0.92, 0.65 ), shinshuGrass * ( 0.58 + gLum * 0.68 ), 0.76 );
+          albGrass *= strokeMod;
+          blendedAlbedo += albGrass * twGrass;
+        }
+        if ( twMud > 0.002 ) {
+          vec3 mClose = texture( uAlbedoArray, vec3( tUv, 1.0 ) ).rgb;
+          vec3 mMacro = texture( uAlbedoArray, vec3( tUvMacro, 1.0 ) ).rgb;
+          vec3 albMud = mix( mClose, mMacro, 0.28 );
+          float mLum = dot( albMud, vec3( 0.299, 0.587, 0.114 ) );
+          vec3 groveJadeMoss = mix( vec3( 0.14, 0.34, 0.17 ), vec3( 0.28, 0.48, 0.19 ), macroB );
+          albMud = mix( albMud * vec3( 0.76, 0.88, 0.66 ), groveJadeMoss * ( 0.56 + mLum * 0.68 ), 0.72 );
+          albMud *= strokeMod;
+          blendedAlbedo += albMud * twMud;
+        }
+        if ( twRoad > 0.002 ) {
+          vec3 albRoad = texture( uAlbedoArray, vec3( tUv * 1.15, 2.0 ) ).rgb;
+          float rLum = dot( albRoad, vec3( 0.299, 0.587, 0.114 ) );
+          // Clear warm-ochre temple stone paths with crisp hand-inked sumi border contours
+          vec3 templeOchre = vec3( 0.70, 0.56, 0.36 );
+          float shoulderMask = smoothstep( 0.06, 0.36, twRoad ) * ( 1.0 - smoothstep( 0.54, 0.88, twRoad ) );
+          float roadInkBorder = smoothstep( 0.14, 0.24, twRoad ) * ( 1.0 - smoothstep( 0.26, 0.38, twRoad ) );
+          albRoad = mix( albRoad, templeOchre * ( 0.68 + rLum * 0.56 ), 0.70 );
+          albRoad *= mix( vec3( 1.0 ), vec3( 0.66, 0.55, 0.39 ), shoulderMask * 0.64 );
+          albRoad = mix( albRoad, vec3( 0.04, 0.032, 0.045 ), roadInkBorder * ( 0.55 + brushBristle * 0.35 ) );
+          albRoad *= 0.90 + 0.18 * brushSweep;
+          blendedAlbedo += albRoad * twRoad;
+        }
+        if ( twRock > 0.002 ) {
+          vec3 rClose = texture( uAlbedoArray, vec3( tUv * 0.9, 3.0 ) ).rgb;
+          vec3 rMacro = texture( uAlbedoArray, vec3( tUvMacro, 3.0 ) ).rgb;
+          vec3 albRock = mix( rClose, rMacro, 0.32 );
+          float rkLum = dot( albRock, vec3( 0.299, 0.587, 0.114 ) );
+          // Slate-indigo cliffs with bold hand-inked ridge contours
+          vec3 slateIndigo = vec3( 0.18, 0.22, 0.31 );
+          albRock = mix( albRock, slateIndigo * ( 0.60 + rkLum * 0.72 ), 0.76 );
+          float cliffEdgeInk = smoothstep( 0.68, 0.80, vTerrainWorldNormal.y ) * ( 1.0 - smoothstep( 0.82, 0.91, vTerrainWorldNormal.y ) );
+          albRock = mix( albRock, vec3( 0.015, 0.012, 0.022 ), cliffEdgeInk * 0.78 );
+          albRock *= 0.86 + 0.22 * macroA;
+          blendedAlbedo += albRock * twRock;
+        }
+        if ( twSand > 0.002 ) {
+          vec3 albSand = texture( uAlbedoArray, vec3( tUv * 1.1, 4.0 ) ).rgb;
+          float sLum = dot( albSand, vec3( 0.299, 0.587, 0.114 ) );
+          vec3 riverPebbleIvory = vec3( 0.58, 0.53, 0.41 );
+          albSand = mix( albSand, riverPebbleIvory * ( 0.66 + sLum * 0.58 ), 0.60 );
+          albSand *= 0.90 + 0.14 * macroB;
+          blendedAlbedo += albSand * twSand;
+        }
+
+        // Hand-inked topographic contour lines along slopes and cliff faces
+        float tSlope = 1.0 - clamp( vTerrainWorldNormal.y, 0.0, 1.0 );
+        float topoWave = fract( vTerrainWorldPos.y * 1.4 + ( brushBristle - 0.5 ) * 0.12 );
+        float topoDist = abs( topoWave - 0.5 ) * 2.0;
+        float topoInkLine = ( 1.0 - smoothstep( 0.04, 0.13, topoDist ) ) * smoothstep( 0.18, 0.28, tSlope );
+        blendedAlbedo = mix( blendedAlbedo, vec3( 0.016, 0.013, 0.024 ), topoInkLine * 0.74 );
+
+        float wetBank = 1.0 - smoothstep( uWaterLevel - 0.15, uWaterLevel + 0.35, vTerrainWorldPos.y );
+        vec3 wetTint = mix( vec3( 1.0 ), vec3( 0.54, 0.58, 0.64 ), wetBank * 0.78 );
+        diffuseColor.rgb *= blendedAlbedo * wetTint;`,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float blendedRough = 0.0;
+        if ( twGrass > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv, 0.0 ) ).g * twGrass;
+        if ( twMud > 0.002 )  blendedRough += texture( uRoughArray, vec3( tUv, 1.0 ) ).g * twMud;
+        if ( twRoad > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv * 1.15, 2.0 ) ).g * twRoad;
+        if ( twRock > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv * 0.9, 3.0 ) ).g * twRock;
+        if ( twSand > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv * 1.1, 4.0 ) ).g * twSand;
+        float wetRoughMask = 1.0 - smoothstep( uWaterLevel - 0.15, uWaterLevel + 0.35, vTerrainWorldPos.y );
+        roughnessFactor = clamp( mix( roughness * blendedRough, 0.24, wetRoughMask * 0.64 ), 0.24, 0.98 );`,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        vec3 blendedN = vec3( 0.0, 0.0, 0.001 );
+        if ( twGrass > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv, 0.0 ) ).xyz * 2.0 - 1.0 ) * twGrass;
+        if ( twMud > 0.002 )  blendedN += ( texture( uNormalArray, vec3( tUv, 1.0 ) ).xyz * 2.0 - 1.0 ) * twMud;
+        if ( twRoad > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv * 1.15, 2.0 ) ).xyz * 2.0 - 1.0 ) * twRoad;
+        if ( twRock > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv * 0.9, 3.0 ) ).xyz * 2.0 - 1.0 ) * twRock;
+        if ( twSand > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv * 1.1, 4.0 ) ).xyz * 2.0 - 1.0 ) * twSand;
+        blendedN = normalize( blendedN );
+        blendedN.xy *= 1.15;
+        vec3 tT = normalize( vTerrainViewTangent - normal * dot( normal, vTerrainViewTangent ) );
+        vec3 tB = normalize( vTerrainViewBitangent - normal * dot( normal, vTerrainViewBitangent ) );
+        normal = normalize( mat3( tT, tB, normal ) * blendedN );`,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        // 3-band Ōkami manga cel grading + luminous indigo shadow lift on terrain
+        float tAlbedoLum = max( 0.04, dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) );
+        float tDirectLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
+        float tLightLvl = clamp( tDirectLum / tAlbedoLum, 0.0, 1.6 );
+        float tBandMid = smoothstep( 0.14, 0.32, tLightLvl );
+        float tBandHi = smoothstep( 0.62, 0.86, tLightLvl );
+        reflectedLight.directDiffuse *= mix( 0.58, mix( 1.08, 1.18, tBandHi ), tBandMid );
+        vec3 tIndigoShadow = vec3( 0.22, 0.28, 0.46 ) * diffuseColor.rgb * 0.48;
+        reflectedLight.indirectDiffuse = mix( max( reflectedLight.indirectDiffuse * vec3( 0.82, 0.88, 1.10 ), tIndigoShadow ), reflectedLight.indirectDiffuse * 1.08, tBandMid );`,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `// Diagonal sumi-e brush hatching (////) + manga screentone halftone dots (網点) inside cast shadows
+        float tShadowFactor = 1.0 - clamp( tLightLvl / 0.56, 0.0, 1.0 );
+        vec2 thUv = vec2(
+          gl_FragCoord.x * 0.78801 - gl_FragCoord.y * 0.61566,
+          gl_FragCoord.x * 0.61566 + gl_FragCoord.y * 0.78801
+        );
+        float tStrokeGrain = terrainMacroNoise( vec2( floor( thUv.x / 6.0 ), thUv.y * 0.04 ) );
+        float tLine = abs( fract( thUv.x / 6.0 ) - 0.5 ) * 2.0;
+        float tHatch = ( 1.0 - smoothstep( 0.18 * tStrokeGrain, 0.36 * tStrokeGrain + 0.05, tLine ) )
+                     * smoothstep( 0.36, 0.66, tShadowFactor );
+
+        vec2 tstUv = vec2( gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y ) * ( 0.70710678 / 5.0 );
+        float tDotDist = length( fract( tstUv ) - 0.5 );
+        float tToneMask = smoothstep( 0.22, 0.38, tShadowFactor ) * ( 1.0 - smoothstep( 0.72, 0.90, tShadowFactor ) );
+        float tDotRad = mix( 0.12, 0.28, clamp( ( tShadowFactor - 0.22 ) / 0.5, 0.0, 1.0 ) );
+        float tAmiten = ( 1.0 - smoothstep( tDotRad - 0.08, tDotRad + 0.08, tDotDist ) ) * tToneMask;
+
+        outgoingLight = mix( outgoingLight, vec3( 0.015, 0.014, 0.025 ), tAmiten * 0.36 );
+        outgoingLight = mix( outgoingLight, vec3( 0.010, 0.009, 0.018 ), tHatch * 0.44 );
+        #include <opaque_fragment>`,
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <fog_fragment>',
+        `#include <fog_fragment>
+        // Subtle washi paper cross-weave across visible ground
+        float tWashi = ( terrainHash( floor( gl_FragCoord.xy * 0.5 ) ) - 0.5 ) * 0.045;
+        gl_FragColor.rgb *= ( 1.0 + tWashi );
+
+        float fogRaw = texture2D( uFogMap, tMapUv ).r * 255.0;
+        float exploredT = smoothstep( 0.15, 0.85, fogRaw );
+        float visibleT = smoothstep( 1.15, 1.85, fogRaw );
+
+        float luma = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) );
+        // Explored (fog == 1): soft sepia-indigo watercolor memory wash
+        vec3 memoryWash = mix( vec3( luma ) * vec3( 0.72, 0.68, 0.64 ), gl_FragColor.rgb * vec3( 0.62, 0.66, 0.78 ), 0.52 );
+
+        // Unexplored (fog == 0): hand-inked manga ink-wash scroll with swirling cloud outlines + halftone mist
+        vec2 scrollCoord = vTerrainWorldPos.xz * 0.045;
+        float warpN = terrainMacroNoise( scrollCoord + vec2( 3.1, 7.4 ) );
+        float cloudN = terrainMacroNoise( scrollCoord * 1.8 + vec2( warpN * 1.8, -warpN * 1.4 ) );
+        float cloudPattern = smoothstep( 0.34, 0.74, cloudN );
+        float cloudInkEdgeA = smoothstep( 0.35, 0.42, cloudN ) * ( 1.0 - smoothstep( 0.43, 0.50, cloudN ) );
+        float cloudInkEdgeB = smoothstep( 0.63, 0.68, cloudN ) * ( 1.0 - smoothstep( 0.69, 0.75, cloudN ) );
+        float cloudInkLine = clamp( cloudInkEdgeA + cloudInkEdgeB * 0.75, 0.0, 1.0 );
+
+        vec2 fStUv = vec2( gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y ) * ( 0.70710678 / 5.5 );
+        float fDot = 1.0 - smoothstep( 0.16, 0.26, length( fract( fStUv ) - 0.5 ) );
+        vec3 parchment = vec3( 0.855, 0.788, 0.655 ) * ( 1.0 + tWashi * 1.4 );
+        vec3 sumiCloud = vec3( 0.48, 0.41, 0.34 );
+        vec3 shroudScroll = mix( parchment, sumiCloud, cloudPattern * 0.56 );
+        shroudScroll = mix( shroudScroll, vec3( 0.34, 0.28, 0.23 ), fDot * cloudPattern * 0.38 );
+        shroudScroll = mix( shroudScroll, vec3( 0.12, 0.095, 0.085 ), cloudInkLine * 0.72 );
+
+        vec3 litOrMemory = mix( memoryWash, gl_FragColor.rgb, visibleT );
+        gl_FragColor.rgb = mix( shroudScroll, litOrMemory, exploredT );`,
+      );
+    };
+    mat.customProgramCacheKey = () => 'okami-shinshu-terrain-manga-v4';
+    return mat;
+  }
+
+  private createFoundationDecalTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+
+    // Soft radial compacted warm temple ochre earth base
+    const grad = ctx.createRadialGradient(cx, cy, size * 0.12, cx, cy, size * 0.49);
+    grad.addColorStop(0.0, 'rgba(156, 134, 98, 0.84)');
+    grad.addColorStop(0.55, 'rgba(148, 126, 92, 0.62)');
+    grad.addColorStop(0.82, 'rgba(138, 118, 86, 0.24)');
+    grad.addColorStop(1.0, 'rgba(138, 118, 86, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Deterministic temple gravel & flagstone specks
+    let seed = 1337;
+    const rand = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < 160; i++) {
+      const a = rand() * Math.PI * 2;
+      const r = Math.sqrt(rand()) * size * 0.42;
+      const sx = cx + Math.cos(a) * r;
+      const sy = cy + Math.sin(a) * r;
+      const rad = 2 + rand() * 5.5;
+      const falloff = Math.max(0, 1 - r / (size * 0.46));
+      const isStone = rand() > 0.5;
+      const alpha = (0.16 + rand() * 0.30) * falloff;
+      ctx.fillStyle = isStone
+        ? `rgba(116, 124, 142, ${alpha.toFixed(3)})`
+        : `rgba(182, 160, 124, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, rad, rad * (0.65 + rand() * 0.45), rand() * Math.PI, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  public dispose(): void {
+    this.clearDecals();
+    this.decalTexture?.dispose();
+    this.decalMaterial?.dispose();
+    this.terrainMesh.geometry.dispose();
+    this.terrainMat.dispose();
+    this.biomeTexture.dispose();
+    this.fogTexture.dispose();
+    this.albedoArray.dispose();
+    this.normalArray.dispose();
+    this.roughArray.dispose();
+  }
+}

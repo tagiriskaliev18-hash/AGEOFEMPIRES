@@ -1,0 +1,3975 @@
+import { BUILDINGS } from '../data/buildings.ts';
+import { BRUSH_POWERS, CIVS } from '../data/civs.ts';
+import { AGE_TECHS, TECHS } from '../data/techs.ts';
+import type {
+  Age,
+  AgeTechId,
+  AnimalEntity,
+  BrushPowerId,
+  BuildingEntity,
+  BuildingKind,
+  CivId,
+  DamageType,
+  FormationKind,
+  GameConfig,
+  GameMode,
+  PlayerState,
+  ProjectileEntity,
+  ProjectileKind,
+  ResourceKind,
+  ResourceNode,
+  Resources,
+  SimEvent,
+  SimEventType,
+  SimSnapshot,
+  TeamId,
+  TechId,
+  UnitEntity,
+  UnitKind,
+  UnitStance,
+  Vec2,
+} from '../data/types.ts';
+import { UNITS } from '../data/units.ts';
+import { getAIDifficultyEcoMultiplier, StrategicAI } from './ai.ts';
+import type { SimCommandHost } from './ai.ts';
+import { FogOfWar } from './fog.ts';
+import { createMulberry32, generateMap, MAP_HALF } from './mapGen.ts';
+import type { MapData } from './mapGen.ts';
+import { computeSeparationVelocity, NavGrid } from './pathfinding.ts';
+
+export const FIXED_TIMESTEP = 0.05; // 20 Hz simulation
+const DEATH_DESPAWN_SECONDS = 3.5;
+const TREE_FALL_SECONDS = 1.4;
+const BASE_SPIRIT_REGEN = 1.5;
+const SOHEI_SPIRIT_RATE = 0.4;
+const AMATERASU_BLESSING_COOLDOWN = 20.0;
+const AMATERASU_BLESSING_RADIUS = 9.0;
+const AMATERASU_HEAL_AMOUNT = 20;
+const AMATERASU_SPIRIT_BONUS = 12;
+
+const DEFAULT_CONFIG: GameConfig = {
+  mode: 'skirmish',
+  playerCiv: 'oda',
+  aiCiv: 'takeda',
+  mapSize: 'medium',
+  difficulty: 'normal',
+  startingAge: 1,
+  startingResources: { wood: 250, food: 250, gold: 150, stone: 150 },
+  populationLimit: 100,
+  seed: 1337,
+  revealMap: false,
+};
+
+function getDefaultStartingResources(age: Age): Resources {
+  if (age >= 4) {
+    return { wood: 1000, food: 1000, gold: 800, stone: 500 };
+  }
+  if (age === 3) {
+    return { wood: 700, food: 700, gold: 500, stone: 350 };
+  }
+  if (age === 2) {
+    return { wood: 450, food: 450, gold: 300, stone: 200 };
+  }
+  return { wood: 250, food: 250, gold: 150, stone: 150 };
+}
+
+function isTreeResourceKind(kind: ResourceNode['kind']): boolean {
+  return (
+    kind === 'tree_sakura' ||
+    kind === 'tree_bamboo' ||
+    kind === 'tree_maple' ||
+    kind === 'tree_pine'
+  );
+}
+
+function cloneResources(r: Resources): Resources {
+  return { wood: r.wood, food: r.food, gold: r.gold, stone: r.stone };
+}
+
+function emptyResources(): Resources {
+  return { wood: 0, food: 0, gold: 0, stone: 0 };
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function lerpAngle(current: number, target: number, t: number): number {
+  let diff = (target - current) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * t;
+}
+
+export class GameSimulation implements SimCommandHost {
+  private readonly config: GameConfig;
+  private readonly mode: GameMode;
+  private readonly map: MapData;
+  private readonly nav: NavGrid;
+  private readonly fog: FogOfWar;
+  private readonly ai: StrategicAI;
+  private readonly rng: () => number;
+
+  private aiEnabled: boolean;
+  private nextId = 1;
+  private tick = 0;
+  private elapsedSeconds = 0;
+  private accumulator = 0;
+  private paused = false;
+  private gameSpeed = 1.0;
+  private winner: TeamId | null = null;
+  private navDirty = false;
+  private lastUnderAttackEventTime: Record<TeamId, number> = { 0: -999, 1: -999 };
+  private marketTradesCount: Record<ResourceKind, number> = { wood: 0, food: 0, gold: 0, stone: 0 };
+  private amaterasuBlessingTimer = 0;
+
+  private players: Record<TeamId, PlayerState>;
+  private units: UnitEntity[] = [];
+  private buildings: BuildingEntity[] = [];
+  private resources: ResourceNode[] = [];
+  private animals: AnimalEntity[] = [];
+  private projectiles: ProjectileEntity[] = [];
+  private events: SimEvent[] = [];
+
+  constructor(partialConfig: Partial<GameConfig> = {}) {
+    const mode: GameMode = partialConfig.mode ?? 'skirmish';
+    this.mode = mode;
+    this.aiEnabled = mode !== 'training';
+
+    const resolvedStartingAge = Math.max(1, Math.min(4, partialConfig.startingAge ?? 1)) as Age;
+    const resolvedResources = partialConfig.startingResources
+      ? cloneResources(partialConfig.startingResources)
+      : mode === 'training'
+        ? { wood: 5000, food: 5000, gold: 5000, stone: 5000 }
+        : getDefaultStartingResources(resolvedStartingAge);
+
+    this.config = {
+      ...DEFAULT_CONFIG,
+      ...partialConfig,
+      mode,
+      startingAge: resolvedStartingAge,
+      startingResources: resolvedResources,
+      populationLimit:
+        partialConfig.populationLimit ?? (mode === 'training' ? 200 : DEFAULT_CONFIG.populationLimit),
+      revealMap: partialConfig.revealMap ?? (mode === 'training' ? true : DEFAULT_CONFIG.revealMap),
+    };
+
+    this.rng = createMulberry32(this.config.seed ^ 0x9e3779b9);
+    this.map = generateMap(this.config.seed, this.config.playerCiv, this.config.aiCiv);
+    this.nav = new NavGrid(this.map);
+    this.fog = new FogOfWar(this.map, this.config.revealMap);
+    this.ai = new StrategicAI(1, this.config.difficulty);
+
+    this.players = {
+      0: this.createPlayerState(0, this.config.playerCiv, 'Игрок'),
+      1: this.createPlayerState(1, this.config.aiCiv, 'Сёгунат ИИ'),
+    };
+
+    this.spawnInitialWorld();
+    this.nav.rebuildObstacles(this.buildings, this.resources);
+    this.recomputePopulation(0);
+    this.recomputePopulation(1);
+    this.autoStartVillageLife();
+    this.fog.update(0, this.units, this.buildings, true);
+  }
+
+  private createPlayerState(team: TeamId, civ: CivId, name: string): PlayerState {
+    const maxSpirit = 150;
+    return {
+      team,
+      civ,
+      name,
+      age: this.config.startingAge,
+      ageUpInProgress: null,
+      resources: cloneResources(this.config.startingResources),
+      spirit: this.mode === 'training' && team === 0 ? maxSpirit : 60,
+      maxSpirit,
+      brushCooldowns: { bloom: 0, thunder: 0, gale: 0 },
+      population: 0,
+      popCap: 0,
+      maxPopCap: this.config.populationLimit,
+      researchedTechs: [],
+      techsInProgress: [],
+      stats: {
+        unitsTrained: 0,
+        unitsLost: 0,
+        enemiesKilled: 0,
+        buildingsBuilt: 0,
+        buildingsRazed: 0,
+        resourcesGathered: emptyResources(),
+      },
+      defeated: false,
+    };
+  }
+
+  private spawnInitialWorld(): void {
+    // Resources
+    for (const r of this.map.initialResources) {
+      const y = this.map.sampleHeight(r.x, r.z);
+      const resourceKind: ResourceKind = isTreeResourceKind(r.kind)
+        ? 'wood'
+        : r.kind === 'gold_mine'
+          ? 'gold'
+          : r.kind === 'stone_mine'
+            ? 'stone'
+            : 'food';
+      const baseRadius =
+        r.kind === 'gold_mine' || r.kind === 'stone_mine'
+          ? 1.85
+          : r.kind === 'berry_bush'
+            ? 0.95
+            : 1.05 * r.scale;
+      this.resources.push({
+        id: this.nextId++,
+        kind: r.kind,
+        resourceKind,
+        x: r.x,
+        y,
+        z: r.z,
+        rotation: r.rotation,
+        scale: r.scale,
+        amount: r.amount,
+        maxAmount: r.amount,
+        radius: baseRadius,
+        depleted: false,
+        fallProgress: 0,
+      });
+    }
+
+    // Animals (Nara Deer, Kitsune Foxes, Sacred White Wolf Amaterasu)
+    for (const a of this.map.initialAnimals) {
+      const y = this.map.sampleHeight(a.x, a.z);
+      const isAmaterasu = a.kind === 'amaterasu_wolf';
+      const hp = isAmaterasu ? 999 : a.kind === 'deer' ? 14 : 12;
+      const food = a.kind === 'deer' ? 140 : 0;
+      this.animals.push({
+        id: this.nextId++,
+        kind: a.kind,
+        team: a.team,
+        x: a.x,
+        y,
+        z: a.z,
+        vx: 0,
+        vz: 0,
+        rotation: a.rotation,
+        hp,
+        maxHp: hp,
+        foodRemaining: food,
+        radius: isAmaterasu ? 0.65 : a.kind === 'deer' ? 0.55 : 0.4,
+        isHostile: false,
+        isSacred: isAmaterasu || Boolean(a.isSacred),
+        animState: 'Idle',
+        attackCooldown: 0,
+        homePos: { x: a.x, z: a.z },
+        targetPos: null,
+        targetUnitId: null,
+        dead: false,
+      });
+    }
+
+    // Initial Buildings
+    for (const b of this.map.initialBuildings) {
+      const civ = this.players[b.team].civ;
+      const maxHp = this.computeBuildingMaxHp(b.team, b.kind);
+      const stats = BUILDINGS[b.kind];
+      const y = this.map.sampleHeight(b.x, b.z);
+      this.buildings.push({
+        id: this.nextId++,
+        kind: b.kind,
+        team: b.team,
+        civ,
+        x: b.x,
+        y,
+        z: b.z,
+        rotation: b.rotation,
+        hp: maxHp,
+        maxHp,
+        radius: stats.footprintRadius,
+        isConstructed: true,
+        buildProgress: 1,
+        queue: [],
+        rallyPoint:
+          b.kind === 'town_center'
+            ? {
+                x: b.x + (b.team === 0 ? 5.5 : -5.5),
+                z: b.z + (b.team === 0 ? -5.5 : 5.5),
+              }
+            : null,
+        garrisonedUnitIds: [],
+        attackCooldown: 0,
+        targetEntityId: null,
+        selected: false,
+        controlGroup: null,
+      });
+    }
+
+    // Initial Units
+    for (const u of this.map.initialUnits) {
+      this.spawnUnitEntity(u.team, u.kind, u.x, u.z, u.rotation);
+    }
+  }
+
+  private spawnUnitEntity(team: TeamId, kind: UnitKind, x: number, z: number, rotation = 0): UnitEntity {
+    const civ = this.players[team].civ;
+    const stats = UNITS[kind];
+    const maxHp = this.computeUnitMaxHp(team, kind);
+    const y = this.map.sampleHeight(x, z);
+    const unit: UnitEntity = {
+      id: this.nextId++,
+      kind,
+      team,
+      civ,
+      x,
+      y,
+      z,
+      vx: 0,
+      vz: 0,
+      rotation,
+      hp: maxHp,
+      maxHp,
+      radius: stats.radius,
+      stance: kind === 'villager' ? 'defensive' : 'aggressive',
+      formation: 'line',
+      animState: 'Idle',
+      animTime: 0,
+      order: { kind: 'idle' },
+      waypoints: [],
+      attackCooldown: 0,
+      attackSeq: 0,
+      hitFlashTimer: 0,
+      gatherTool: null,
+      idleVariant: Math.floor(this.rng() * 4),
+      buffTimer: 0,
+      knockVx: 0,
+      knockVz: 0,
+      chargeTimer: 0,
+      isCharged: false,
+      comboCount: 0,
+      smokeDashCooldown: 0,
+      warCryCooldown: 0,
+      carryKind: null,
+      carryAmount: 0,
+      gatherTimer: 0,
+      lastGatherNodeId: null,
+      garrisonedInId: null,
+      selected: false,
+      controlGroup: null,
+      deathTimer: 0,
+    };
+    this.units.push(unit);
+    return unit;
+  }
+
+  private autoStartVillageLife(): void {
+    for (let i = 0; i < this.map.initialUnits.length && i < this.units.length; i++) {
+      const spawn = this.map.initialUnits[i]!;
+      const unit = this.units[i]!;
+      if (spawn.autoRole === 'chop') {
+        const tree = this.findNearestResourceNode(unit.x, unit.z, (r) => r.resourceKind === 'wood');
+        if (tree) this.issueGather([unit.id], tree.id);
+      } else if (spawn.autoRole === 'forage') {
+        const berry = this.findNearestResourceNode(unit.x, unit.z, (r) => r.kind === 'berry_bush');
+        if (berry) this.issueGather([unit.id], berry.id);
+      } else if (spawn.autoRole === 'patrol' && spawn.patrolTarget) {
+        this.issuePatrol([unit.id], spawn.patrolTarget.x, spawn.patrolTarget.z);
+      }
+    }
+  }
+
+  // ==================== PUBLIC API ====================
+
+  public getConfig(): GameConfig {
+    return this.config;
+  }
+
+  public getMode(): GameMode {
+    return this.mode;
+  }
+
+  public isAiEnabled(): boolean {
+    return this.aiEnabled;
+  }
+
+  public isRevealMap(): boolean {
+    return this.fog.isRevealMap();
+  }
+
+  public sandboxSetAiEnabled(enabled: boolean): void {
+    this.aiEnabled = enabled;
+  }
+
+  public sandboxSetAge(age: Age): void {
+    age = Math.max(1, Math.min(4, age)) as Age;
+    const player = this.players[0];
+    player.age = age;
+    player.ageUpInProgress = null;
+
+    for (const b of this.buildings) {
+      if (b.team === 0 && b.kind === 'town_center' && b.queue.length > 0) {
+        b.queue = b.queue.filter((item) => item.kind !== 'age');
+      }
+    }
+
+    // Rescale building HP when age changes (Tokugawa buildingHpByAge scales per era)
+    for (const b of this.buildings) {
+      if (b.team === 0 && b.hp > 0) {
+        const newMax = this.computeBuildingMaxHp(0, b.kind);
+        const ratio = b.hp / b.maxHp;
+        b.maxHp = newMax;
+        b.hp = Math.min(newMax, Math.max(1, Math.round(newMax * ratio)));
+      }
+    }
+
+    const tc = this.buildings.find((b) => b.team === 0 && b.kind === 'town_center' && b.hp > 0);
+    const pos = tc
+      ? { x: tc.x, y: tc.y, z: tc.z }
+      : {
+          x: this.map.playerBase.x,
+          y: this.map.sampleHeight(this.map.playerBase.x, this.map.playerBase.z),
+          z: this.map.playerBase.z,
+        };
+
+    this.events.push({
+      type: 'age_up',
+      team: 0,
+      pos,
+      detail: `age_${age}`,
+    });
+  }
+
+  public sandboxPlaceBuilding(kind: BuildingKind, x: number, z: number, team: TeamId = 0): number | null {
+    const check = this.canPlaceBuilding(team, kind, x, z, true);
+    if (!check.valid) return null;
+
+    const player = this.players[team];
+    const stats = BUILDINGS[kind];
+    const maxHp = this.computeBuildingMaxHp(team, kind);
+    const y = this.map.sampleHeight(x, z);
+
+    const building: BuildingEntity = {
+      id: this.nextId++,
+      kind,
+      team,
+      civ: player.civ,
+      x,
+      y,
+      z,
+      rotation: 0,
+      hp: maxHp,
+      maxHp,
+      radius: stats.footprintRadius,
+      isConstructed: true,
+      buildProgress: 1,
+      queue: [],
+      rallyPoint:
+        stats.trainableUnits.length > 0
+          ? { x: x + (team === 0 ? 4.5 : -4.5), z: z + (team === 0 ? -4.5 : 4.5) }
+          : null,
+      garrisonedUnitIds: [],
+      attackCooldown: 0,
+      targetEntityId: null,
+      selected: false,
+      controlGroup: null,
+      foodRemaining: stats.isFarm ? stats.farmFoodAmount : undefined,
+    };
+
+    this.buildings.push(building);
+    this.navDirty = false;
+    this.nav.rebuildObstacles(this.buildings, this.resources);
+    player.stats.buildingsBuilt++;
+    this.recomputePopulation(team);
+    this.fog.update(0, this.units, this.buildings, true);
+
+    this.events.push({
+      type: 'building_complete',
+      team,
+      pos: { x: building.x, y: building.y, z: building.z },
+      entityId: building.id,
+      detail: building.kind,
+    });
+
+    return building.id;
+  }
+
+  public sandboxSpawnUnit(kind: UnitKind, x: number, z: number, team: TeamId = 0): number | null {
+    const margin = 2.5;
+    let sx = clamp(x + (this.rng() - 0.5) * 2.2, -MAP_HALF + margin, MAP_HALF - margin);
+    let sz = clamp(z + (this.rng() - 0.5) * 2.2, -MAP_HALF + margin, MAP_HALF - margin);
+
+    if (!this.nav.isWorldWalkable(sx, sz)) {
+      const cell = this.map.worldToCell(sx, sz);
+      const safe = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 12);
+      if (!safe) return null;
+      const w = this.map.cellToWorld(safe.cx, safe.cz);
+      sx = w.x;
+      sz = w.z;
+    }
+
+    const yaw = team === 0 ? 0.75 : -2.35;
+    const spawned = this.spawnUnitEntity(team, kind, sx, sz, yaw);
+    this.players[team].stats.unitsTrained++;
+    this.recomputePopulation(team);
+    this.fog.update(0, this.units, this.buildings, true);
+
+    this.events.push({
+      type: 'unit_trained',
+      team,
+      pos: { x: spawned.x, y: spawned.y, z: spawned.z },
+      entityId: spawned.id,
+      detail: kind,
+    });
+
+    return spawned.id;
+  }
+
+  public sandboxAddResources(amount = 5000): void {
+    const res = this.players[0].resources;
+    res.wood += amount;
+    res.food += amount;
+    res.gold += amount;
+    res.stone += amount;
+  }
+
+  public sandboxSetRevealMap(reveal: boolean): void {
+    this.fog.setRevealMap(reveal);
+    this.fog.update(0, this.units, this.buildings, true);
+  }
+
+  public sandboxSetCiv(civ: CivId): void {
+    this.players[0].civ = civ;
+  }
+
+  public sandboxRefillSpirit(team: TeamId = 0): void {
+    const player = this.players[team];
+    player.spirit = player.maxSpirit;
+    player.brushCooldowns = { bloom: 0, thunder: 0, gale: 0 };
+  }
+
+  /**
+   * Cast one of the 3 Ōkami Celestial Brush powers:
+   * - bloom (桜花): 40 Spirit, 18s CD, 12m radius -> +70 HP & 12s buff to allies
+   * - thunder (迅雷): 65 Spirit, 25s CD, 8.5m radius -> 95 spirit damage to enemies & buildings
+   * - gale (疾風): 50 Spirit, 22s CD, 11m radius -> 12s buff to allies, pushes enemies 2.5m + 25 spirit dmg
+   */
+  public castBrushPower(team: TeamId, powerId: BrushPowerId, x: number, z: number): boolean {
+    if (this.winner !== null) return false;
+    const player = this.players[team];
+    if (!player || player.defeated) return false;
+
+    const power = BRUSH_POWERS[powerId];
+    if (!power) return false;
+    if (player.brushCooldowns[powerId] > 0) return false;
+
+    const isFreeSandbox = this.mode === 'training' && team === 0;
+    if (!isFreeSandbox && player.spirit < power.spiritCost) {
+      return false;
+    }
+
+    if (isFreeSandbox) {
+      player.spirit = player.maxSpirit;
+      player.brushCooldowns[powerId] = 1.5;
+    } else {
+      player.spirit = Math.max(0, player.spirit - power.spiritCost);
+      player.brushCooldowns[powerId] = power.cooldown;
+    }
+
+    const cx = clamp(x, -MAP_HALF + 1, MAP_HALF - 1);
+    const cz = clamp(z, -MAP_HALF + 1, MAP_HALF - 1);
+    const cy = this.map.sampleHeight(cx, cz);
+    const enemyTeam: TeamId = team === 0 ? 1 : 0;
+
+    if (powerId === 'bloom') {
+      const rSq = power.radius * power.radius;
+      for (const u of this.units) {
+        if (u.team !== team || u.hp <= 0 || u.garrisonedInId !== null) continue;
+        const dx = u.x - cx;
+        const dz = u.z - cz;
+        if (dx * dx + dz * dz <= rSq) {
+          u.hp = Math.min(u.maxHp, u.hp + 70);
+          u.buffTimer = Math.max(u.buffTimer ?? 0, 12);
+        }
+      }
+      this.events.push({
+        type: 'brush_bloom',
+        team,
+        pos: { x: cx, y: cy, z: cz },
+        detail: 'bloom',
+      });
+      return true;
+    }
+
+    if (powerId === 'thunder') {
+      const rSq = power.radius * power.radius;
+      for (const u of this.units) {
+        if (u.team !== enemyTeam || u.hp <= 0 || u.garrisonedInId !== null) continue;
+        const dx = u.x - cx;
+        const dz = u.z - cz;
+        if (dx * dx + dz * dz <= rSq) {
+          this.applyDamageToUnit(u, 95, 'spirit', team, 0.28);
+        }
+      }
+      for (const b of this.buildings) {
+        if (b.team !== enemyTeam || b.hp <= 0) continue;
+        const dist = Math.hypot(b.x - cx, b.z - cz);
+        if (dist <= power.radius + b.radius * 0.5) {
+          this.applyDamageToBuilding(b, 95, 'spirit', team);
+        }
+      }
+      this.events.push({
+        type: 'brush_thunder',
+        team,
+        pos: { x: cx, y: cy, z: cz },
+        detail: 'thunder',
+      });
+      return true;
+    }
+
+    // gale (疾風)
+    const rSq = power.radius * power.radius;
+    for (const u of this.units) {
+      if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+      const dx = u.x - cx;
+      const dz = u.z - cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > rSq) continue;
+
+      if (u.team === team) {
+        u.buffTimer = Math.max(u.buffTimer ?? 0, 12);
+      } else {
+        const d = Math.sqrt(dSq);
+        let dirX: number;
+        let dirZ: number;
+        if (d < 1e-4) {
+          const ang = ((u.id * 2654435761) % 360) * (Math.PI / 180);
+          dirX = Math.cos(ang);
+          dirZ = Math.sin(ang);
+        } else {
+          dirX = dx / d;
+          dirZ = dz / d;
+        }
+        for (const pushDist of [2.5, 1.8, 1.0]) {
+          const px = clamp(u.x + dirX * pushDist, -MAP_HALF + 2, MAP_HALF - 2);
+          const pz = clamp(u.z + dirZ * pushDist, -MAP_HALF + 2, MAP_HALF - 2);
+          if (this.nav.isWorldWalkable(px, pz)) {
+            u.x = px;
+            u.z = pz;
+            u.y = this.map.sampleHeight(px, pz);
+            break;
+          }
+        }
+        this.applyDamageToUnit(u, 25, 'spirit', team, 0.22);
+      }
+    }
+    this.events.push({
+      type: 'brush_gale',
+      team,
+      pos: { x: cx, y: cy, z: cz },
+      detail: 'gale',
+    });
+    return true;
+  }
+
+  public getMap(): MapData {
+    return this.map;
+  }
+
+  public getFog(): FogOfWar {
+    return this.fog;
+  }
+
+  public getNavGrid(): NavGrid {
+    return this.nav;
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+  }
+
+  public setGameSpeed(speed: number): void {
+    this.gameSpeed = clamp(speed, 0.25, 4.0);
+  }
+
+  public getSnapshot(): SimSnapshot {
+    return {
+      tick: this.tick,
+      elapsedSeconds: this.elapsedSeconds,
+      paused: this.paused,
+      gameSpeed: this.gameSpeed,
+      winner: this.winner,
+      players: this.players,
+      units: this.units,
+      buildings: this.buildings,
+      resources: this.resources,
+      animals: this.animals,
+      projectiles: this.projectiles,
+      events: this.events,
+    };
+  }
+
+  public drainEvents(): SimEvent[] {
+    if (this.events.length === 0) return [];
+    const out = this.events;
+    this.events = [];
+    return out;
+  }
+
+  public setSelection(unitIds: number[], buildingIds: number[]): void {
+    const unitSet = new Set(unitIds);
+    const bldgSet = new Set(buildingIds);
+    for (const u of this.units) {
+      u.selected = unitSet.has(u.id);
+    }
+    for (const b of this.buildings) {
+      b.selected = bldgSet.has(b.id);
+    }
+  }
+
+  public setRallyPoint(buildingId: number, x: number, z: number): void {
+    const b = this.buildings.find((item) => item.id === buildingId && item.hp > 0);
+    if (!b) return;
+    b.rallyPoint = {
+      x: clamp(x, -MAP_HALF + 2, MAP_HALF - 2),
+      z: clamp(z, -MAP_HALF + 2, MAP_HALF - 2),
+    };
+  }
+
+  public findNextIdleVillager(team: TeamId): UnitEntity | null {
+    const idleVills = this.units.filter(
+      (u) => u.team === team && u.kind === 'villager' && u.hp > 0 && u.garrisonedInId === null && u.order.kind === 'idle'
+    );
+    if (idleVills.length === 0) return null;
+    const currentlySelected = idleVills.findIndex((u) => u.selected);
+    if (currentlySelected === -1) return idleVills[0]!;
+    return idleVills[(currentlySelected + 1) % idleVills.length]!;
+  }
+
+  private findUnitPath(u: UnitEntity, tx: number, tz: number): Vec2[] {
+    const cx = clamp(tx, -MAP_HALF + 2, MAP_HALF - 2);
+    const cz = clamp(tz, -MAP_HALF + 2, MAP_HALF - 2);
+    return this.nav.findPath(u.x, u.z, cx, cz);
+  }
+
+  private cancelPendingAttack(u: UnitEntity): void {
+    u.pendingAttackTimer = undefined;
+    u.pendingAttackTargetId = null;
+    u.pendingAttackTargetType = null;
+  }
+
+  public issueMove(unitIds: number[], x: number, z: number, attackMove = false): void {
+    const units = this.getAliveUnitsByIds(unitIds);
+    if (units.length === 0) return;
+
+    const clampedX = clamp(x, -MAP_HALF + 2, MAP_HALF - 2);
+    const clampedZ = clamp(z, -MAP_HALF + 2, MAP_HALF - 2);
+
+    let cx = 0;
+    let cz = 0;
+    for (const u of units) {
+      cx += u.x;
+      cz += u.z;
+    }
+    cx /= units.length;
+    cz /= units.length;
+
+    const dirX = clampedX - cx;
+    const dirZ = clampedZ - cz;
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const fwdX = dirX / len;
+    const fwdZ = dirZ / len;
+    const rightX = -fwdZ;
+    const rightZ = fwdX;
+
+    const formation = units[0]!.formation;
+    const offsets = this.computeFormationOffsets(units.length, formation);
+
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i]!;
+      const off = offsets[i]!;
+      const tx = clamp(clampedX + rightX * off.x + fwdX * off.z, -MAP_HALF + 2, MAP_HALF - 2);
+      const tz = clamp(clampedZ + rightZ * off.x + fwdZ * off.z, -MAP_HALF + 2, MAP_HALF - 2);
+
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      u.order = {
+        kind: attackMove ? 'attack_move' : 'move',
+        targetPos: { x: tx, z: tz },
+      };
+      u.waypoints = this.findUnitPath(u, tx, tz);
+    }
+  }
+
+  public issuePatrol(unitIds: number[], x: number, z: number): void {
+    const units = this.getAliveUnitsByIds(unitIds);
+    const tx = clamp(x, -MAP_HALF + 2, MAP_HALF - 2);
+    const tz = clamp(z, -MAP_HALF + 2, MAP_HALF - 2);
+    for (const u of units) {
+      const startPos = { x: u.x, z: u.z };
+      const endPos = { x: tx, z: tz };
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      u.order = {
+        kind: 'patrol',
+        targetPos: endPos,
+        patrolStart: startPos,
+        patrolEnd: endPos,
+        patrolForward: true,
+      };
+      u.waypoints = this.findUnitPath(u, endPos.x, endPos.z);
+    }
+  }
+
+  public issueStop(unitIds: number[]): void {
+    const units = this.getAliveUnitsByIds(unitIds);
+    for (const u of units) {
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      u.order = { kind: 'idle' };
+      u.waypoints = [];
+      u.vx = 0;
+      u.vz = 0;
+      u.chargeTimer = 0;
+      u.isCharged = false;
+      u.animState = 'Idle';
+    }
+  }
+
+  public issueSetStance(unitIds: number[], stance: UnitStance): void {
+    const units = this.getAliveUnitsByIds(unitIds);
+    for (const u of units) {
+      u.stance = stance;
+    }
+  }
+
+  public issueSetFormation(unitIds: number[], formation: FormationKind): void {
+    const units = this.getAliveUnitsByIds(unitIds);
+    for (const u of units) {
+      u.formation = formation;
+    }
+  }
+
+  public issueGather(unitIds: number[], resourceId: number): void {
+    const node = this.resources.find((r) => r.id === resourceId && !r.depleted && r.amount > 0);
+    if (!node) return;
+    const units = this.getAliveUnitsByIds(unitIds).filter((u) => UNITS[u.kind].canGather);
+    for (const u of units) {
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      if (u.carryKind !== null && u.carryKind !== node.resourceKind && u.carryAmount > 0) {
+        u.carryAmount = 0;
+      }
+      u.carryKind = node.resourceKind;
+      u.lastGatherNodeId = node.id;
+      u.order = {
+        kind: 'gather',
+        targetId: node.id,
+        targetPos: { x: node.x, z: node.z },
+      };
+      u.waypoints = this.findUnitPath(u, node.x, node.z);
+    }
+  }
+
+  public issueGatherFarm(unitIds: number[], farmId: number): void {
+    const farm = this.buildings.find(
+      (b) => b.id === farmId && b.kind === 'farm' && b.hp > 0 && (b.foodRemaining ?? 0) > 0
+    );
+    if (!farm) return;
+    const units = this.getAliveUnitsByIds(unitIds).filter((u) => UNITS[u.kind].canGather);
+    for (const u of units) {
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      if (u.carryKind !== null && u.carryKind !== 'food' && u.carryAmount > 0) {
+        u.carryAmount = 0;
+      }
+      u.carryKind = 'food';
+      u.lastGatherNodeId = farm.id;
+      if (!farm.isConstructed) {
+        u.order = { kind: 'build', targetId: farm.id, targetPos: { x: farm.x, z: farm.z } };
+      } else {
+        u.order = { kind: 'gather', targetId: farm.id, targetPos: { x: farm.x, z: farm.z } };
+      }
+      u.waypoints = this.findUnitPath(u, farm.x, farm.z);
+    }
+  }
+
+  public issueHuntAnimal(unitIds: number[], animalId: number): void {
+    const animal = this.animals.find((a) => a.id === animalId && (!a.dead || a.foodRemaining > 0));
+    if (!animal) return;
+
+    // Sacred Amaterasu Wolf is peaceful and cannot be attacked or hunted
+    if (animal.isSacred || animal.kind === 'amaterasu_wolf') {
+      this.issueMove(unitIds, animal.x, animal.z, false);
+      return;
+    }
+
+    const units = this.getAliveUnitsByIds(unitIds);
+    for (const u of units) {
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      if (UNITS[u.kind].canGather && animal.foodRemaining > 0) {
+        if (u.carryKind !== null && u.carryKind !== 'food' && u.carryAmount > 0) {
+          u.carryAmount = 0;
+        }
+        u.carryKind = 'food';
+        u.lastGatherNodeId = animal.id;
+      }
+      u.order = {
+        kind: 'attack_animal',
+        targetId: animal.id,
+        targetPos: { x: animal.x, z: animal.z },
+      };
+      u.waypoints = this.findUnitPath(u, animal.x, animal.z);
+    }
+  }
+
+  public issueAttackUnit(unitIds: number[], targetId: number): void {
+    const target = this.units.find((u) => u.id === targetId && u.hp > 0 && u.garrisonedInId === null);
+    if (!target) return;
+    const units = this.getAliveUnitsByIds(unitIds);
+    for (const u of units) {
+      if (u.team === target.team) continue;
+      u.gatherTool = null;
+      u.order = {
+        kind: 'attack_unit',
+        targetId: target.id,
+        targetPos: { x: target.x, z: target.z },
+      };
+      u.waypoints = this.findUnitPath(u, target.x, target.z);
+    }
+  }
+
+  public issueAttackBuilding(unitIds: number[], targetId: number): void {
+    const target = this.buildings.find((b) => b.id === targetId && b.hp > 0);
+    if (!target) return;
+    const units = this.getAliveUnitsByIds(unitIds);
+    for (const u of units) {
+      if (u.team === target.team) continue;
+      u.gatherTool = null;
+      u.order = {
+        kind: 'attack_building',
+        targetId: target.id,
+        targetPos: { x: target.x, z: target.z },
+      };
+      u.waypoints = this.findUnitPath(u, target.x, target.z);
+    }
+  }
+
+  public canPlaceBuilding(
+    team: TeamId,
+    kind: BuildingKind,
+    x: number,
+    z: number,
+    ignoreAgeReq = false
+  ): { valid: boolean; reason?: string } {
+    const player = this.players[team];
+    const stats = BUILDINGS[kind];
+
+    if (!ignoreAgeReq && this.mode !== 'training' && player.age < stats.ageReq) {
+      return { valid: false, reason: `Требуется эпоха ${stats.ageReq}` };
+    }
+
+    const margin = stats.footprintRadius + 2.5;
+    if (Math.abs(x) > MAP_HALF - margin || Math.abs(z) > MAP_HALF - margin) {
+      return { valid: false, reason: 'Out of map bounds' };
+    }
+
+    const checkRadius = stats.footprintRadius * 0.8;
+    const sampleOffsets: Vec2[] = [
+      { x: 0, z: 0 },
+      { x: checkRadius, z: 0 },
+      { x: -checkRadius, z: 0 },
+      { x: 0, z: checkRadius },
+      { x: 0, z: -checkRadius },
+    ];
+    for (const off of sampleOffsets) {
+      const sx = x + off.x;
+      const sz = z + off.z;
+      if (this.map.isWater(sx, sz) || this.map.sampleHeight(sx, sz) < 0.15) {
+        return { valid: false, reason: 'Cannot build on water' };
+      }
+      const n = this.map.sampleNormal(sx, sz);
+      if (n.y < 0.8) {
+        return { valid: false, reason: 'Terrain too steep' };
+      }
+    }
+
+    for (const b of this.buildings) {
+      if (b.hp <= 0) continue;
+      const minSep = stats.footprintRadius + b.radius + (stats.isWall && b.kind === 'wall' ? -0.4 : 0.6);
+      if (Math.hypot(x - b.x, z - b.z) < minSep) {
+        return { valid: false, reason: 'Blocked by existing building' };
+      }
+    }
+
+    for (const r of this.resources) {
+      if (r.depleted || r.amount <= 0) continue;
+      const minSep = stats.footprintRadius + r.radius + 0.3;
+      if (Math.hypot(x - r.x, z - r.z) < minSep) {
+        return { valid: false, reason: 'Blocked by resource' };
+      }
+    }
+
+    return { valid: true };
+  }
+
+  public issueBuild(unitIds: number[], kind: BuildingKind, x: number, z: number): BuildingEntity | null {
+    const builders = this.getAliveUnitsByIds(unitIds).filter((u) => UNITS[u.kind].canBuild);
+    if (builders.length === 0) return null;
+
+    const team = builders[0]!.team;
+    const player = this.players[team];
+    const stats = BUILDINGS[kind];
+    const check = this.canPlaceBuilding(team, kind, x, z);
+    if (!check.valid) return null;
+
+    const cost = this.getBuildingCost(team, kind);
+    if (this.mode !== 'training') {
+      if (!this.canAfford(player.resources, cost)) return null;
+      this.deductResources(player.resources, cost);
+    }
+
+    const maxHp = this.computeBuildingMaxHp(team, kind);
+    const y = this.map.sampleHeight(x, z);
+    const building: BuildingEntity = {
+      id: this.nextId++,
+      kind,
+      team,
+      civ: player.civ,
+      x,
+      y,
+      z,
+      rotation: 0,
+      hp: Math.max(15, Math.round(maxHp * 0.1)),
+      maxHp,
+      radius: stats.footprintRadius,
+      isConstructed: false,
+      buildProgress: 0.01,
+      queue: [],
+      rallyPoint:
+        stats.trainableUnits.length > 0
+          ? { x: x + (team === 0 ? 4.5 : -4.5), z: z + (team === 0 ? -4.5 : 4.5) }
+          : null,
+      garrisonedUnitIds: [],
+      attackCooldown: 0,
+      targetEntityId: null,
+      selected: false,
+      controlGroup: null,
+      foodRemaining: stats.isFarm ? stats.farmFoodAmount : undefined,
+    };
+
+    this.buildings.push(building);
+    this.navDirty = true;
+    this.nav.rebuildObstacles(this.buildings, this.resources);
+
+    for (const u of builders) {
+      if (u.team !== team) continue;
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      u.order = {
+        kind: 'build',
+        targetId: building.id,
+        targetPos: { x: building.x, z: building.z },
+      };
+      u.waypoints = this.findUnitPath(u, building.x, building.z);
+    }
+
+    return building;
+  }
+
+  public issueRepair(unitIds: number[], buildingId: number): void {
+    const bldg = this.buildings.find((b) => b.id === buildingId && b.hp > 0);
+    if (!bldg) return;
+    const builders = this.getAliveUnitsByIds(unitIds).filter((u) => u.team === bldg.team && UNITS[u.kind].canBuild);
+    for (const u of builders) {
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      u.order = {
+        kind: bldg.isConstructed ? 'repair' : 'build',
+        targetId: bldg.id,
+        targetPos: { x: bldg.x, z: bldg.z },
+      };
+      u.waypoints = this.findUnitPath(u, bldg.x, bldg.z);
+    }
+  }
+
+  public issueReturnResource(unitIds: number[], dropoffBuildingId: number): void {
+    const dropoff = this.buildings.find((b) => b.id === dropoffBuildingId && b.hp > 0 && b.isConstructed);
+    if (!dropoff) return;
+    const carriers = this.getAliveUnitsByIds(unitIds).filter(
+      (u) => u.team === dropoff.team && UNITS[u.kind].canGather && u.carryAmount > 0 && u.carryKind !== null,
+    );
+    for (const u of carriers) {
+      if (!BUILDINGS[dropoff.kind].dropoffKinds.includes(u.carryKind!)) continue;
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      u.order = {
+        kind: 'return_resource',
+        targetId: dropoff.id,
+        targetPos: { x: dropoff.x, z: dropoff.z },
+      };
+      u.waypoints = this.findUnitPath(u, dropoff.x, dropoff.z);
+    }
+  }
+
+  public cancelIncompleteBuilding(buildingId: number): boolean {
+    const bldg = this.buildings.find((b) => b.id === buildingId && b.hp > 0 && !b.isConstructed);
+    if (!bldg) return false;
+    const cost = this.getBuildingCost(bldg.team, bldg.kind);
+    this.refundResources(this.players[bldg.team].resources, {
+      wood: Math.round(cost.wood * 0.5),
+      food: Math.round(cost.food * 0.5),
+      gold: Math.round(cost.gold * 0.5),
+      stone: Math.round(cost.stone * 0.5),
+    });
+    bldg.hp = 0;
+    this.navDirty = true;
+    this.nav.rebuildObstacles(this.buildings, this.resources);
+    return true;
+  }
+
+  /**
+   * Spawns an epic Feudal Japan clash near the player's village for screenshots / showcase:
+   * Samurai, Yari-Ashigaru, Yumi Archers, Mounted Samurai Cavalry, Shinobi, Sohei, Teppo Gunners,
+   * Daimyo, Ozutsu Siege vs Crimson Enemy Clan + scaffolding & active villagers.
+   */
+  public spawnShowcaseBattle(): { battleCenter: Vec2; constructionBuildingId: number | null } {
+    const pb = this.map.playerBase;
+    const clashX = pb.x + 15;
+    const clashZ = pb.z - 15;
+
+    const p0 = this.players[0];
+    if (p0.age < 3) {
+      p0.age = 3;
+      for (const b of this.buildings) {
+        if (b.team === 0 && b.hp > 0) {
+          const newMax = this.computeBuildingMaxHp(0, b.kind);
+          const ratio = b.hp / b.maxHp;
+          b.maxHp = newMax;
+          b.hp = Math.min(newMax, Math.max(1, Math.round(newMax * ratio)));
+        }
+      }
+    }
+    for (const tech of ['yumi_archery', 'tamahagane', 'bushido'] as const) {
+      if (!p0.researchedTechs.includes(tech)) {
+        p0.researchedTechs.push(tech);
+      }
+    }
+
+    p0.resources.wood = Math.max(p0.resources.wood, 900);
+    p0.resources.food = Math.max(p0.resources.food, 900);
+    p0.resources.gold = Math.max(p0.resources.gold, 800);
+    p0.spirit = Math.max(p0.spirit, 120);
+
+    // 1. Place Dojo / Castle scaffolding under construction with 2 villagers hammering it
+    let constructionBuildingId: number | null = null;
+    const siteCandidates: Vec2[] = [
+      { x: clashX - 6, z: clashZ + 3 },
+      { x: clashX - 8, z: clashZ + 1 },
+      { x: clashX - 5, z: clashZ + 6 },
+      { x: pb.x - 10, z: pb.z - 2 },
+      { x: pb.x + 6, z: pb.z + 14 },
+    ];
+    const tryKinds: BuildingKind[] = this.players[0].age >= 3 ? ['castle', 'dojo', 'house'] : ['dojo', 'house'];
+    for (const bKind of tryKinds) {
+      if (constructionBuildingId !== null) break;
+      for (const site of siteCandidates) {
+        const check = this.canPlaceBuilding(0, bKind, site.x, site.z, true);
+        if (check.valid) {
+          const stats = BUILDINGS[bKind];
+          const maxHp = this.computeBuildingMaxHp(0, bKind);
+          const b: BuildingEntity = {
+            id: this.nextId++,
+            kind: bKind,
+            team: 0,
+            civ: this.players[0].civ,
+            x: site.x,
+            y: this.map.sampleHeight(site.x, site.z),
+            z: site.z,
+            rotation: 0.4,
+            hp: Math.round(maxHp * 0.4),
+            maxHp,
+            radius: stats.footprintRadius,
+            isConstructed: false,
+            buildProgress: 0.35,
+            queue: [],
+            rallyPoint: { x: clashX, z: clashZ },
+            garrisonedUnitIds: [],
+            attackCooldown: 0,
+            targetEntityId: null,
+            selected: false,
+            controlGroup: null,
+          };
+          this.buildings.push(b);
+          this.nav.rebuildObstacles(this.buildings, this.resources);
+          constructionBuildingId = b.id;
+
+          const v1 = this.spawnUnitEntity(0, 'villager', site.x + 2.4, site.z + 1.2, -2.0);
+          const v2 = this.spawnUnitEntity(0, 'villager', site.x - 2.3, site.z + 1.5, 2.0);
+          this.issueRepair([v1.id, v2.id], b.id);
+          break;
+        }
+      }
+    }
+
+    // 1b. Spawn dedicated villagers chopping sakura/bamboo, mining gold, and foraging tea/berries
+    const spawnWorkerNearNode = (predicate: (r: ResourceNode) => boolean): void => {
+      const node = this.findNearestResourceNode(pb.x, pb.z, predicate);
+      if (!node) return;
+      const dist = node.radius + 1.2;
+      let vx = node.x + dist;
+      let vz = node.z;
+      if (!this.nav.isWorldWalkable(vx, vz)) {
+        const cell = this.map.worldToCell(vx, vz);
+        const safe = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 4);
+        if (safe) {
+          const w = this.map.cellToWorld(safe.cx, safe.cz);
+          vx = w.x;
+          vz = w.z;
+        }
+      }
+      const worker = this.spawnUnitEntity(0, 'villager', vx, vz, Math.atan2(node.x - vx, node.z - vz));
+      this.issueGather([worker.id], node.id);
+    };
+    spawnWorkerNearNode((r) => r.kind === 'tree_sakura' || r.kind === 'tree_bamboo');
+    spawnWorkerNearNode((r) => r.kind === 'gold_mine');
+    spawnWorkerNearNode((r) => r.kind === 'berry_bush');
+
+    // 2. Spawn Feudal Japan clan clash forces
+    const friendlyForces: Array<{ kind: UnitKind; dx: number; dz: number }> = [
+      { kind: 'samurai', dx: -1.2, dz: -0.6 },
+      { kind: 'samurai', dx: -0.4, dz: 1.6 },
+      { kind: 'ashigaru', dx: -2.2, dz: -2.4 },
+      { kind: 'ashigaru', dx: -2.8, dz: 0.6 },
+      { kind: 'yumi', dx: -4.8, dz: -2.2 },
+      { kind: 'yumi', dx: -3.2, dz: -4.6 },
+      { kind: 'cavalry', dx: -6.8, dz: 7.4 },
+      { kind: 'cavalry', dx: -8.2, dz: 5.8 },
+      { kind: 'shinobi', dx: -2.0, dz: 3.2 },
+      { kind: 'sohei', dx: -4.2, dz: -0.4 },
+      { kind: 'teppo', dx: -5.6, dz: 1.4 },
+      { kind: 'daimyo', dx: -2.2, dz: 0.2 },
+      { kind: 'ozutsu', dx: -10.5, dz: 8.5 },
+    ];
+
+    const enemyRaiders: Array<{ kind: UnitKind; dx: number; dz: number }> = [
+      { kind: 'samurai', dx: 7.4, dz: -5.8 },
+      { kind: 'samurai', dx: 5.8, dz: -7.4 },
+      { kind: 'ashigaru', dx: 8.6, dz: -4.4 },
+      { kind: 'ashigaru', dx: 6.4, dz: -4.6 },
+      { kind: 'yumi', dx: 10.6, dz: -7.6 },
+      { kind: 'yumi', dx: 11.4, dz: -5.4 },
+      { kind: 'cavalry', dx: 7.2, dz: -8.8 },
+      { kind: 'cavalry', dx: 9.2, dz: -6.6 },
+      { kind: 'shinobi', dx: 8.2, dz: -3.2 },
+      { kind: 'teppo', dx: 12.2, dz: -8.2 },
+      { kind: 'ozutsu', dx: 15.0, dz: -11.0 },
+    ];
+
+    const friendlyIds: number[] = [];
+    for (const fg of friendlyForces) {
+      const u = this.spawnUnitEntity(0, fg.kind, clashX + fg.dx, clashZ + fg.dz, 0.75);
+      if (fg.kind === 'cavalry') {
+        u.chargeTimer = 1.1;
+      }
+      friendlyIds.push(u.id);
+    }
+
+    const enemyIds: number[] = [];
+    for (const er of enemyRaiders) {
+      const u = this.spawnUnitEntity(1, er.kind, clashX + er.dx, clashZ + er.dz, -2.35);
+      enemyIds.push(u.id);
+    }
+
+    this.recomputePopulation(0);
+    this.recomputePopulation(1);
+    this.issueMove(friendlyIds, clashX + 2, clashZ - 2, true);
+    this.issueMove(enemyIds, clashX - 2, clashZ + 2, true);
+    this.fog.update(0, this.units, this.buildings, true);
+
+    return { battleCenter: { x: clashX, z: clashZ }, constructionBuildingId };
+  }
+
+  public issueGarrison(unitIds: number[], buildingId: number): void {
+    const bldg = this.buildings.find((b) => b.id === buildingId && b.hp > 0 && b.isConstructed);
+    if (!bldg) return;
+    const cap = BUILDINGS[bldg.kind].garrisonCap;
+    if (cap <= 0) return;
+
+    const units = this.getAliveUnitsByIds(unitIds).filter((u) => u.team === bldg.team && u.kind !== 'ozutsu');
+    for (const u of units) {
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      u.order = {
+        kind: 'garrison',
+        targetId: bldg.id,
+        targetPos: { x: bldg.x, z: bldg.z },
+      };
+      u.waypoints = this.findUnitPath(u, bldg.x, bldg.z);
+    }
+  }
+
+  public issueUngarrison(buildingId: number): void {
+    const bldg = this.buildings.find((b) => b.id === buildingId && b.hp > 0);
+    if (!bldg || bldg.garrisonedUnitIds.length === 0) return;
+
+    const count = bldg.garrisonedUnitIds.length;
+    for (let i = 0; i < count; i++) {
+      const uid = bldg.garrisonedUnitIds[i]!;
+      const u = this.units.find((unit) => unit.id === uid);
+      if (!u || u.hp <= 0) continue;
+      const angle = (i / Math.max(1, count)) * Math.PI * 2;
+      const exitDist = bldg.radius + u.radius + 0.8;
+      let ex = bldg.x + Math.cos(angle) * exitDist;
+      let ez = bldg.z + Math.sin(angle) * exitDist;
+      if (!this.nav.isWorldWalkable(ex, ez)) {
+        const cell = this.map.worldToCell(ex, ez);
+        const safe = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 6);
+        if (safe) {
+          const w = this.map.cellToWorld(safe.cx, safe.cz);
+          ex = w.x;
+          ez = w.z;
+        }
+      }
+      u.garrisonedInId = null;
+      u.x = ex;
+      u.z = ez;
+      u.y = this.map.sampleHeight(ex, ez);
+      u.order = { kind: 'idle' };
+      u.waypoints = [];
+      u.animState = 'Idle';
+      if (bldg.rallyPoint) {
+        this.issueMove([u.id], bldg.rallyPoint.x, bldg.rallyPoint.z, false);
+      }
+    }
+    bldg.garrisonedUnitIds = [];
+  }
+
+  public queueUnit(buildingId: number, unitKind: UnitKind): boolean {
+    const bldg = this.buildings.find((b) => b.id === buildingId && b.hp > 0 && b.isConstructed);
+    if (!bldg) return false;
+
+    const bStats = BUILDINGS[bldg.kind];
+    if (!bStats.trainableUnits.includes(unitKind)) return false;
+
+    const player = this.players[bldg.team];
+    const uStats = UNITS[unitKind];
+    if (this.mode !== 'training' && player.age < uStats.ageReq) return false;
+    if (bldg.queue.length >= 5) return false;
+
+    const cost = this.getUnitCost(bldg.team, unitKind);
+    if (this.mode !== 'training') {
+      if (!this.canAfford(player.resources, cost)) return false;
+      this.deductResources(player.resources, cost);
+    }
+    bldg.queue.push({
+      kind: 'unit',
+      id: unitKind,
+      progress: 0,
+      totalTime: uStats.trainTime,
+    });
+    return true;
+  }
+
+  public queueTech(buildingId: number, techId: TechId): boolean {
+    const bldg = this.buildings.find((b) => b.id === buildingId && b.hp > 0 && b.isConstructed);
+    if (!bldg) return false;
+
+    const bStats = BUILDINGS[bldg.kind];
+    if (!bStats.researchableTechs.includes(techId)) return false;
+
+    const player = this.players[bldg.team];
+    const tech = TECHS[techId];
+    if (this.mode !== 'training') {
+      if (player.age < tech.ageReq) return false;
+      if (tech.prereq && !player.researchedTechs.includes(tech.prereq)) return false;
+    }
+    if (player.researchedTechs.includes(techId) || player.techsInProgress.includes(techId)) return false;
+    if (bldg.queue.length >= 5) return false;
+    if (this.mode !== 'training') {
+      if (!this.canAfford(player.resources, tech.cost)) return false;
+      this.deductResources(player.resources, tech.cost);
+    }
+    player.techsInProgress.push(techId);
+    bldg.queue.push({
+      kind: 'tech',
+      id: techId,
+      progress: 0,
+      totalTime: tech.researchTime,
+    });
+    return true;
+  }
+
+  public queueAgeUp(buildingId: number, ageTechId: AgeTechId): boolean {
+    const bldg = this.buildings.find((b) => b.id === buildingId && b.hp > 0 && b.isConstructed);
+    if (!bldg || bldg.kind !== 'town_center') return false;
+
+    const def = AGE_TECHS[ageTechId];
+    if (!def || def.targetAge > 4) return false;
+    const player = this.players[bldg.team];
+    if (player.age !== def.reqAge || player.ageUpInProgress !== null) return false;
+    if (this.mode !== 'training' && player.population < def.minPopulation) return false;
+    if (bldg.queue.length >= 5) return false;
+
+    if (this.mode !== 'training') {
+      if (!this.canAfford(player.resources, def.cost)) return false;
+      this.deductResources(player.resources, def.cost);
+    }
+    player.ageUpInProgress = def.targetAge;
+    bldg.queue.push({
+      kind: 'age',
+      id: ageTechId,
+      progress: 0,
+      totalTime: def.researchTime,
+    });
+    return true;
+  }
+
+  public cancelQueueItem(buildingId: number, index: number): boolean {
+    const bldg = this.buildings.find((b) => b.id === buildingId && b.hp > 0);
+    if (!bldg || index < 0 || index >= bldg.queue.length) return false;
+
+    const [item] = bldg.queue.splice(index, 1);
+    if (!item) return false;
+    const player = this.players[bldg.team];
+
+    if (item.kind === 'unit') {
+      if (this.mode !== 'training') {
+        const cost = this.getUnitCost(bldg.team, item.id as UnitKind);
+        this.refundResources(player.resources, cost);
+      }
+    } else if (item.kind === 'tech') {
+      const techId = item.id as TechId;
+      if (this.mode !== 'training') {
+        this.refundResources(player.resources, TECHS[techId].cost);
+      }
+      player.techsInProgress = player.techsInProgress.filter((t) => t !== techId);
+    } else if (item.kind === 'age') {
+      const ageId = item.id as AgeTechId;
+      if (this.mode !== 'training') {
+        this.refundResources(player.resources, AGE_TECHS[ageId].cost);
+      }
+      player.ageUpInProgress = null;
+    }
+    return true;
+  }
+
+  public getMarketRates(kind: 'wood' | 'food' | 'stone'): { buyCost: number; sellYield: number } {
+    const shift = this.marketTradesCount[kind] * 3;
+    const baseBuy = kind === 'stone' ? 150 : 130;
+    const baseSell = kind === 'stone' ? 90 : 70;
+    return {
+      buyCost: clamp(baseBuy + shift, 80, 260),
+      sellYield: clamp(baseSell - Math.floor(shift * 0.5), 25, 130),
+    };
+  }
+
+  public marketTrade(team: TeamId, action: 'buy' | 'sell', kind: 'wood' | 'food' | 'stone'): boolean {
+    const hasMarket = this.buildings.some((b) => b.team === team && b.kind === 'market' && b.isConstructed && b.hp > 0);
+    if (!hasMarket) return false;
+
+    const player = this.players[team];
+    const rates = this.getMarketRates(kind);
+
+    if (action === 'buy') {
+      if (player.resources.gold < rates.buyCost) return false;
+      player.resources.gold -= rates.buyCost;
+      player.resources[kind] += 100;
+      this.marketTradesCount[kind] = Math.min(20, this.marketTradesCount[kind] + 1);
+      return true;
+    } else {
+      if (player.resources[kind] < 100) return false;
+      player.resources[kind] -= 100;
+      player.resources.gold += rates.sellYield;
+      this.marketTradesCount[kind] = Math.max(-15, this.marketTradesCount[kind] - 1);
+      return true;
+    }
+  }
+
+  // ==================== SIMULATION LOOP ====================
+
+  public step(dt: number): void {
+    if (this.paused || this.winner !== null) return;
+    const clampedDt = Math.max(0, Math.min(dt, 0.25)) * this.gameSpeed;
+    this.accumulator += clampedDt;
+
+    let substeps = 0;
+    while (this.accumulator + 1e-6 >= FIXED_TIMESTEP && substeps < 12) {
+      this.stepFixed(FIXED_TIMESTEP);
+      this.accumulator = Math.max(0, this.accumulator - FIXED_TIMESTEP);
+      substeps++;
+    }
+  }
+
+  private stepFixed(dt: number): void {
+    this.tick++;
+    this.elapsedSeconds += dt;
+
+    if (this.navDirty) {
+      this.nav.rebuildObstacles(this.buildings, this.resources);
+      this.navDirty = false;
+    }
+
+    // 1. Update Strategic AI
+    if (this.aiEnabled) {
+      this.ai.update(dt, this);
+    }
+
+    // 2. Update Spirit regeneration, Brush cooldowns & active buffs
+    this.updateSpiritAndBuffs(dt);
+
+    // 3. Update Buildings (production queues, defensive fire, garrison & Shrine healing)
+    this.updateBuildings(dt);
+
+    // 4. Update Units (movement, gathering, building, combat, Sohei heal, death timers)
+    this.updateUnits(dt);
+
+    // 5. Update Wildlife (Nara Deer, Kitsune Foxes, Sacred White Wolf Amaterasu blessing)
+    this.updateAnimals(dt);
+
+    // 6. Update Projectiles (ballistic flight & splash impact)
+    this.updateProjectiles(dt);
+
+    // 7. Update Falling Trees & Cleanup Destroyed Entities
+    this.updateResourcesAndCleanup(dt);
+
+    // 8. Recompute Population & Check Victory/Defeat
+    this.recomputePopulation(0);
+    this.recomputePopulation(1);
+    this.checkVictoryConditions();
+
+    // 9. Update Fog of War (0.25s cadence internally)
+    this.fog.update(dt, this.units, this.buildings);
+  }
+
+  private updateSpiritAndBuffs(dt: number): void {
+    for (const team of [0, 1] as const) {
+      const player = this.players[team];
+      if (player.defeated) continue;
+
+      player.brushCooldowns.bloom = Math.max(0, player.brushCooldowns.bloom - dt);
+      player.brushCooldowns.thunder = Math.max(0, player.brushCooldowns.thunder - dt);
+      player.brushCooldowns.gale = Math.max(0, player.brushCooldowns.gale - dt);
+
+      if (this.mode === 'training' && team === 0) {
+        player.spirit = player.maxSpirit;
+        continue;
+      }
+
+      let rate = BASE_SPIRIT_REGEN;
+      for (const b of this.buildings) {
+        if (b.team === team && b.hp > 0 && b.isConstructed) {
+          rate += BUILDINGS[b.kind].spiritRate ?? 0;
+        }
+      }
+      for (const u of this.units) {
+        if (u.team === team && u.kind === 'sohei' && u.hp > 0) {
+          rate += SOHEI_SPIRIT_RATE;
+        }
+      }
+
+      rate *= CIVS[player.civ].modifiers.spiritGenMultiplier;
+      if (player.researchedTechs.includes('shinto_blessing')) {
+        rate *= TECHS.shinto_blessing.effects.spiritGenMultiplier ?? 1.5;
+      }
+
+      player.spirit = Math.min(player.maxSpirit, player.spirit + rate * dt);
+    }
+
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (u.buffTimer && u.buffTimer > 0) {
+        u.buffTimer = Math.max(0, u.buffTimer - dt);
+      }
+    }
+  }
+
+  private updateBuildings(dt: number): void {
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (b.hp <= 0 || !b.isConstructed) continue;
+
+      const stats = BUILDINGS[b.kind];
+      const player = this.players[b.team];
+
+      // Garrison slow healing in TC / Castle
+      if (b.garrisonedUnitIds.length > 0 && (b.kind === 'town_center' || b.kind === 'castle')) {
+        for (const uid of b.garrisonedUnitIds) {
+          const gu = this.units.find((u) => u.id === uid && u.hp > 0);
+          if (gu && gu.hp < gu.maxHp) {
+            gu.hp = Math.min(gu.maxHp, gu.hp + dt * 1.5);
+          }
+        }
+      }
+
+      // Shinto Shrine passive healing aura (boosted by Tokugawa +35% & shinto_blessing tech)
+      if (stats.healRadius && stats.healRate) {
+        const civHealMult = player.civ === 'tokugawa' ? 1.35 : 1.0;
+        const techHealMult = player.researchedTechs.includes('shinto_blessing')
+          ? (TECHS.shinto_blessing.effects.shrineHealMultiplier ?? 1.5)
+          : 1.0;
+        const healAmount = dt * stats.healRate * civHealMult * techHealMult;
+        const rSq = stats.healRadius * stats.healRadius;
+        let healedAny = false;
+        for (let j = 0; j < this.units.length; j++) {
+          const u = this.units[j]!;
+          if (u.team !== b.team || u.hp <= 0 || u.hp >= u.maxHp || u.garrisonedInId !== null) continue;
+          const dx = u.x - b.x;
+          const dz = u.z - b.z;
+          if (dx * dx + dz * dz <= rSq) {
+            u.hp = Math.min(u.maxHp, u.hp + healAmount);
+            healedAny = true;
+          }
+        }
+        if (healedAny && this.tick % 90 === 0) {
+          this.events.push({
+            type: 'heal_pulse',
+            team: b.team,
+            pos: { x: b.x, y: b.y + 1.8, z: b.z },
+            entityId: b.id,
+            detail: 'shrine',
+          });
+        }
+      }
+
+      // Production queue
+      if (b.queue.length > 0) {
+        const item = b.queue[0]!;
+        let speedMult = 1.0;
+        if (player.civ === 'oda') {
+          if (b.kind === 'dojo' || b.kind === 'forge') {
+            speedMult = 1.15;
+          } else if (item.kind === 'unit' && item.id === 'ashigaru') {
+            speedMult = 1.15;
+          }
+        }
+        item.progress += dt * speedMult;
+
+        if (item.progress >= item.totalTime) {
+          if (item.kind === 'unit') {
+            const unitKind = item.id as UnitKind;
+            const popCost = UNITS[unitKind].popCost;
+            if (player.population + popCost <= player.popCap) {
+              b.queue.shift();
+              this.completeUnitTraining(b, unitKind);
+            } else {
+              item.progress = item.totalTime;
+            }
+          } else if (item.kind === 'tech') {
+            b.queue.shift();
+            this.completeTechResearch(b, item.id as TechId);
+          } else if (item.kind === 'age') {
+            b.queue.shift();
+            this.completeAgeResearch(b, item.id as AgeTechId);
+          }
+        }
+      }
+
+      // Defensive Town Center / Yagura Watch Tower / Shogunate Castle fire
+      if (stats.attack > 0) {
+        b.attackCooldown = Math.max(0, b.attackCooldown - dt);
+        if (b.attackCooldown <= 0) {
+          const hasYumiArchery = player.researchedTechs.includes('yumi_archery');
+          const hasCastleArchers = player.researchedTechs.includes('castle_archers');
+          const effRange = stats.range + (hasYumiArchery ? (TECHS.yumi_archery.effects.rangedRangeBonus ?? 1) : 0);
+          const effMinRange =
+            hasCastleArchers && TECHS.castle_archers.effects.removeBuildingMinRange ? 0 : stats.minRange;
+          const effAtk = stats.attack + (hasYumiArchery ? (TECHS.yumi_archery.effects.rangedAttackBonus ?? 1) : 0);
+          const garrisonExtra = Math.min(
+            4,
+            Math.floor(b.garrisonedUnitIds.length / 2) + (b.garrisonedUnitIds.length > 0 ? 1 : 0)
+          );
+          const castleBonusArrows =
+            b.kind === 'castle' && hasCastleArchers ? (TECHS.castle_archers.effects.castleExtraArrows ?? 2) : 0;
+          const arrowCount = stats.arrowCount + garrisonExtra + castleBonusArrows;
+
+          const enemyTeam: TeamId = b.team === 0 ? 1 : 0;
+          const target = this.findNearestEnemyUnitInRange(b.x, b.z, enemyTeam, effRange, effMinRange);
+          if (target) {
+            b.targetEntityId = target.id;
+            b.attackCooldown = stats.attackRate;
+
+            for (let a = 0; a < arrowCount; a++) {
+              const spreadX = a === 0 ? 0 : (this.rng() - 0.5) * 0.9;
+              const spreadZ = a === 0 ? 0 : (this.rng() - 0.5) * 0.9;
+              this.spawnProjectile({
+                kind: 'arrow',
+                team: b.team,
+                damage: a === 0 ? effAtk : Math.max(2, Math.round(effAtk * 0.65)),
+                damageType: 'pierce',
+                bonusVsBuilding: 0,
+                splashRadius: 0,
+                startPos: { x: b.x + spreadX * 0.4, y: b.y + 4.2, z: b.z + spreadZ * 0.4 },
+                targetPos: { x: target.x + spreadX, y: target.y + 0.9, z: target.z + spreadZ },
+                targetId: target.id,
+                targetType: 'unit',
+                speed: 28,
+                arcHeight: 2.2,
+              });
+            }
+            this.events.push({
+              type: 'arrow_fired',
+              team: b.team,
+              pos: { x: b.x, y: b.y + 4.2, z: b.z },
+              entityId: b.id,
+            });
+          } else {
+            b.targetEntityId = null;
+          }
+        }
+      }
+    }
+  }
+
+  private completeUnitTraining(bldg: BuildingEntity, unitKind: UnitKind): void {
+    const player = this.players[bldg.team];
+    const uStats = UNITS[unitKind];
+    const spawnDist = bldg.radius + uStats.radius + 0.9;
+    let sx = bldg.x + (bldg.team === 0 ? 0.7 : -0.7) * spawnDist;
+    let sz = bldg.z + (bldg.team === 0 ? -0.7 : 0.7) * spawnDist;
+
+    if (bldg.rallyPoint) {
+      const dx = bldg.rallyPoint.x - bldg.x;
+      const dz = bldg.rallyPoint.z - bldg.z;
+      const d = Math.hypot(dx, dz) || 1;
+      sx = bldg.x + (dx / d) * spawnDist;
+      sz = bldg.z + (dz / d) * spawnDist;
+    }
+
+    if (!this.nav.isWorldWalkable(sx, sz)) {
+      const cell = this.map.worldToCell(sx, sz);
+      const safe = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 6);
+      if (safe) {
+        const w = this.map.cellToWorld(safe.cx, safe.cz);
+        sx = w.x;
+        sz = w.z;
+      }
+    }
+
+    const spawned = this.spawnUnitEntity(bldg.team, unitKind, sx, sz, bldg.rotation);
+    player.stats.unitsTrained++;
+
+    if (bldg.rallyPoint) {
+      this.issueMove([spawned.id], bldg.rallyPoint.x, bldg.rallyPoint.z, false);
+    }
+
+    this.events.push({
+      type: 'unit_trained',
+      team: bldg.team,
+      pos: { x: spawned.x, y: spawned.y, z: spawned.z },
+      entityId: spawned.id,
+      detail: unitKind,
+    });
+  }
+
+  private completeTechResearch(bldg: BuildingEntity, techId: TechId): void {
+    const player = this.players[bldg.team];
+    if (!player.researchedTechs.includes(techId)) {
+      player.researchedTechs.push(techId);
+    }
+    player.techsInProgress = player.techsInProgress.filter((t) => t !== techId);
+
+    const effects = TECHS[techId].effects;
+    if (effects.villagerHpBonus) {
+      for (const u of this.units) {
+        if (u.team === bldg.team && u.kind === 'villager' && u.hp > 0) {
+          u.maxHp += effects.villagerHpBonus;
+          u.hp += effects.villagerHpBonus;
+        }
+      }
+    }
+    if (effects.cavalryHpBonus) {
+      for (const u of this.units) {
+        if (u.team === bldg.team && u.kind === 'cavalry' && u.hp > 0) {
+          u.maxHp += effects.cavalryHpBonus;
+          u.hp += effects.cavalryHpBonus;
+        }
+      }
+    }
+    if (effects.buildingHpMultiplier) {
+      for (const b of this.buildings) {
+        if (b.team === bldg.team && b.hp > 0) {
+          const newMax = this.computeBuildingMaxHp(bldg.team, b.kind);
+          const ratio = b.hp / b.maxHp;
+          b.maxHp = newMax;
+          b.hp = Math.min(newMax, Math.max(1, Math.round(newMax * ratio)));
+        }
+      }
+    }
+
+    this.events.push({
+      type: 'tech_researched',
+      team: bldg.team,
+      pos: { x: bldg.x, y: bldg.y, z: bldg.z },
+      entityId: bldg.id,
+      detail: techId,
+    });
+  }
+
+  private completeAgeResearch(bldg: BuildingEntity, ageTechId: AgeTechId): void {
+    const player = this.players[bldg.team];
+    const def = AGE_TECHS[ageTechId];
+    player.age = def.targetAge;
+    player.ageUpInProgress = null;
+
+    // Rescale building HP per era (Tokugawa buildingHpByAge scales across Ages I..IV)
+    for (const b of this.buildings) {
+      if (b.team === bldg.team && b.hp > 0) {
+        const newMax = this.computeBuildingMaxHp(bldg.team, b.kind);
+        const ratio = b.hp / b.maxHp;
+        b.maxHp = newMax;
+        b.hp = Math.min(newMax, Math.max(1, Math.round(newMax * ratio)));
+      }
+    }
+
+    this.events.push({
+      type: 'age_up',
+      team: bldg.team,
+      pos: { x: bldg.x, y: bldg.y, z: bldg.z },
+      entityId: bldg.id,
+      detail: ageTechId,
+    });
+  }
+
+  private updateUnits(dt: number): void {
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      u.animTime += dt;
+      u.hitFlashTimer = Math.max(0, u.hitFlashTimer - dt);
+      u.smokeDashCooldown = Math.max(0, (u.smokeDashCooldown ?? 0) - dt);
+      u.warCryCooldown = Math.max(0, (u.warCryCooldown ?? 0) - dt);
+
+      if (u.hp <= 0) {
+        this.cancelPendingAttack(u);
+        u.gatherTool = null;
+        u.animState = 'Death';
+        u.vx = 0;
+        u.vz = 0;
+        u.knockVx = 0;
+        u.knockVz = 0;
+        u.chargeTimer = 0;
+        u.isCharged = false;
+        u.deathTimer += dt;
+        continue;
+      }
+
+      if (u.garrisonedInId !== null) {
+        continue;
+      }
+
+      // Physical knockback displacement & exponential decay
+      const kvx = u.knockVx ?? 0;
+      const kvz = u.knockVz ?? 0;
+      if (Math.hypot(kvx, kvz) > 0.15) {
+        const candX = clamp(u.x + kvx * dt, -MAP_HALF + 2, MAP_HALF - 2);
+        const candZ = clamp(u.z + kvz * dt, -MAP_HALF + 2, MAP_HALF - 2);
+        if (this.nav.isWorldWalkable(candX, candZ)) {
+          u.x = candX;
+          u.z = candZ;
+        } else if (this.nav.isWorldWalkable(candX, u.z)) {
+          u.x = candX;
+        } else if (this.nav.isWorldWalkable(u.x, candZ)) {
+          u.z = candZ;
+        }
+        const decay = Math.exp(-9.5 * dt);
+        u.knockVx = kvx * decay;
+        u.knockVz = kvz * decay;
+        if (Math.hypot(u.knockVx, u.knockVz) < 0.15) {
+          u.knockVx = 0;
+          u.knockVz = 0;
+        }
+      } else if (kvx !== 0 || kvz !== 0) {
+        u.knockVx = 0;
+        u.knockVz = 0;
+      }
+
+      const stats = UNITS[u.kind];
+      if (stats.regenPerSec && u.hp < u.maxHp) {
+        u.hp = Math.min(u.maxHp, u.hp + stats.regenPerSec * dt);
+      }
+
+      // Sohei Warrior Monk passive healing aura + Ofuda heal pulse for nearby wounded allies
+      if (u.kind === 'sohei' && stats.healRadius && stats.healRate) {
+        const player = this.players[u.team];
+        const techMult = player.researchedTechs.includes('shinto_blessing')
+          ? (TECHS.shinto_blessing.effects.shrineHealMultiplier ?? 1.5)
+          : 1.0;
+        const healAmount = stats.healRate * techMult * dt;
+        const rSq = stats.healRadius * stats.healRadius;
+        let healedAny = false;
+        for (let j = 0; j < this.units.length; j++) {
+          const ally = this.units[j]!;
+          if (
+            ally.team !== u.team ||
+            ally.id === u.id ||
+            ally.hp <= 0 ||
+            ally.hp >= ally.maxHp ||
+            ally.garrisonedInId !== null
+          ) {
+            continue;
+          }
+          const dx = ally.x - u.x;
+          const dz = ally.z - u.z;
+          if (dx * dx + dz * dz <= rSq) {
+            ally.hp = Math.min(ally.maxHp, ally.hp + healAmount);
+            healedAny = true;
+          }
+        }
+        if (healedAny && (u.warCryCooldown ?? 0) <= 0) {
+          u.warCryCooldown = 4.2;
+          this.events.push({
+            type: 'heal_pulse',
+            team: u.team,
+            pos: { x: u.x, y: u.y + 1.2, z: u.z },
+            entityId: u.id,
+          });
+        }
+      }
+
+      // Shinobi Smoke-Bomb Shadow Dash when engaging an enemy between 3.2m and 7.0m away
+      if (u.kind === 'shinobi' && (u.smokeDashCooldown ?? 0) <= 0) {
+        const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+        let dashTarget: UnitEntity | null = null;
+        if (u.order.kind === 'attack_unit' && u.order.targetId !== undefined) {
+          dashTarget =
+            this.units.find(
+              (t) => t.id === u.order.targetId && t.team === enemyTeam && t.hp > 0 && t.garrisonedInId === null
+            ) ?? null;
+        } else if (u.order.kind === 'attack_move' || u.order.kind === 'patrol' || u.order.kind === 'idle') {
+          dashTarget = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, 7.0, 0);
+        }
+        if (dashTarget) {
+          const d = Math.hypot(dashTarget.x - u.x, dashTarget.z - u.z);
+          if (d >= 3.2 && d <= 7.0) {
+            u.smokeDashCooldown = 8.5;
+            u.buffTimer = Math.max(u.buffTimer ?? 0, 1.8);
+            this.events.push({
+              type: 'smoke_dash',
+              team: u.team,
+              pos: { x: u.x, y: u.y + 0.8, z: u.z },
+              entityId: u.id,
+            });
+          }
+        }
+      }
+
+      // Daimyo Bushido Battle Cry when fighting or enemy within 9m
+      if (u.kind === 'daimyo' && (u.warCryCooldown ?? 0) <= 0) {
+        const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+        const inCombat =
+          u.order.kind === 'attack_unit' ||
+          u.order.kind === 'attack_building' ||
+          u.pendingAttackTimer !== undefined ||
+          this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, 9.0, 0) !== null;
+        if (inCombat) {
+          u.warCryCooldown = 6.5;
+          const auraSq = 10.0 * 10.0;
+          for (let j = 0; j < this.units.length; j++) {
+            const ally = this.units[j]!;
+            if (ally.team !== u.team || ally.hp <= 0 || ally.garrisonedInId !== null) continue;
+            const dx = ally.x - u.x;
+            const dz = ally.z - u.z;
+            if (dx * dx + dz * dz <= auraSq) {
+              ally.buffTimer = Math.max(ally.buffTimer ?? 0, 3.2);
+            }
+          }
+          this.events.push({
+            type: 'war_cry',
+            team: u.team,
+            pos: { x: u.x, y: u.y + 1.2, z: u.z },
+            entityId: u.id,
+          });
+        }
+      }
+
+      u.attackCooldown = Math.max(0, u.attackCooldown - dt);
+
+      if (u.pendingAttackTimer !== undefined) {
+        u.pendingAttackTimer -= dt;
+        if (u.pendingAttackTimer <= 0) {
+          u.pendingAttackTimer = undefined;
+          this.resolvePendingUnitAttack(u);
+        }
+      }
+
+      switch (u.order.kind) {
+        case 'idle':
+          this.tickUnitIdle(u, dt);
+          break;
+        case 'move':
+          this.tickUnitMove(u, dt, false);
+          break;
+        case 'attack_move':
+          this.tickUnitMove(u, dt, true);
+          break;
+        case 'patrol':
+          this.tickUnitPatrol(u, dt);
+          break;
+        case 'gather':
+          this.tickUnitGather(u, dt);
+          break;
+        case 'return_resource':
+          this.tickUnitReturnResource(u, dt);
+          break;
+        case 'build':
+        case 'repair':
+          this.tickUnitBuildOrRepair(u, dt);
+          break;
+        case 'attack_unit':
+          this.tickUnitAttackUnit(u, dt);
+          break;
+        case 'attack_building':
+          this.tickUnitAttackBuilding(u, dt);
+          break;
+        case 'attack_animal':
+          this.tickUnitAttackAnimal(u, dt);
+          break;
+        case 'garrison':
+          this.tickUnitGarrison(u, dt);
+          break;
+      }
+
+      u.y = this.map.sampleHeight(u.x, u.z);
+    }
+  }
+
+  private tickUnitIdle(u: UnitEntity, dt: number): void {
+    u.vx = 0;
+    u.vz = 0;
+    u.gatherTool = null;
+    u.animState = 'Idle';
+    if (u.kind === 'cavalry' && ((u.chargeTimer ?? 0) > 0 || u.isCharged)) {
+      u.chargeTimer = Math.max(0, (u.chargeTimer ?? 0) - dt * 2.5);
+      if (u.chargeTimer < 1.45) {
+        u.isCharged = false;
+      }
+    }
+
+    const stats = UNITS[u.kind];
+    if (u.kind === 'villager' && u.stance !== 'aggressive') {
+      return;
+    }
+
+    const aggroRange =
+      u.stance === 'stand_ground'
+        ? this.getEffectiveUnitRange(u)
+        : u.stance === 'defensive'
+          ? Math.max(7.5, this.getEffectiveUnitRange(u) + 2.5)
+          : Math.max(stats.los * 0.75, this.getEffectiveUnitRange(u) + 4.5);
+
+    const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+    const targetUnit = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, aggroRange, 0);
+    if (targetUnit) {
+      if (u.stance === 'stand_ground') {
+        this.performUnitAttackOnUnit(u, targetUnit);
+      } else {
+        u.order = {
+          kind: 'attack_unit',
+          targetId: targetUnit.id,
+          targetPos: { x: targetUnit.x, z: targetUnit.z },
+        };
+        u.waypoints = this.findUnitPath(u, targetUnit.x, targetUnit.z);
+      }
+      return;
+    }
+
+    if (u.stance === 'aggressive') {
+      const targetBldg = this.findNearestEnemyBuildingInRange(u.x, u.z, enemyTeam, aggroRange);
+      if (targetBldg) {
+        u.order = {
+          kind: 'attack_building',
+          targetId: targetBldg.id,
+          targetPos: { x: targetBldg.x, z: targetBldg.z },
+        };
+        u.waypoints = this.findUnitPath(u, targetBldg.x, targetBldg.z);
+        return;
+      }
+    }
+
+    // Organic idle life: subtle facing adjustment toward nearby threats
+    const threatScan = Math.max(stats.los + 4, 22);
+    const nearThreat = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, threatScan, 0);
+    if (nearThreat) {
+      const targetRot = Math.atan2(nearThreat.x - u.x, nearThreat.z - u.z);
+      u.rotation = lerpAngle(u.rotation, targetRot, Math.min(1, dt * 2.5));
+    } else if (u.kind !== 'villager' && this.rng() < 0.008) {
+      u.rotation += (this.rng() - 0.5) * 0.65;
+    }
+  }
+
+  private tickUnitMove(u: UnitEntity, dt: number, attackMove: boolean): void {
+    if (attackMove && u.kind !== 'villager') {
+      const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+      const scanRange = Math.max(UNITS[u.kind].los * 0.75, this.getEffectiveUnitRange(u) + 4);
+      const enemy = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, scanRange, 0);
+      if (enemy) {
+        const dist = Math.hypot(enemy.x - u.x, enemy.z - u.z);
+        if (dist <= this.getEffectiveUnitRange(u) + enemy.radius + u.radius) {
+          this.performUnitAttackOnUnit(u, enemy);
+          return;
+        }
+        if (dist < scanRange) {
+          this.moveUnitTowardPoint(u, enemy.x, enemy.z, dt, true);
+          return;
+        }
+      }
+      const enemyBldg = this.findNearestEnemyBuildingInRange(u.x, u.z, enemyTeam, scanRange);
+      if (enemyBldg) {
+        const dist = Math.hypot(enemyBldg.x - u.x, enemyBldg.z - u.z);
+        if (dist <= this.getEffectiveUnitRange(u) + enemyBldg.radius + u.radius) {
+          this.performUnitAttackOnBuilding(u, enemyBldg);
+          return;
+        }
+        this.moveUnitTowardPoint(u, enemyBldg.x, enemyBldg.z, dt, true);
+        return;
+      }
+    }
+
+    const done = this.followWaypoints(u, dt, attackMove);
+    if (done) {
+      u.order = { kind: 'idle' };
+      u.vx = 0;
+      u.vz = 0;
+      u.chargeTimer = 0;
+      u.isCharged = false;
+      u.gatherTool = null;
+      u.animState = 'Idle';
+    }
+  }
+
+  private tickUnitPatrol(u: UnitEntity, dt: number): void {
+    if (u.kind !== 'villager') {
+      const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+      const scanRange = Math.max(10, this.getEffectiveUnitRange(u) + 3);
+      const enemy = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, scanRange, 0);
+      if (enemy) {
+        const dist = Math.hypot(enemy.x - u.x, enemy.z - u.z);
+        if (dist <= this.getEffectiveUnitRange(u) + enemy.radius + u.radius) {
+          this.performUnitAttackOnUnit(u, enemy);
+        } else {
+          this.moveUnitTowardPoint(u, enemy.x, enemy.z, dt, true);
+        }
+        return;
+      }
+    }
+
+    const done = this.followWaypoints(u, dt, false);
+    if (done) {
+      const pStart = u.order.patrolStart ?? { x: u.x, z: u.z };
+      const pEnd = u.order.patrolEnd ?? { x: u.x, z: u.z };
+      const nextForward = !(u.order.patrolForward ?? true);
+      const dest = nextForward ? pEnd : pStart;
+      u.order.patrolForward = nextForward;
+      u.order.targetPos = dest;
+      u.waypoints = this.findUnitPath(u, dest.x, dest.z);
+    }
+  }
+
+  private tickUnitGather(u: UnitEntity, dt: number): void {
+    const cap = UNITS[u.kind].carryCapacity ?? 10;
+    const targetId = u.order.targetId;
+    if (targetId === undefined) {
+      u.gatherTool = null;
+      u.order = { kind: 'idle' };
+      return;
+    }
+
+    // Rice Paddy (Farm)
+    const farm = this.buildings.find((b) => b.id === targetId && b.kind === 'farm');
+    if (farm) {
+      if (farm.hp <= 0 || (farm.foodRemaining ?? 0) <= 0) {
+        if (u.carryAmount > 0) {
+          this.switchToReturnResource(u);
+        } else {
+          u.gatherTool = null;
+          u.order = { kind: 'idle' };
+          u.animState = 'Idle';
+        }
+        return;
+      }
+
+      const dist = Math.hypot(farm.x - u.x, farm.z - u.z);
+      if (dist > farm.radius + 0.5) {
+        if (u.waypoints.length === 0) {
+          u.waypoints = this.findUnitPath(u, farm.x, farm.z);
+        }
+        this.followWaypoints(u, dt, false, 0.35);
+        return;
+      }
+
+      u.vx = 0;
+      u.vz = 0;
+      u.animState = 'Farm';
+      u.gatherTool = 'hoe';
+      u.carryKind = 'food';
+      u.rotation = Math.atan2(farm.x - u.x, farm.z - u.z);
+
+      u.gatherTimer += dt;
+      if (u.gatherTimer >= 1.1) {
+        u.gatherTimer = 0;
+        this.events.push({
+          type: 'farm_gather',
+          team: u.team,
+          pos: { x: farm.x, y: farm.y + 0.3, z: farm.z },
+          entityId: farm.id,
+        });
+      }
+
+      const rate = this.computeGatherRate(u, 'food', 'farm');
+      const harvested = Math.min(rate * dt, cap - u.carryAmount, farm.foodRemaining ?? 0);
+      u.carryAmount += harvested;
+      farm.foodRemaining = Math.max(0, (farm.foodRemaining ?? 0) - harvested);
+
+      if (u.carryAmount >= cap - 1e-4 || (farm.foodRemaining ?? 0) <= 0) {
+        this.switchToReturnResource(u);
+      }
+      return;
+    }
+
+    // Hunted Animal carcass (Deer)
+    const animal = this.animals.find((a) => a.id === targetId);
+    if (animal) {
+      if (!animal.dead) {
+        u.order.kind = 'attack_animal';
+        return;
+      }
+      if (animal.foodRemaining <= 0) {
+        if (u.carryAmount > 0) {
+          this.switchToReturnResource(u);
+        } else {
+          const nextDeer = this.animals.find(
+            (a) => a.kind === 'deer' && !a.dead && a.foodRemaining > 0 && Math.hypot(a.x - u.x, a.z - u.z) < 18
+          );
+          if (nextDeer) {
+            this.issueHuntAnimal([u.id], nextDeer.id);
+          } else {
+            u.gatherTool = null;
+            u.order = { kind: 'idle' };
+            u.animState = 'Idle';
+          }
+        }
+        return;
+      }
+
+      const dist = Math.hypot(animal.x - u.x, animal.z - u.z);
+      if (dist > animal.radius + u.radius + 1.3) {
+        if (u.waypoints.length === 0) {
+          u.waypoints = this.findUnitPath(u, animal.x, animal.z);
+        }
+        this.followWaypoints(u, dt, false, 0.4);
+        return;
+      }
+
+      u.vx = 0;
+      u.vz = 0;
+      u.animState = 'Butcher';
+      u.gatherTool = 'knife';
+      u.carryKind = 'food';
+      u.rotation = Math.atan2(animal.x - u.x, animal.z - u.z);
+
+      u.gatherTimer += dt;
+      if (u.gatherTimer >= 1.1) {
+        u.gatherTimer = 0;
+        this.events.push({
+          type: 'butcher_gather',
+          team: u.team,
+          pos: { x: animal.x, y: animal.y + 0.4, z: animal.z },
+          entityId: animal.id,
+        });
+      }
+
+      const rate = this.computeGatherRate(u, 'food', animal.kind);
+      const harvested = Math.min(rate * dt, cap - u.carryAmount, animal.foodRemaining);
+      u.carryAmount += harvested;
+      animal.foodRemaining -= harvested;
+
+      if (u.carryAmount >= cap - 1e-4 || animal.foodRemaining <= 0) {
+        this.switchToReturnResource(u);
+      }
+      return;
+    }
+
+    // ResourceNode (Sakura/Bamboo/Maple/Pine, Gold Mine, Stone Quarry, Tea/Berry Bush)
+    const node = this.resources.find((r) => r.id === targetId);
+    if (!node || node.depleted || node.amount <= 0) {
+      if (u.carryAmount > 0) {
+        this.switchToReturnResource(u);
+      } else {
+        const kind = u.carryKind ?? 'wood';
+        const nextNode = this.findNearestResourceNode(
+          u.x,
+          u.z,
+          (r) => r.resourceKind === kind && Math.hypot(r.x - u.x, r.z - u.z) < 24
+        );
+        if (nextNode) {
+          this.issueGather([u.id], nextNode.id);
+        } else {
+          u.gatherTool = null;
+          u.order = { kind: 'idle' };
+          u.animState = 'Idle';
+        }
+      }
+      return;
+    }
+
+    const reachDist = node.radius + u.radius + 1.5;
+    const dist = Math.hypot(node.x - u.x, node.z - u.z);
+    if (dist > reachDist) {
+      if (u.waypoints.length === 0) {
+        u.waypoints = this.findUnitPath(u, node.x, node.z);
+      }
+      this.followWaypoints(u, dt, false, 0.35);
+      return;
+    }
+
+    u.vx = 0;
+    u.vz = 0;
+    u.rotation = Math.atan2(node.x - u.x, node.z - u.z);
+    u.carryKind = node.resourceKind;
+    if (isTreeResourceKind(node.kind)) {
+      u.animState = 'Chop';
+      u.gatherTool = 'axe';
+    } else if (node.kind === 'gold_mine' || node.kind === 'stone_mine') {
+      u.animState = 'Mine';
+      u.gatherTool = 'pick';
+    } else {
+      u.animState = 'Forage';
+      u.gatherTool = 'basket';
+    }
+
+    u.gatherTimer += dt;
+    if (u.gatherTimer >= 1.1) {
+      u.gatherTimer = 0;
+      if (u.animState === 'Chop') {
+        this.events.push({ type: 'wood_chop', team: u.team, pos: { x: node.x, y: node.y + 1, z: node.z }, entityId: node.id });
+      } else if (u.animState === 'Mine') {
+        this.events.push({ type: 'mine_hit', team: u.team, pos: { x: node.x, y: node.y + 0.8, z: node.z }, entityId: node.id });
+      } else if (u.animState === 'Forage') {
+        this.events.push({ type: 'forage_gather', team: u.team, pos: { x: node.x, y: node.y + 0.6, z: node.z }, entityId: node.id });
+      }
+    }
+
+    const rate = this.computeGatherRate(u, node.resourceKind, node.kind);
+    const harvested = Math.min(rate * dt, cap - u.carryAmount, node.amount);
+    u.carryAmount += harvested;
+    node.amount -= harvested;
+
+    if (node.amount <= 0 && !node.depleted) {
+      node.amount = 0;
+      node.depleted = true;
+      node.fallProgress = 0;
+      this.navDirty = true;
+    }
+
+    if (u.carryAmount >= cap - 1e-4 || node.depleted) {
+      this.switchToReturnResource(u);
+    }
+  }
+
+  private switchToReturnResource(u: UnitEntity): void {
+    const kind = u.carryKind ?? 'wood';
+    const dropoff = this.findNearestDropoff(u.team, kind, u.x, u.z);
+    u.gatherTool = null;
+    if (!dropoff) {
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
+    u.order = {
+      kind: 'return_resource',
+      targetId: dropoff.id,
+      targetPos: { x: dropoff.x, z: dropoff.z },
+    };
+    u.waypoints = this.findUnitPath(u, dropoff.x, dropoff.z);
+  }
+
+  private tickUnitReturnResource(u: UnitEntity, dt: number): void {
+    const kind = u.carryKind ?? 'wood';
+    let dropoff = this.buildings.find((b) => b.id === u.order.targetId && b.hp > 0 && b.isConstructed);
+    if (!dropoff) {
+      dropoff = this.findNearestDropoff(u.team, kind, u.x, u.z) ?? undefined;
+      if (!dropoff) {
+        u.gatherTool = null;
+        u.order = { kind: 'idle' };
+        u.animState = 'Idle';
+        return;
+      }
+      u.order.targetId = dropoff.id;
+      u.waypoints = this.findUnitPath(u, dropoff.x, dropoff.z);
+    }
+
+    const reachDist = dropoff.radius + u.radius + 1.5;
+    const dist = Math.hypot(dropoff.x - u.x, dropoff.z - u.z);
+    if (dist > reachDist) {
+      if (u.waypoints.length === 0) {
+        u.waypoints = this.findUnitPath(u, dropoff.x, dropoff.z);
+      }
+      this.followWaypoints(u, dt, false, 0.35);
+      u.animState = 'Carry';
+      u.gatherTool = null;
+      return;
+    }
+
+    const amount = Math.round(u.carryAmount);
+    if (amount > 0) {
+      const player = this.players[u.team];
+      player.resources[kind] += amount;
+      player.stats.resourcesGathered[kind] += amount;
+      this.events.push({
+        type: 'resource_dropoff',
+        team: u.team,
+        pos: { x: dropoff.x, y: dropoff.y + 1.5, z: dropoff.z },
+        entityId: u.id,
+        detail: `${kind}:${amount}`,
+      });
+    }
+    u.carryAmount = 0;
+    u.gatherTool = null;
+
+    if (u.lastGatherNodeId !== null) {
+      const farm = this.buildings.find(
+        (b) => b.id === u.lastGatherNodeId && b.kind === 'farm' && b.hp > 0 && (b.foodRemaining ?? 0) > 0
+      );
+      if (farm) {
+        this.issueGatherFarm([u.id], farm.id);
+        return;
+      }
+      const animal = this.animals.find((a) => a.id === u.lastGatherNodeId && a.foodRemaining > 0);
+      if (animal) {
+        this.issueHuntAnimal([u.id], animal.id);
+        return;
+      }
+      const node = this.resources.find((r) => r.id === u.lastGatherNodeId && !r.depleted && r.amount > 0);
+      if (node) {
+        this.issueGather([u.id], node.id);
+        return;
+      }
+    }
+
+    const fallbackNode = this.findNearestResourceNode(
+      u.x,
+      u.z,
+      (r) => r.resourceKind === kind && Math.hypot(r.x - u.x, r.z - u.z) < 26
+    );
+    if (fallbackNode) {
+      this.issueGather([u.id], fallbackNode.id);
+    } else {
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+    }
+  }
+
+  private tickUnitBuildOrRepair(u: UnitEntity, dt: number): void {
+    const bldg = this.buildings.find((b) => b.id === u.order.targetId && b.hp > 0);
+    if (!bldg) {
+      u.gatherTool = null;
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
+
+    if (bldg.isConstructed && bldg.hp >= bldg.maxHp) {
+      u.gatherTool = null;
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
+
+    const reachDist = bldg.radius + u.radius + 1.65;
+    const dist = Math.hypot(bldg.x - u.x, bldg.z - u.z);
+    if (dist > reachDist) {
+      if (u.waypoints.length === 0) {
+        u.waypoints = this.findUnitPath(u, bldg.x, bldg.z);
+      }
+      this.followWaypoints(u, dt, false, 0.35);
+      return;
+    }
+
+    u.vx = 0;
+    u.vz = 0;
+    u.rotation = Math.atan2(bldg.x - u.x, bldg.z - u.z);
+    u.animState = 'Build';
+    u.gatherTool = 'hammer';
+
+    u.gatherTimer += dt;
+    if (u.gatherTimer >= 0.9) {
+      u.gatherTimer = 0;
+      this.events.push({
+        type: 'build_hammer',
+        team: u.team,
+        pos: { x: bldg.x, y: bldg.y + 1.2, z: bldg.z },
+        entityId: bldg.id,
+      });
+    }
+
+    const stats = BUILDINGS[bldg.kind];
+    const player = this.players[bldg.team];
+
+    if (!bldg.isConstructed) {
+      const progressDelta = dt / stats.buildTime;
+      bldg.buildProgress = Math.min(1, bldg.buildProgress + progressDelta);
+      bldg.hp = Math.min(bldg.maxHp, bldg.hp + bldg.maxHp * progressDelta);
+
+      if (bldg.buildProgress >= 1) {
+        bldg.buildProgress = 1;
+        bldg.isConstructed = true;
+        bldg.hp = Math.max(bldg.hp, Math.round(bldg.maxHp));
+        player.stats.buildingsBuilt++;
+        this.recomputePopulation(bldg.team);
+        this.events.push({
+          type: 'building_complete',
+          team: bldg.team,
+          pos: { x: bldg.x, y: bldg.y, z: bldg.z },
+          entityId: bldg.id,
+          detail: bldg.kind,
+        });
+
+        if (bldg.kind === 'farm') {
+          this.issueGatherFarm([u.id], bldg.id);
+        } else if (stats.dropoffKinds.length > 0) {
+          const nearRes = this.findNearestResourceNode(
+            bldg.x,
+            bldg.z,
+            (r) => stats.dropoffKinds.includes(r.resourceKind) && Math.hypot(r.x - bldg.x, r.z - bldg.z) < 22
+          );
+          if (nearRes) {
+            this.issueGather([u.id], nearRes.id);
+          } else {
+            u.gatherTool = null;
+            u.order = { kind: 'idle' };
+            u.animState = 'Idle';
+          }
+        } else {
+          u.gatherTool = null;
+          u.order = { kind: 'idle' };
+          u.animState = 'Idle';
+        }
+      }
+    } else {
+      const repairRate = bldg.maxHp / (stats.buildTime * 0.9);
+      bldg.hp = Math.min(bldg.maxHp, bldg.hp + repairRate * dt);
+      if (bldg.hp >= bldg.maxHp) {
+        u.gatherTool = null;
+        u.order = { kind: 'idle' };
+        u.animState = 'Idle';
+      }
+    }
+  }
+
+  private tickUnitAttackUnit(u: UnitEntity, dt: number): void {
+    const target = this.units.find((t) => t.id === u.order.targetId && t.hp > 0 && t.garrisonedInId === null);
+    if (!target) {
+      this.cancelPendingAttack(u);
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
+
+    const effRange = this.getEffectiveUnitRange(u) + target.radius + u.radius;
+    const minRange = UNITS[u.kind].minRange;
+    const dist = Math.hypot(target.x - u.x, target.z - u.z);
+
+    if (dist > effRange) {
+      if (u.stance === 'stand_ground') {
+        this.cancelPendingAttack(u);
+        u.order = { kind: 'idle' };
+        u.animState = 'Idle';
+        return;
+      }
+      this.moveUnitTowardPoint(u, target.x, target.z, dt, true);
+      return;
+    }
+
+    if (minRange > 0 && dist < minRange) {
+      this.cancelPendingAttack(u);
+      u.vx = 0;
+      u.vz = 0;
+      u.chargeTimer = 0;
+      u.isCharged = false;
+      u.animState = 'Idle';
+      return;
+    }
+
+    this.performUnitAttackOnUnit(u, target);
+  }
+
+  private tickUnitAttackBuilding(u: UnitEntity, dt: number): void {
+    const target = this.buildings.find((b) => b.id === u.order.targetId && b.hp > 0);
+    if (!target) {
+      this.cancelPendingAttack(u);
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
+
+    const effRange = this.getEffectiveUnitRange(u) + target.radius + u.radius;
+    const minRange = UNITS[u.kind].minRange;
+    const dist = Math.hypot(target.x - u.x, target.z - u.z);
+
+    if (dist > effRange) {
+      if (u.stance === 'stand_ground') {
+        this.cancelPendingAttack(u);
+        u.order = { kind: 'idle' };
+        u.animState = 'Idle';
+        return;
+      }
+      this.moveUnitTowardPoint(u, target.x, target.z, dt, true);
+      return;
+    }
+
+    if (minRange > 0 && dist < minRange) {
+      this.cancelPendingAttack(u);
+      u.vx = 0;
+      u.vz = 0;
+      u.chargeTimer = 0;
+      u.isCharged = false;
+      u.animState = 'Idle';
+      return;
+    }
+
+    this.performUnitAttackOnBuilding(u, target);
+  }
+
+  private tickUnitAttackAnimal(u: UnitEntity, dt: number): void {
+    const animal = this.animals.find((a) => a.id === u.order.targetId);
+    if (!animal || animal.isSacred || (animal.dead && animal.foodRemaining <= 0)) {
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
+
+    if (animal.dead) {
+      this.cancelPendingAttack(u);
+      if (UNITS[u.kind].canGather && animal.foodRemaining > 0) {
+        u.order.kind = 'gather';
+        u.lastGatherNodeId = animal.id;
+      } else {
+        u.order = { kind: 'idle' };
+        u.animState = 'Idle';
+      }
+      return;
+    }
+
+    const effRange = this.getEffectiveUnitRange(u) + animal.radius + u.radius + 0.4;
+    const dist = Math.hypot(animal.x - u.x, animal.z - u.z);
+    if (dist > effRange) {
+      this.moveUnitTowardPoint(u, animal.x, animal.z, dt, true);
+      return;
+    }
+
+    const stats = UNITS[u.kind];
+    const rate = this.getEffectiveAttackRate(u);
+    u.vx = 0;
+    u.vz = 0;
+    u.gatherTool = u.kind === 'villager' ? 'knife' : null;
+    u.rotation = Math.atan2(animal.x - u.x, animal.z - u.z);
+
+    if (u.attackCooldown <= 0) {
+      u.attackSeq++;
+      u.animState = !stats.projectileKind && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+      u.attackCooldown = rate;
+      u.pendingAttackTimer = rate * (stats.hitTiming ?? 0.35);
+      u.pendingAttackTargetId = animal.id;
+      u.pendingAttackTargetType = 'animal';
+    } else {
+      u.animState = !stats.projectileKind && u.attackSeq > 0 && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+    }
+  }
+
+  private tickUnitGarrison(u: UnitEntity, dt: number): void {
+    const bldg = this.buildings.find((b) => b.id === u.order.targetId && b.hp > 0 && b.isConstructed);
+    if (!bldg) {
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
+
+    const cap = BUILDINGS[bldg.kind].garrisonCap;
+    if (bldg.garrisonedUnitIds.length >= cap) {
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
+
+    const reachDist = bldg.radius + u.radius + 1.2;
+    const dist = Math.hypot(bldg.x - u.x, bldg.z - u.z);
+    if (dist > reachDist) {
+      if (u.waypoints.length === 0) {
+        u.waypoints = this.findUnitPath(u, bldg.x, bldg.z);
+      }
+      this.followWaypoints(u, dt, true);
+      return;
+    }
+
+    u.garrisonedInId = bldg.id;
+    u.selected = false;
+    u.vx = 0;
+    u.vz = 0;
+    u.gatherTool = null;
+    this.cancelPendingAttack(u);
+    u.order = { kind: 'idle' };
+    u.waypoints = [];
+    u.animState = 'Idle';
+    bldg.garrisonedUnitIds.push(u.id);
+  }
+
+  private getEffectiveAttackRate(u: UnitEntity): number {
+    const base = UNITS[u.kind].attackRate;
+    return u.buffTimer && u.buffTimer > 0 ? base / 1.3 : base;
+  }
+
+  private performUnitAttackOnUnit(u: UnitEntity, target: UnitEntity): void {
+    const stats = UNITS[u.kind];
+    const rate = this.getEffectiveAttackRate(u);
+    u.vx = 0;
+    u.vz = 0;
+    u.gatherTool = null;
+    u.rotation = Math.atan2(target.x - u.x, target.z - u.z);
+
+    if (u.attackCooldown <= 0) {
+      u.attackSeq++;
+      u.animState = !stats.projectileKind && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+      u.attackCooldown = rate;
+      u.pendingAttackTimer = rate * (stats.hitTiming ?? 0.35);
+      u.pendingAttackTargetId = target.id;
+      u.pendingAttackTargetType = 'unit';
+    } else {
+      u.animState = !stats.projectileKind && u.attackSeq > 0 && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+    }
+  }
+
+  private performUnitAttackOnBuilding(u: UnitEntity, target: BuildingEntity): void {
+    const stats = UNITS[u.kind];
+    const rate = this.getEffectiveAttackRate(u);
+    u.vx = 0;
+    u.vz = 0;
+    u.gatherTool = null;
+    u.rotation = Math.atan2(target.x - u.x, target.z - u.z);
+
+    if (u.attackCooldown <= 0) {
+      u.attackSeq++;
+      u.animState = !stats.projectileKind && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+      u.attackCooldown = rate;
+      u.pendingAttackTimer = rate * (stats.hitTiming ?? 0.35);
+      u.pendingAttackTargetId = target.id;
+      u.pendingAttackTargetType = 'building';
+    } else {
+      u.animState = !stats.projectileKind && u.attackSeq > 0 && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+    }
+  }
+
+  private getProjectileFireEventType(kind: ProjectileKind): SimEventType {
+    switch (kind) {
+      case 'boulder':
+        return 'ozutsu_fired';
+      case 'musket_ball':
+        return 'musket_fired';
+      case 'shuriken':
+        return 'shuriken_fired';
+      case 'arrow':
+      case 'spirit_bolt':
+      default:
+        return 'arrow_fired';
+    }
+  }
+
+  private getProjectileArcHeight(kind: ProjectileKind, isBuildingTarget: boolean): number {
+    if (kind === 'boulder') return isBuildingTarget ? 8.5 : 7.5;
+    if (kind === 'arrow') return isBuildingTarget ? 2.0 : 1.8;
+    return 0;
+  }
+
+  private resolvePendingUnitAttack(u: UnitEntity): void {
+    const targetId = u.pendingAttackTargetId;
+    const targetType = u.pendingAttackTargetType;
+    u.pendingAttackTargetId = null;
+    u.pendingAttackTargetType = null;
+    if (targetId == null || !targetType) return;
+
+    const stats = UNITS[u.kind];
+
+    if (targetType === 'animal') {
+      const animal = this.animals.find((a) => a.id === targetId && !a.dead);
+      if (!animal || animal.isSacred) return;
+      animal.hp -= stats.attack;
+
+      if ((animal.kind === 'deer' || animal.kind === 'fox') && animal.hp > 0) {
+        const dx = animal.x - u.x;
+        const dz = animal.z - u.z;
+        const len = Math.hypot(dx, dz) || 1;
+        animal.targetPos = {
+          x: clamp(animal.x + (dx / len) * 12, -MAP_HALF + 4, MAP_HALF - 4),
+          z: clamp(animal.z + (dz / len) * 12, -MAP_HALF + 4, MAP_HALF - 4),
+        };
+      }
+
+      if (animal.hp <= 0) {
+        animal.hp = 0;
+        animal.dead = true;
+        animal.animState = 'Death';
+        animal.vx = 0;
+        animal.vz = 0;
+        if (UNITS[u.kind].canGather && animal.foodRemaining > 0) {
+          u.order.kind = 'gather';
+          u.lastGatherNodeId = animal.id;
+        }
+      }
+      return;
+    }
+
+    if (targetType === 'unit') {
+      const target = this.units.find((t) => t.id === targetId && t.hp > 0 && t.garrisonedInId === null);
+      if (!target) return;
+      const { damage, bonusVsBuilding } = this.computeUnitAttackOutput(u, target);
+
+      if (stats.projectileKind) {
+        const burst = stats.burstCount ?? 1;
+        const startY = u.y + 1.4;
+        const targetY = target.y + 0.9;
+        const rightX = Math.cos(u.rotation);
+        const rightZ = -Math.sin(u.rotation);
+        const fwdX = Math.sin(u.rotation);
+        const fwdZ = Math.cos(u.rotation);
+        const arcHeight = this.getProjectileArcHeight(stats.projectileKind, false);
+        const isFlaming =
+          u.kind === 'yumi' &&
+          (this.players[u.team].age >= 3 || this.players[u.team].researchedTechs.includes('yumi_archery'));
+        const projDamage = isFlaming ? damage + 2 : damage;
+        const projBonusVsBldg = isFlaming ? bonusVsBuilding + 5 : bonusVsBuilding;
+
+        for (let b = 0; b < burst; b++) {
+          const offsetRatio = burst > 1 ? b - (burst - 1) * 0.5 : 0;
+          const lateral = offsetRatio * 0.22;
+          const forwardLag = -b * 0.45;
+          const spreadTargetX = burst > 1 ? (this.rng() - 0.5) * 0.45 : 0;
+          const spreadTargetZ = burst > 1 ? (this.rng() - 0.5) * 0.45 : 0;
+
+          this.spawnProjectile({
+            kind: stats.projectileKind,
+            team: u.team,
+            damage: projDamage,
+            damageType: stats.damageType,
+            bonusVsBuilding: projBonusVsBldg,
+            splashRadius: stats.splashRadius ?? 0,
+            startPos: {
+              x: u.x + rightX * lateral + fwdX * forwardLag,
+              y: startY,
+              z: u.z + rightZ * lateral + fwdZ * forwardLag,
+            },
+            targetPos: {
+              x: target.x + spreadTargetX,
+              y: targetY,
+              z: target.z + spreadTargetZ,
+            },
+            targetId: target.id,
+            targetType: 'unit',
+            speed: stats.projectileSpeed ?? 24,
+            arcHeight,
+            isFlaming: isFlaming || undefined,
+          });
+        }
+        this.events.push({
+          type: isFlaming ? 'fire_arrow_fired' : this.getProjectileFireEventType(stats.projectileKind),
+          team: u.team,
+          pos: { x: u.x, y: startY, z: u.z },
+          entityId: u.id,
+        });
+      } else if (u.kind === 'cavalry' && u.isCharged) {
+        u.isCharged = false;
+        u.chargeTimer = 0;
+        if (target.kind === 'ashigaru') {
+          // Spear Wall Brace! Halts cavalry momentum and impales the rider
+          this.applyDamageToUnit(target, damage + 4, stats.damageType, u.team, 0.25);
+          this.applyKnockback(target, u.x, u.z, 1.5);
+          this.applyDamageToUnit(u, 11, 'melee', target.team, 0.28);
+          this.applyKnockback(u, target.x, target.z, 2.5);
+          this.events.push({
+            type: 'parry_clash',
+            team: target.team,
+            pos: {
+              x: (u.x + target.x) * 0.5,
+              y: Math.max(u.y, target.y) + 0.9,
+              z: (u.z + target.z) * 0.5,
+            },
+            entityId: target.id,
+            detail: 'spear_brace',
+          });
+        } else {
+          const chargeDamage = damage + 16;
+          this.applyDamageToUnit(target, chargeDamage, stats.damageType, u.team, 0.32);
+          this.applyKnockback(target, u.x, u.z, 7.2);
+          const splashDmg = Math.max(1, Math.round(chargeDamage * 0.35));
+          for (let j = 0; j < this.units.length; j++) {
+            const other = this.units[j]!;
+            if (other.team === u.team || other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) {
+              continue;
+            }
+            if (Math.hypot(other.x - target.x, other.z - target.z) <= 1.8) {
+              this.applyDamageToUnit(other, splashDmg, stats.damageType, u.team, 0.24);
+              this.applyKnockback(other, u.x, u.z, 4.5);
+            }
+          }
+          this.events.push({
+            type: 'charge_impact',
+            team: u.team,
+            pos: { x: target.x, y: target.y + 0.9, z: target.z },
+            entityId: u.id,
+            detail: String(target.id),
+          });
+        }
+      } else {
+        let handledSpecial = false;
+        if (u.kind === 'samurai') {
+          u.comboCount = (u.comboCount ?? 0) + 1;
+          if (u.comboCount % 3 === 0) {
+            handledSpecial = true;
+            this.applyDamageToUnit(target, Math.round(damage * 1.75), stats.damageType, u.team, 0.32);
+            this.applyKnockback(target, u.x, u.z, 4.6);
+
+            const cleaveTargets: Array<{ unit: UnitEntity; dist: number }> = [];
+            for (let j = 0; j < this.units.length; j++) {
+              const other = this.units[j]!;
+              if (other.team === u.team || other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) {
+                continue;
+              }
+              const d = Math.hypot(other.x - target.x, other.z - target.z);
+              if (d <= 2.1) {
+                cleaveTargets.push({ unit: other, dist: d });
+              }
+            }
+            cleaveTargets.sort((a, b) => a.dist - b.dist);
+            const cleaveDmg = Math.round(damage * 0.55);
+            for (let k = 0; k < Math.min(2, cleaveTargets.length); k++) {
+              const ct = cleaveTargets[k]!.unit;
+              this.applyDamageToUnit(ct, cleaveDmg, stats.damageType, u.team, 0.24);
+              this.applyKnockback(ct, u.x, u.z, 3.0);
+            }
+
+            this.events.push({
+              type: 'iaido_crit',
+              team: u.team,
+              pos: { x: target.x, y: target.y + 1.0, z: target.z },
+              entityId: u.id,
+              detail: String(target.id),
+            });
+          }
+        }
+
+        if (!handledSpecial) {
+          this.applyDamageToUnit(target, damage, stats.damageType, u.team);
+          this.events.push({
+            type: 'melee_hit',
+            team: u.team,
+            pos: { x: target.x, y: target.y + 0.9, z: target.z },
+            entityId: target.id,
+          });
+          const targetStats = UNITS[target.kind];
+          if (
+            u.kind !== 'villager' &&
+            !targetStats.projectileKind &&
+            target.kind !== 'villager' &&
+            !targetStats.armorClasses.includes('siege') &&
+            this.rng() < 0.3
+          ) {
+            this.events.push({
+              type: 'parry_clash',
+              team: u.team,
+              pos: {
+                x: (u.x + target.x) * 0.5,
+                y: Math.max(u.y, target.y) + 0.95,
+                z: (u.z + target.z) * 0.5,
+              },
+              entityId: u.id,
+              detail: String(target.id),
+            });
+          }
+        }
+      }
+      return;
+    }
+
+    if (targetType === 'building') {
+      const target = this.buildings.find((b) => b.id === targetId && b.hp > 0);
+      if (!target) return;
+      const { damage, bonusVsBuilding } = this.computeUnitAttackOutput(u, null);
+
+      if (stats.projectileKind) {
+        const burst = stats.burstCount ?? 1;
+        const startY = u.y + 1.4;
+        const rightX = Math.cos(u.rotation);
+        const rightZ = -Math.sin(u.rotation);
+        const fwdX = Math.sin(u.rotation);
+        const fwdZ = Math.cos(u.rotation);
+        const arcHeight = this.getProjectileArcHeight(stats.projectileKind, true);
+        const isFlaming =
+          u.kind === 'yumi' &&
+          (this.players[u.team].age >= 3 || this.players[u.team].researchedTechs.includes('yumi_archery'));
+        const projDamage = isFlaming ? damage + 2 : damage;
+        const projBonusVsBldg = isFlaming ? bonusVsBuilding + 5 : bonusVsBuilding;
+
+        for (let b = 0; b < burst; b++) {
+          const offsetRatio = burst > 1 ? b - (burst - 1) * 0.5 : 0;
+          const lateral = offsetRatio * 0.25;
+          const forwardLag = -b * 0.45;
+          this.spawnProjectile({
+            kind: stats.projectileKind,
+            team: u.team,
+            damage: projDamage,
+            damageType: stats.damageType,
+            bonusVsBuilding: projBonusVsBldg,
+            splashRadius: stats.splashRadius ?? 0,
+            startPos: {
+              x: u.x + rightX * lateral + fwdX * forwardLag,
+              y: startY,
+              z: u.z + rightZ * lateral + fwdZ * forwardLag,
+            },
+            targetPos: {
+              x: target.x + rightX * lateral * 0.4,
+              y: target.y + 1.8,
+              z: target.z + rightZ * lateral * 0.4,
+            },
+            targetId: target.id,
+            targetType: 'building',
+            speed: stats.projectileSpeed ?? 24,
+            arcHeight,
+            isFlaming: isFlaming || undefined,
+          });
+        }
+        this.events.push({
+          type: isFlaming ? 'fire_arrow_fired' : this.getProjectileFireEventType(stats.projectileKind),
+          team: u.team,
+          pos: { x: u.x, y: startY, z: u.z },
+          entityId: u.id,
+        });
+      } else {
+        if (u.kind === 'cavalry') {
+          u.isCharged = false;
+          u.chargeTimer = 0;
+        }
+        this.applyDamageToBuilding(target, damage + bonusVsBuilding, stats.damageType, u.team);
+        this.events.push({
+          type: 'melee_hit',
+          team: u.team,
+          pos: { x: target.x, y: target.y + 1.2, z: target.z },
+          entityId: target.id,
+        });
+      }
+    }
+  }
+
+  private moveUnitTowardPoint(u: UnitEntity, tx: number, tz: number, dt: number, run: boolean): void {
+    const lastWp = u.waypoints[u.waypoints.length - 1];
+    if (!lastWp || Math.hypot(lastWp.x - tx, lastWp.z - tz) > 3.2) {
+      u.waypoints = this.findUnitPath(u, tx, tz);
+    }
+    this.followWaypoints(u, dt, run);
+  }
+
+  private followWaypoints(u: UnitEntity, dt: number, run: boolean, separationWeight = 1.0): boolean {
+    if (u.waypoints.length === 0) return true;
+
+    this.cancelPendingAttack(u);
+    u.gatherTool = null;
+
+    const wp = u.waypoints[0]!;
+    const dx = wp.x - u.x;
+    const dz = wp.z - u.z;
+    const dist = Math.hypot(dx, dz);
+
+    const reachThresh = u.waypoints.length > 1 ? 0.9 : 0.55;
+    if (dist <= reachThresh) {
+      u.waypoints.shift();
+      if (u.waypoints.length === 0) {
+        return true;
+      }
+    }
+
+    const nextWp = u.waypoints[0]!;
+    const ndx = nextWp.x - u.x;
+    const ndz = nextWp.z - u.z;
+    const ndist = Math.hypot(ndx, ndz) || 1;
+    const speed = this.getEffectiveUnitSpeed(u);
+
+    const sep = computeSeparationVelocity(u, this.units, 2.2 * separationWeight);
+    const travelDirX = ndx / ndist;
+    const travelDirZ = ndz / ndist;
+    let vx = travelDirX * speed + sep.x;
+    let vz = travelDirZ * speed + sep.z;
+
+    const totalSpeed = Math.hypot(vx, vz);
+    if (totalSpeed > speed * 1.15) {
+      const scale = (speed * 1.15) / totalSpeed;
+      vx *= scale;
+      vz *= scale;
+    }
+
+    const candX = clamp(u.x + vx * dt, -MAP_HALF + 2, MAP_HALF - 2);
+    const candZ = clamp(u.z + vz * dt, -MAP_HALF + 2, MAP_HALF - 2);
+
+    if (this.nav.isWorldWalkable(candX, candZ)) {
+      u.x = candX;
+      u.z = candZ;
+    } else if (this.nav.isWorldWalkable(candX, u.z)) {
+      u.x = candX;
+      vz = 0;
+    } else if (this.nav.isWorldWalkable(u.x, candZ)) {
+      u.z = candZ;
+      vx = 0;
+    } else {
+      const goal = u.waypoints[u.waypoints.length - 1]!;
+      u.waypoints = this.findUnitPath(u, goal.x, goal.z);
+    }
+
+    u.vx = vx;
+    u.vz = vz;
+
+    // Smooth movement facing: primary travel direction + minimal 15% separation to avoid jitter
+    const faceX = travelDirX * speed + sep.x * 0.15;
+    const faceZ = travelDirZ * speed + sep.z * 0.15;
+    if (Math.hypot(faceX, faceZ) > 0.1) {
+      const targetRot = Math.atan2(faceX, faceZ);
+      u.rotation = lerpAngle(u.rotation, targetRot, Math.min(1, dt * 12));
+    }
+
+    // Cavalry uses 'Walk' (trot) on peaceful move/patrol and 'Run' (gallop) ONLY on attack/charge
+    if (u.kind === 'cavalry') {
+      if (run) {
+        u.chargeTimer = Math.min(3.0, (u.chargeTimer ?? 0) + dt);
+        if (u.chargeTimer >= 1.45) {
+          u.isCharged = true;
+        }
+      } else {
+        u.chargeTimer = Math.max(0, (u.chargeTimer ?? 0) - dt * 2.0);
+        if (u.chargeTimer < 1.45) {
+          u.isCharged = false;
+        }
+      }
+    }
+
+    u.animState =
+      u.order.kind === 'return_resource' && u.carryAmount > 0
+        ? 'Carry'
+        : run
+          ? 'Run'
+          : 'Walk';
+
+    return false;
+  }
+
+  private updateAnimals(dt: number): void {
+    this.amaterasuBlessingTimer = Math.max(0, this.amaterasuBlessingTimer - dt);
+
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i]!;
+      if (a.dead) {
+        if (a.isSacred || a.kind === 'amaterasu_wolf') {
+          a.dead = false;
+          a.hp = a.maxHp;
+        } else {
+          a.animState = 'Death';
+          continue;
+        }
+      }
+
+      a.attackCooldown = Math.max(0, a.attackCooldown - dt);
+
+      // Sacred White Wolf Amaterasu: peaceful patrol + blessing every 20s when friendly units pass within 9m
+      if (a.kind === 'amaterasu_wolf') {
+        a.hp = a.maxHp;
+        a.isHostile = false;
+        a.isSacred = true;
+
+        if (this.amaterasuBlessingTimer <= 0) {
+          let blessedTeam: TeamId | null = null;
+          let bestDist = AMATERASU_BLESSING_RADIUS;
+          for (let j = 0; j < this.units.length; j++) {
+            const u = this.units[j]!;
+            if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+            const d = Math.hypot(u.x - a.x, u.z - a.z);
+            if (d <= bestDist) {
+              bestDist = d;
+              blessedTeam = u.team;
+            }
+          }
+
+          if (blessedTeam !== null) {
+            const rSq = AMATERASU_BLESSING_RADIUS * AMATERASU_BLESSING_RADIUS;
+            for (let j = 0; j < this.units.length; j++) {
+              const u = this.units[j]!;
+              if (u.team !== blessedTeam || u.hp <= 0 || u.garrisonedInId !== null) continue;
+              const dx = u.x - a.x;
+              const dz = u.z - a.z;
+              if (dx * dx + dz * dz <= rSq) {
+                u.hp = Math.min(u.maxHp, u.hp + AMATERASU_HEAL_AMOUNT);
+              }
+            }
+            const p = this.players[blessedTeam];
+            p.spirit = Math.min(p.maxSpirit, p.spirit + AMATERASU_SPIRIT_BONUS);
+            this.amaterasuBlessingTimer = AMATERASU_BLESSING_COOLDOWN;
+            this.events.push({
+              type: 'amaterasu_blessing',
+              team: blessedTeam,
+              pos: { x: a.x, y: a.y, z: a.z },
+              entityId: a.id,
+              detail: 'amaterasu_wolf',
+            });
+          }
+        }
+
+        if (a.targetPos) {
+          const d = Math.hypot(a.targetPos.x - a.x, a.targetPos.z - a.z);
+          if (d < 0.5) {
+            a.targetPos = null;
+            a.vx = 0;
+            a.vz = 0;
+            a.animState = 'Idle';
+          } else {
+            this.moveAnimalToward(a, a.targetPos.x, a.targetPos.z, 2.2, dt, 'Walk');
+          }
+        } else {
+          a.vx = 0;
+          a.vz = 0;
+          a.animState = 'Idle';
+          if (this.rng() < 0.02) {
+            const ang = this.rng() * Math.PI * 2;
+            const r = 2.0 + this.rng() * 4.0;
+            const nx = clamp(a.homePos.x + Math.cos(ang) * r, -MAP_HALF + 4, MAP_HALF - 4);
+            const nz = clamp(a.homePos.z + Math.sin(ang) * r, -MAP_HALF + 4, MAP_HALF - 4);
+            if (this.nav.isWorldWalkable(nx, nz)) {
+              a.targetPos = { x: nx, z: nz };
+            }
+          }
+        }
+
+        a.y = this.map.sampleHeight(a.x, a.z);
+        continue;
+      }
+
+      // Nara Deer & Kitsune Foxes bolt away gently when units approach within 7m
+      if (a.kind === 'deer' || a.kind === 'fox') {
+        let nearestThreat: UnitEntity | null = null;
+        let nearestDist = 7.0;
+        for (let j = 0; j < this.units.length; j++) {
+          const u = this.units[j]!;
+          if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+          const d = Math.hypot(u.x - a.x, u.z - a.z);
+          if (d < nearestDist) {
+            nearestDist = d;
+            nearestThreat = u;
+          }
+        }
+        if (nearestThreat && (!a.targetPos || nearestDist < 5.0)) {
+          const awayX = a.x - nearestThreat.x;
+          const awayZ = a.z - nearestThreat.z;
+          const awayAngle = Math.atan2(awayZ, awayX);
+          const angleOffsets = [0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6];
+          for (const off of angleOffsets) {
+            const ang = awayAngle + off;
+            const fleeDist = a.kind === 'fox' ? 12.5 : 11.5;
+            const fx = clamp(a.x + Math.cos(ang) * fleeDist, -MAP_HALF + 4, MAP_HALF - 4);
+            const fz = clamp(a.z + Math.sin(ang) * fleeDist, -MAP_HALF + 4, MAP_HALF - 4);
+            if (this.nav.isWorldWalkable(fx, fz)) {
+              a.targetPos = { x: fx, z: fz };
+              break;
+            }
+          }
+        }
+      }
+
+      if (a.targetPos) {
+        const d = Math.hypot(a.targetPos.x - a.x, a.targetPos.z - a.z);
+        if (d < 0.5) {
+          a.targetPos = null;
+          a.vx = 0;
+          a.vz = 0;
+          a.animState = 'Idle';
+        } else {
+          const spd = a.kind === 'fox' ? 5.6 : a.kind === 'deer' ? 5.2 : 1.4;
+          this.moveAnimalToward(a, a.targetPos.x, a.targetPos.z, spd, dt, 'Run');
+        }
+      } else {
+        a.vx = 0;
+        a.vz = 0;
+        a.animState = 'Idle';
+        if (this.rng() < 0.01) {
+          const ang = this.rng() * Math.PI * 2;
+          const r = 1.5 + this.rng() * 4.0;
+          const nx = clamp(a.homePos.x + Math.cos(ang) * r, -MAP_HALF + 4, MAP_HALF - 4);
+          const nz = clamp(a.homePos.z + Math.sin(ang) * r, -MAP_HALF + 4, MAP_HALF - 4);
+          if (this.nav.isWorldWalkable(nx, nz)) {
+            a.targetPos = { x: nx, z: nz };
+          }
+        }
+      }
+
+      a.y = this.map.sampleHeight(a.x, a.z);
+    }
+  }
+
+  private moveAnimalToward(
+    a: AnimalEntity,
+    tx: number,
+    tz: number,
+    speed: number,
+    dt: number,
+    anim: 'Walk' | 'Run'
+  ): void {
+    const dx = tx - a.x;
+    const dz = tz - a.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const vx = (dx / len) * speed;
+    const vz = (dz / len) * speed;
+    const nx = clamp(a.x + vx * dt, -MAP_HALF + 3, MAP_HALF - 3);
+    const nz = clamp(a.z + vz * dt, -MAP_HALF + 3, MAP_HALF - 3);
+    if (this.nav.isWorldWalkable(nx, nz)) {
+      a.x = nx;
+      a.z = nz;
+      a.vx = vx;
+      a.vz = vz;
+      a.rotation = lerpAngle(a.rotation, Math.atan2(vx, vz), Math.min(1, dt * 10));
+      a.animState = anim;
+    } else {
+      a.targetPos = null;
+      a.animState = 'Idle';
+    }
+  }
+
+  private spawnProjectile(opts: Omit<ProjectileEntity, 'id' | 'pos' | 'progress' | 'hit'>): void {
+    this.projectiles.push({
+      id: this.nextId++,
+      ...opts,
+      pos: { ...opts.startPos },
+      progress: 0,
+      hit: false,
+    });
+  }
+
+  private updateProjectiles(dt: number): void {
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i]!;
+      if (p.hit) continue;
+
+      if (p.kind !== 'boulder' && p.targetType === 'unit' && p.targetId !== null) {
+        const target = this.units.find((u) => u.id === p.targetId && u.hp > 0);
+        if (target) {
+          p.targetPos = { x: target.x, y: target.y + 0.9, z: target.z };
+        }
+      }
+
+      const totalDist = Math.max(
+        0.5,
+        Math.hypot(p.targetPos.x - p.startPos.x, p.targetPos.z - p.startPos.z)
+      );
+      p.progress = Math.min(1, p.progress + (p.speed * dt) / totalDist);
+
+      const t = p.progress;
+      p.pos.x = p.startPos.x + (p.targetPos.x - p.startPos.x) * t;
+      p.pos.z = p.startPos.z + (p.targetPos.z - p.startPos.z) * t;
+      const baseY = p.startPos.y + (p.targetPos.y - p.startPos.y) * t;
+      p.pos.y = baseY + 4 * p.arcHeight * t * (1 - t);
+
+      if (p.progress >= 1) {
+        p.hit = true;
+        this.resolveProjectileImpact(p);
+      }
+    }
+
+    this.projectiles = this.projectiles.filter((p) => !p.hit);
+  }
+
+  private resolveProjectileImpact(p: ProjectileEntity): void {
+    this.events.push({
+      type: 'projectile_hit',
+      team: p.team,
+      pos: { ...p.targetPos },
+      detail: p.kind,
+    });
+
+    if (p.splashRadius > 0) {
+      const enemyTeam: TeamId = p.team === 0 ? 1 : 0;
+      for (const u of this.units) {
+        if (u.team !== enemyTeam || u.hp <= 0 || u.garrisonedInId !== null) continue;
+        const d = Math.hypot(u.x - p.targetPos.x, u.z - p.targetPos.z);
+        if (d <= p.splashRadius + u.radius) {
+          const falloff = 1 - (d / (p.splashRadius + u.radius)) * 0.5;
+          this.applyDamageToUnit(u, Math.round(p.damage * falloff), p.damageType, p.team);
+          if (p.kind === 'boulder') {
+            this.applyKnockback(u, p.targetPos.x, p.targetPos.z, 7.8 * falloff);
+          }
+        }
+      }
+      for (const b of this.buildings) {
+        if (b.team !== enemyTeam || b.hp <= 0) continue;
+        const d = Math.hypot(b.x - p.targetPos.x, b.z - p.targetPos.z);
+        if (d <= p.splashRadius + b.radius) {
+          this.applyDamageToBuilding(b, p.damage + p.bonusVsBuilding, p.damageType, p.team);
+        }
+      }
+      return;
+    }
+
+    if (p.targetType === 'unit' && p.targetId !== null) {
+      const target = this.units.find((u) => u.id === p.targetId && u.hp > 0);
+      if (target) {
+        this.applyDamageToUnit(target, p.damage, p.damageType, p.team);
+        if (p.kind === 'musket_ball') {
+          this.applyKnockback(target, p.startPos.x, p.startPos.z, 3.8);
+        }
+      }
+    } else if (p.targetType === 'building' && p.targetId !== null) {
+      const bldg = this.buildings.find((b) => b.id === p.targetId && b.hp > 0);
+      if (bldg) {
+        this.applyDamageToBuilding(bldg, p.damage + p.bonusVsBuilding, p.damageType, p.team);
+      }
+    }
+  }
+
+  private updateResourcesAndCleanup(dt: number): void {
+    for (let i = 0; i < this.resources.length; i++) {
+      const r = this.resources[i]!;
+      if (r.depleted && isTreeResourceKind(r.kind) && r.fallProgress < 1) {
+        r.fallProgress = Math.min(1, r.fallProgress + dt / TREE_FALL_SECONDS);
+      }
+    }
+
+    for (let i = this.units.length - 1; i >= 0; i--) {
+      const u = this.units[i]!;
+      if (u.hp <= 0 && u.deathTimer >= DEATH_DESPAWN_SECONDS) {
+        this.units.splice(i, 1);
+      }
+    }
+
+    for (let i = this.buildings.length - 1; i >= 0; i--) {
+      const b = this.buildings[i]!;
+      if (b.hp <= 0) {
+        for (const uid of b.garrisonedUnitIds) {
+          const gu = this.units.find((u) => u.id === uid);
+          if (gu) {
+            gu.garrisonedInId = null;
+            gu.x = b.x;
+            gu.z = b.z;
+            gu.hp = 0;
+            gu.animState = 'Death';
+          }
+        }
+        this.buildings.splice(i, 1);
+        this.navDirty = true;
+      }
+    }
+  }
+
+  // ==================== COMBAT & STAT HELPERS ====================
+
+  private computeUnitMaxHp(team: TeamId, kind: UnitKind): number {
+    const player = this.players[team];
+    const stats = UNITS[kind];
+    const base = stats.hp;
+    let bonus = 0;
+    let mult = 1.0;
+
+    if (kind === 'villager' && player.researchedTechs.includes('straw_sandals')) {
+      bonus += TECHS.straw_sandals.effects.villagerHpBonus ?? 0;
+    }
+    if (kind === 'cavalry') {
+      mult *= CIVS[player.civ].modifiers.cavalryHpMultiplier;
+      if (player.researchedTechs.includes('takeda_steeds')) {
+        bonus += TECHS.takeda_steeds.effects.cavalryHpBonus ?? 0;
+      }
+    }
+    return Math.round(base * mult + bonus);
+  }
+
+  private computeBuildingMaxHp(team: TeamId, kind: BuildingKind): number {
+    const player = this.players[team];
+    const base = BUILDINGS[kind].hp;
+    const ageMult = CIVS[player.civ].modifiers.buildingHpByAge[player.age - 1] ?? 1.0;
+    const stoneBaseMult = player.researchedTechs.includes('stone_base')
+      ? (TECHS.stone_base.effects.buildingHpMultiplier ?? 1.0)
+      : 1.0;
+    return Math.round(base * ageMult * stoneBaseMult);
+  }
+
+  private getEffectiveUnitSpeed(u: UnitEntity): number {
+    let speed = UNITS[u.kind].moveSpeed;
+    const player = this.players[u.team];
+
+    if (u.kind === 'villager' && player.researchedTechs.includes('straw_sandals')) {
+      speed *= TECHS.straw_sandals.effects.villagerMoveMultiplier ?? 1.12;
+    }
+    if (u.kind === 'cavalry') {
+      speed *= CIVS[player.civ].modifiers.cavalrySpeedMultiplier;
+      if (player.researchedTechs.includes('takeda_steeds')) {
+        speed *= TECHS.takeda_steeds.effects.cavalryMoveMultiplier ?? 1.1;
+      }
+    }
+    if (
+      (u.kind === 'samurai' || u.kind === 'cavalry' || u.kind === 'daimyo') &&
+      player.researchedTechs.includes('bushido')
+    ) {
+      speed *= TECHS.bushido.effects.bushidoMoveMultiplier ?? 1.1;
+    }
+    if (u.kind === 'shinobi' && player.researchedTechs.includes('ninja_arts')) {
+      speed *= TECHS.ninja_arts.effects.shinobiMoveMultiplier ?? 1.15;
+    }
+    if (u.buffTimer && u.buffTimer > 0) {
+      speed *= 1.3;
+    }
+
+    return speed;
+  }
+
+  private getEffectiveUnitRange(u: UnitEntity): number {
+    const stats = UNITS[u.kind];
+    let range = stats.range;
+    const player = this.players[u.team];
+
+    if (u.kind === 'yumi') {
+      const mods = CIVS[player.civ].modifiers;
+      if (player.age >= 3) range += mods.archerRangeKamakuraBonus;
+      if (player.age >= 4) range += mods.archerRangeSengokuBonus;
+      if (player.researchedTechs.includes('yumi_archery')) {
+        range += TECHS.yumi_archery.effects.rangedRangeBonus ?? 0;
+      }
+    }
+    if (u.kind === 'shinobi' && player.researchedTechs.includes('ninja_arts')) {
+      range += TECHS.ninja_arts.effects.shinobiRangeBonus ?? 0;
+    }
+    if (stats.armorClasses.includes('gunpowder') && player.researchedTechs.includes('teppo_drills')) {
+      range += TECHS.teppo_drills.effects.gunpowderRangeBonus ?? 0;
+    }
+
+    return range;
+  }
+
+  private hasDaimyoAura(unit: UnitEntity): boolean {
+    const auraRadius = UNITS.daimyo.auraRadius ?? 10;
+    const rSq = auraRadius * auraRadius;
+    for (let i = 0; i < this.units.length; i++) {
+      const d = this.units[i]!;
+      if (d.team !== unit.team || d.kind !== 'daimyo' || d.hp <= 0 || d.garrisonedInId !== null) continue;
+      if (d.id === unit.id) continue;
+      const dx = d.x - unit.x;
+      const dz = d.z - unit.z;
+      if (dx * dx + dz * dz <= rSq) return true;
+    }
+    return false;
+  }
+
+  private computeUnitAttackOutput(
+    attacker: UnitEntity,
+    target: UnitEntity | null
+  ): { damage: number; bonusVsBuilding: number } {
+    const stats = UNITS[attacker.kind];
+    const player = this.players[attacker.team];
+    let atk = stats.attack;
+
+    if (
+      attacker.kind !== 'villager' &&
+      !stats.projectileKind &&
+      (stats.damageType === 'melee' || stats.damageType === 'spirit')
+    ) {
+      if (player.researchedTechs.includes('tamahagane')) {
+        atk += TECHS.tamahagane.effects.meleeAttackBonus ?? 0;
+      }
+    }
+
+    if (
+      (attacker.kind === 'samurai' || attacker.kind === 'cavalry' || attacker.kind === 'daimyo') &&
+      player.researchedTechs.includes('bushido')
+    ) {
+      atk += TECHS.bushido.effects.bushidoAttackBonus ?? 0;
+    }
+
+    if (attacker.kind === 'yumi' && player.researchedTechs.includes('yumi_archery')) {
+      atk += TECHS.yumi_archery.effects.rangedAttackBonus ?? 0;
+    }
+
+    if (attacker.kind === 'shinobi' && player.researchedTechs.includes('ninja_arts')) {
+      atk += TECHS.ninja_arts.effects.shinobiAttackBonus ?? 0;
+    }
+
+    if (stats.armorClasses.includes('gunpowder')) {
+      atk = Math.round(atk * CIVS[player.civ].modifiers.gunpowderAttackMultiplier);
+      if (player.researchedTechs.includes('teppo_drills')) {
+        atk += TECHS.teppo_drills.effects.gunpowderAttackBonus ?? 0;
+      }
+    }
+
+    if (this.hasDaimyoAura(attacker)) {
+      atk = Math.round(atk * 1.2);
+    }
+
+    let bonus = 0;
+    if (target) {
+      const targetStats = UNITS[target.kind];
+      for (const cls of targetStats.armorClasses) {
+        const b = stats.bonusVs[cls];
+        if (b) bonus += b;
+      }
+      if (target.kind === 'ashigaru' && stats.bonusVs.ashigaru) {
+        bonus += stats.bonusVs.ashigaru;
+      }
+    }
+
+    return {
+      damage: atk + bonus,
+      bonusVsBuilding: stats.bonusVs.building ?? 0,
+    };
+  }
+
+  private applyDamageToUnit(
+    target: UnitEntity,
+    rawDamage: number,
+    damageType: DamageType,
+    attackerTeam: TeamId,
+    flashDuration = 0.22
+  ): void {
+    if (target.hp <= 0) return;
+    const stats = UNITS[target.kind];
+    const targetPlayer = this.players[target.team];
+
+    let meleeArmor = stats.meleeArmor;
+    let pierceArmor = stats.pierceArmor;
+
+    if (target.kind === 'villager' && targetPlayer.researchedTechs.includes('straw_sandals')) {
+      const [m, p] = TECHS.straw_sandals.effects.villagerArmorBonus ?? [0, 0];
+      meleeArmor += m;
+      pierceArmor += p;
+    }
+    if (
+      (stats.armorClasses.includes('infantry') || stats.armorClasses.includes('cavalry')) &&
+      targetPlayer.researchedTechs.includes('oyoroi_armor')
+    ) {
+      const [m, p] = TECHS.oyoroi_armor.effects.infantryCavalryArmorBonus ?? [0, 0];
+      meleeArmor += m;
+      pierceArmor += p;
+    }
+
+    const armor =
+      damageType === 'melee'
+        ? meleeArmor
+        : damageType === 'pierce'
+          ? pierceArmor
+          : damageType === 'gunpowder'
+            ? Math.floor(pierceArmor * 0.5)
+            : 0; // 'siege' & 'spirit' bypass physical armor
+    const finalDmg = Math.max(1, rawDamage - armor);
+    target.hp = Math.max(0, target.hp - finalDmg);
+    target.hitFlashTimer = Math.max(target.hitFlashTimer, flashDuration);
+
+    this.maybeEmitUnderAttack(target.team, target.x, target.y, target.z, target.id);
+
+    if (target.hp <= 0) {
+      this.cancelPendingAttack(target);
+      target.gatherTool = null;
+      target.animState = 'Death';
+      target.deathTimer = 0;
+      target.vx = 0;
+      target.vz = 0;
+      target.knockVx = 0;
+      target.knockVz = 0;
+      target.chargeTimer = 0;
+      target.isCharged = false;
+      target.selected = false;
+      targetPlayer.stats.unitsLost++;
+      if (attackerTeam !== target.team) {
+        this.players[attackerTeam].stats.enemiesKilled++;
+      }
+      this.events.push({
+        type: 'unit_died',
+        team: target.team,
+        pos: { x: target.x, y: target.y, z: target.z },
+        entityId: target.id,
+      });
+    }
+  }
+
+  private applyKnockback(target: UnitEntity, fromX: number, fromZ: number, impulse: number): void {
+    if (target.hp <= 0 || target.garrisonedInId !== null) return;
+    const scale = target.kind === 'ozutsu' ? 0.2 : 1.0;
+    const dx = target.x - fromX;
+    const dz = target.z - fromZ;
+    const dist = Math.hypot(dx, dz);
+    let nx: number;
+    let nz: number;
+    if (dist < 1e-4) {
+      const ang = ((target.id * 2654435761) % 360) * (Math.PI / 180);
+      nx = Math.cos(ang);
+      nz = Math.sin(ang);
+    } else {
+      nx = dx / dist;
+      nz = dz / dist;
+    }
+
+    let vx = (target.knockVx ?? 0) + nx * impulse * scale;
+    let vz = (target.knockVz ?? 0) + nz * impulse * scale;
+    const mag = Math.hypot(vx, vz);
+    if (mag > 11.0) {
+      const clampScale = 11.0 / mag;
+      vx *= clampScale;
+      vz *= clampScale;
+    }
+    target.knockVx = vx;
+    target.knockVz = vz;
+  }
+
+  private applyDamageToBuilding(
+    target: BuildingEntity,
+    rawDamage: number,
+    damageType: DamageType,
+    attackerTeam: TeamId
+  ): void {
+    if (target.hp <= 0) return;
+    const stats = BUILDINGS[target.kind];
+    const targetPlayer = this.players[target.team];
+
+    let meleeArmor = stats.meleeArmor;
+    let pierceArmor = stats.pierceArmor;
+    if (targetPlayer.researchedTechs.includes('stone_base')) {
+      const [m, p] = TECHS.stone_base.effects.buildingArmorBonus ?? [0, 0];
+      meleeArmor += m;
+      pierceArmor += p;
+    }
+
+    const armor =
+      damageType === 'melee'
+        ? meleeArmor
+        : damageType === 'pierce'
+          ? pierceArmor
+          : damageType === 'gunpowder'
+            ? Math.floor(pierceArmor * 0.5)
+            : 0;
+    const finalDmg = Math.max(1, rawDamage - armor);
+    target.hp = Math.max(0, target.hp - finalDmg);
+
+    this.maybeEmitUnderAttack(target.team, target.x, target.y, target.z, target.id);
+
+    if (target.hp <= 0) {
+      target.hp = 0;
+      target.selected = false;
+      if (attackerTeam !== target.team) {
+        this.players[attackerTeam].stats.buildingsRazed++;
+      }
+      this.events.push({
+        type: 'building_destroyed',
+        team: target.team,
+        pos: { x: target.x, y: target.y, z: target.z },
+        entityId: target.id,
+        detail: target.kind,
+      });
+    }
+  }
+
+  private maybeEmitUnderAttack(team: TeamId, x: number, y: number, z: number, entityId: number): void {
+    if (this.elapsedSeconds - this.lastUnderAttackEventTime[team] >= 6.0) {
+      this.lastUnderAttackEventTime[team] = this.elapsedSeconds;
+      this.events.push({
+        type: 'under_attack',
+        team,
+        pos: { x, y, z },
+        entityId,
+      });
+    }
+  }
+
+  // ==================== ECONOMY & UTILITIES ====================
+
+  private computeGatherRate(unit: UnitEntity, resourceKind: ResourceKind, sourceKind: string): number {
+    const player = this.players[unit.team];
+    const mods = CIVS[player.civ].modifiers;
+
+    let baseRate = 1.05;
+    if (resourceKind === 'wood') baseRate = 1.1;
+    else if (resourceKind === 'food') {
+      baseRate = sourceKind === 'deer' ? 1.35 : 1.15;
+    } else if (resourceKind === 'gold') baseRate = 1.0;
+    else if (resourceKind === 'stone') baseRate = 0.95;
+
+    let mult = mods.gatherRates[resourceKind];
+    if (sourceKind === 'berry_bush' || sourceKind === 'deer') {
+      mult *= mods.forageGatherMultiplier;
+    }
+    if (resourceKind === 'wood' && player.researchedTechs.includes('bamboo_forestry')) {
+      mult *= TECHS.bamboo_forestry.effects.woodGatherMultiplier ?? 1.0;
+    }
+    if (unit.buffTimer && unit.buffTimer > 0) {
+      mult *= 1.25;
+    }
+    if (unit.team === 1) {
+      mult *= getAIDifficultyEcoMultiplier(this.config.difficulty);
+    }
+
+    return baseRate * mult;
+  }
+
+  private getUnitCost(team: TeamId, kind: UnitKind): Resources {
+    const base = UNITS[kind].cost;
+    const mods = CIVS[this.players[team].civ].modifiers;
+    if (kind === 'ashigaru') {
+      return {
+        wood: Math.round(base.wood * mods.ashigaruCostMultiplier),
+        food: Math.round(base.food * mods.ashigaruCostMultiplier),
+        gold: Math.round(base.gold * mods.ashigaruCostMultiplier),
+        stone: Math.round(base.stone * mods.ashigaruCostMultiplier),
+      };
+    }
+    return cloneResources(base);
+  }
+
+  private getBuildingCost(team: TeamId, kind: BuildingKind): Resources {
+    const base = BUILDINGS[kind].cost;
+    const mods = CIVS[this.players[team].civ].modifiers;
+    let wood = base.wood;
+    if (kind === 'town_center') wood = Math.round(wood * mods.tcWoodCostMultiplier);
+    if (kind === 'farm') wood = Math.round(wood * mods.farmCostMultiplier);
+    return { wood, food: base.food, gold: base.gold, stone: base.stone };
+  }
+
+  private canAfford(have: Resources, cost: Resources): boolean {
+    return have.wood >= cost.wood && have.food >= cost.food && have.gold >= cost.gold && have.stone >= cost.stone;
+  }
+
+  private deductResources(have: Resources, cost: Resources): void {
+    have.wood -= cost.wood;
+    have.food -= cost.food;
+    have.gold -= cost.gold;
+    have.stone -= cost.stone;
+  }
+
+  private refundResources(have: Resources, cost: Resources): void {
+    have.wood += cost.wood;
+    have.food += cost.food;
+    have.gold += cost.gold;
+    have.stone += cost.stone;
+  }
+
+  private recomputePopulation(team: TeamId): void {
+    const player = this.players[team];
+    let pop = 0;
+    for (const u of this.units) {
+      if (u.team === team && u.hp > 0) {
+        pop += UNITS[u.kind].popCost;
+      }
+    }
+    let cap = 0;
+    for (const b of this.buildings) {
+      if (b.team === team && b.hp > 0 && b.isConstructed) {
+        cap += BUILDINGS[b.kind].popProvide;
+      }
+    }
+    player.population = pop;
+    player.popCap = Math.min(player.maxPopCap, cap);
+  }
+
+  private checkVictoryConditions(): void {
+    if (this.mode === 'training' || this.tick < 20 || this.winner !== null) return;
+    for (const team of [0, 1] as const) {
+      const hasAliveBuilding = this.buildings.some((b) => b.team === team && b.hp > 0);
+      const hasAliveUnit = this.units.some((u) => u.team === team && u.hp > 0);
+      if (!hasAliveBuilding && !hasAliveUnit) {
+        this.players[team].defeated = true;
+        this.winner = team === 0 ? 1 : 0;
+        break;
+      }
+    }
+  }
+
+  private computeFormationOffsets(count: number, formation: FormationKind): Vec2[] {
+    if (count <= 1) return [{ x: 0, z: 0 }];
+    const spacing = formation === 'staggered' ? 2.4 : 1.7;
+    const cols = formation === 'box' ? Math.ceil(Math.sqrt(count)) : Math.min(count, 6);
+    const rows = Math.ceil(count / cols);
+    const out: Vec2[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      const stagger = formation === 'staggered' && row % 2 === 1 ? spacing * 0.5 : 0;
+      const x = (col - (cols - 1) * 0.5) * spacing + stagger;
+      const z = -((row - (rows - 1) * 0.5) * spacing);
+      out.push({ x, z });
+    }
+    return out;
+  }
+
+  private getAliveUnitsByIds(ids: number[]): UnitEntity[] {
+    const idSet = new Set(ids);
+    return this.units.filter((u) => idSet.has(u.id) && u.hp > 0 && u.garrisonedInId === null);
+  }
+
+  private findNearestDropoff(team: TeamId, kind: ResourceKind, x: number, z: number): BuildingEntity | null {
+    let best: BuildingEntity | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (b.team !== team || b.hp <= 0 || !b.isConstructed) continue;
+      if (!BUILDINGS[b.kind].dropoffKinds.includes(kind)) continue;
+      const d = Math.hypot(b.x - x, b.z - z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  private findNearestResourceNode(
+    x: number,
+    z: number,
+    predicate: (r: ResourceNode) => boolean
+  ): ResourceNode | null {
+    let best: ResourceNode | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.resources.length; i++) {
+      const r = this.resources[i]!;
+      if (r.depleted || r.amount <= 0 || !predicate(r)) continue;
+      const d = Math.hypot(r.x - x, r.z - z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = r;
+      }
+    }
+    return best;
+  }
+
+  private findNearestEnemyUnitInRange(
+    x: number,
+    z: number,
+    enemyTeam: TeamId,
+    maxRange: number,
+    minRange: number
+  ): UnitEntity | null {
+    let best: UnitEntity | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (u.team !== enemyTeam || u.hp <= 0 || u.garrisonedInId !== null) continue;
+      const d = Math.hypot(u.x - x, u.z - z);
+      if (d <= maxRange + u.radius && d >= minRange && d < bestDist) {
+        bestDist = d;
+        best = u;
+      }
+    }
+    return best;
+  }
+
+  private findNearestEnemyBuildingInRange(
+    x: number,
+    z: number,
+    enemyTeam: TeamId,
+    maxRange: number
+  ): BuildingEntity | null {
+    let best: BuildingEntity | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (b.team !== enemyTeam || b.hp <= 0) continue;
+      const d = Math.hypot(b.x - x, b.z - z);
+      if (d <= maxRange + b.radius && d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+}

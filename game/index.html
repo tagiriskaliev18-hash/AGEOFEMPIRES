@@ -1,0 +1,758 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ŌKAMI: Эпоха Сёгуната</title>
+    <style>
+      @font-face {
+        font-family: 'GeorgiaLocal';
+        src: url('./assets/fonts/georgia.ttf') format('truetype');
+        font-weight: 400;
+        font-style: normal;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'GeorgiaLocal';
+        src: url('./assets/fonts/georgiab.ttf') format('truetype');
+        font-weight: 700;
+        font-style: normal;
+        font-display: swap;
+      }
+    </style>
+    <link rel="stylesheet" href="./src/ui/style.css" />
+  </head>
+  <body class="is-menu-open">
+    <!-- 3D Battlefield Viewport -->
+    <canvas id="game-canvas"></canvas>
+    <div class="canvas-vignette" aria-hidden="true"></div>
+    <!-- Screen-Space Washi Rice-Paper Fiber Overlay (populated by main.ts) -->
+    <div id="washi-overlay" aria-hidden="true"></div>
+    <!-- Crisp Sumi-e Manga Splash-Page Viewport Border Frame -->
+    <div id="manga-frame" aria-hidden="true">
+      <span class="mf-corner mf-tl"></span>
+      <span class="mf-corner mf-tr"></span>
+      <span class="mf-corner mf-bl"></span>
+      <span class="mf-corner mf-br"></span>
+    </div>
+    <!-- Comic-Book Japanese Day-Night Atmospheric SVG Overlay (Kyokujitsu + Kikkamonsho + Woodblock Moon) -->
+    <div id="time-comic-overlay" data-phase="day" style="--comic-intensity: 0" aria-hidden="true">
+      <svg
+        class="time-comic-svg"
+        viewBox="0 0 1600 900"
+        preserveAspectRatio="xMidYMin slice"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <defs>
+          <!-- Manga Halftone Screentone Dot Pattern (網点) -->
+          <pattern id="manga-halftone" width="10" height="10" patternUnits="userSpaceOnUse">
+            <circle cx="2.5" cy="2.5" r="1.45" fill="#141016" fill-opacity="0.22" />
+            <circle cx="7.5" cy="7.5" r="1.45" fill="#141016" fill-opacity="0.22" />
+          </pattern>
+          <pattern id="manga-halftone-indigo" width="12" height="12" patternUnits="userSpaceOnUse">
+            <circle cx="3" cy="3" r="1.35" fill="#060c1d" fill-opacity="0.34" />
+            <circle cx="9" cy="9" r="1.35" fill="#060c1d" fill-opacity="0.34" />
+          </pattern>
+
+          <!-- Horizon & Corner Transparency Masks (0-38% top band bold, central gameplay 0% opacity) -->
+          <linearGradient id="grad-mask-horizon" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+            <stop offset="34%" stop-color="#ffffff" stop-opacity="0.82" />
+            <stop offset="68%" stop-color="#ffffff" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+          </linearGradient>
+          <radialGradient id="grad-mask-dawn-corner" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="1" />
+            <stop offset="48%" stop-color="#ffffff" stop-opacity="0.88" />
+            <stop offset="78%" stop-color="#ffffff" stop-opacity="0.3" />
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+          </radialGradient>
+          <radialGradient id="grad-mask-sunset-corner" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="1" />
+            <stop offset="48%" stop-color="#ffffff" stop-opacity="0.9" />
+            <stop offset="78%" stop-color="#ffffff" stop-opacity="0.32" />
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+          </radialGradient>
+
+          <mask id="mask-dawn" maskUnits="userSpaceOnUse" x="0" y="0" width="1600" height="900">
+            <rect x="0" y="0" width="1600" height="900" fill="#000000" />
+            <rect x="0" y="0" width="1600" height="410" fill="url(#grad-mask-horizon)" />
+            <circle cx="1040" cy="144" r="460" fill="url(#grad-mask-dawn-corner)" />
+          </mask>
+          <mask id="mask-sunset" maskUnits="userSpaceOnUse" x="0" y="0" width="1600" height="900">
+            <rect x="0" y="0" width="1600" height="900" fill="#000000" />
+            <rect x="0" y="0" width="1600" height="410" fill="url(#grad-mask-horizon)" />
+            <circle cx="256" cy="144" r="460" fill="url(#grad-mask-sunset-corner)" />
+          </mask>
+          <mask id="mask-night" maskUnits="userSpaceOnUse" x="0" y="0" width="1600" height="900">
+            <rect x="0" y="0" width="1600" height="900" fill="#000000" />
+            <rect x="0" y="0" width="1600" height="430" fill="url(#grad-mask-horizon)" />
+            <circle cx="1040" cy="144" r="430" fill="url(#grad-mask-dawn-corner)" />
+          </mask>
+
+          <!-- Night Prussian-Indigo Woodblock Sky & Cream-Gold Moon Gradients -->
+          <linearGradient id="night-sky-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#0b1530" stop-opacity="0.92" />
+            <stop offset="58%" stop-color="#10214a" stop-opacity="0.58" />
+            <stop offset="100%" stop-color="#0b1530" stop-opacity="0" />
+          </linearGradient>
+          <radialGradient id="moon-disc-grad" cx="42%" cy="38%" r="62%">
+            <stop offset="0%" stop-color="#fffbe6" />
+            <stop offset="55%" stop-color="#f5e3a8" />
+            <stop offset="100%" stop-color="#d8ba72" />
+          </radialGradient>
+          <radialGradient id="sun-disc-dawn-grad" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#fff7db" />
+            <stop offset="55%" stop-color="#ffcf96" />
+            <stop offset="100%" stop-color="#e53024" />
+          </radialGradient>
+          <radialGradient id="sun-disc-sunset-grad" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#ffe7a3" />
+            <stop offset="52%" stop-color="#ff9933" />
+            <stop offset="100%" stop-color="#c91e14" />
+          </radialGradient>
+
+          <!-- Reusable 16-Ray Kyokujitsu Sunburst (旭日) -->
+          <g id="kyokujitsu-sunburst">
+            <path
+              style="fill: var(--ray-ivory, #fff1cc); fill-opacity: var(--ray-ivory-op, 0.65)"
+              d="M56.9,11.3L1814.5,360.9L1709.2,708L53.6,22.2ZM48.2,32.2L1538.2,1027.8L1308.1,1308.1L41,41ZM32.2,48.2L1027.8,1538.2L708,1709.2L22.2,53.6ZM11.3,56.9L360.9,1814.5L0,1850L0,58ZM-11.3,56.9L-360.9,1814.5L-708,1709.2L-22.2,53.6ZM-32.2,48.2L-1027.8,1538.2L-1308.1,1308.1L-41,41ZM-48.2,32.2L-1538.2,1027.8L-1709.2,708L-53.6,22.2ZM-56.9,11.3L-1814.5,360.9L-1850,0L-58,0ZM-56.9,-11.3L-1814.5,-360.9L-1709.2,-708L-53.6,-22.2ZM-48.2,-32.2L-1538.2,-1027.8L-1308.1,-1308.1L-41,-41ZM-32.2,-48.2L-1027.8,-1538.2L-708,-1709.2L-22.2,-53.6ZM-11.3,-56.9L-360.9,-1814.5L0,-1850L0,-58ZM11.3,-56.9L360.9,-1814.5L708,-1709.2L22.2,-53.6ZM32.2,-48.2L1027.8,-1538.2L1308.1,-1308.1L41,-41ZM48.2,-32.2L1538.2,-1027.8L1709.2,-708L53.6,-22.2ZM56.9,-11.3L1814.5,-360.9L1850,0L58,0Z"
+            />
+            <path
+              style="fill: var(--ray-crimson, #d6281c); fill-opacity: var(--ray-crimson-op, 0.8)"
+              d="M58,0L1850,0L1814.5,360.9L56.9,11.3ZM53.6,22.2L1709.2,708L1538.2,1027.8L48.2,32.2ZM41,41L1308.1,1308.1L1027.8,1538.2L32.2,48.2ZM22.2,53.6L708,1709.2L360.9,1814.5L11.3,56.9ZM0,58L0,1850L-360.9,1814.5L-11.3,56.9ZM-22.2,53.6L-708,1709.2L-1027.8,1538.2L-32.2,48.2ZM-41,41L-1308.1,1308.1L-1538.2,1027.8L-48.2,32.2ZM-53.6,22.2L-1709.2,708L-1814.5,360.9L-56.9,11.3ZM-58,0L-1850,0L-1814.5,-360.9L-56.9,-11.3ZM-53.6,-22.2L-1709.2,-708L-1538.2,-1027.8L-48.2,-32.2ZM-41,-41L-1308.1,-1308.1L-1027.8,-1538.2L-32.2,-48.2ZM-22.2,-53.6L-708,-1709.2L-360.9,-1814.5L-11.3,-56.9ZM0,-58L0,-1850L360.9,-1814.5L11.3,-56.9ZM22.2,-53.6L708,-1709.2L1027.8,-1538.2L32.2,-48.2ZM41,-41L1308.1,-1308.1L1538.2,-1027.8L48.2,-32.2ZM53.6,-22.2L1709.2,-708L1814.5,-360.9L56.9,-11.3Z"
+            />
+            <path
+              fill="none"
+              stroke="#141016"
+              stroke-width="2.4"
+              stroke-opacity="0.72"
+              d="M58,0L1850,0M56.9,11.3L1814.5,360.9M53.6,22.2L1709.2,708M48.2,32.2L1538.2,1027.8M41,41L1308.1,1308.1M32.2,48.2L1027.8,1538.2M22.2,53.6L708,1709.2M11.3,56.9L360.9,1814.5M0,58L0,1850M-11.3,56.9L-360.9,1814.5M-22.2,53.6L-708,1709.2M-32.2,48.2L-1027.8,1538.2M-41,41L-1308.1,1308.1M-48.2,32.2L-1538.2,1027.8M-53.6,22.2L-1709.2,708M-56.9,11.3L-1814.5,360.9M-58,0L-1850,0M-56.9,-11.3L-1814.5,-360.9M-53.6,-22.2L-1709.2,-708M-48.2,-32.2L-1538.2,-1027.8M-41,-41L-1308.1,-1308.1M-32.2,-48.2L-1027.8,-1538.2M-22.2,-53.6L-708,-1709.2M-11.3,-56.9L-360.9,-1814.5M0,-58L0,-1850M11.3,-56.9L360.9,-1814.5M22.2,-53.6L708,-1709.2M32.2,-48.2L1027.8,-1538.2M41,-41L1308.1,-1308.1M48.2,-32.2L1538.2,-1027.8M53.6,-22.2L1709.2,-708M56.9,-11.3L1814.5,-360.9"
+            />
+            <circle cx="0" cy="0" r="1850" fill="url(#manga-halftone)" />
+          </g>
+
+          <!-- Reusable 16-Petal Double-Ring Imperial Chrysanthemum Crest (菊花紋章 Kikkamonsho) -->
+          <g id="kikkamonsho-crest">
+            <path
+              fill="#d9a438"
+              stroke="#141016"
+              stroke-width="2.2"
+              stroke-linejoin="round"
+              d="M24,0.6L68,1.7A11.6,11.6 0 0 1 63.5,24.4L22.4,8.6ZM21.9,9.7L62.1,27.6A11.6,11.6 0 0 1 49.3,46.9L17.4,16.5ZM16.5,17.4L46.9,49.3A11.6,11.6 0 0 1 27.6,62.1L9.7,21.9ZM8.6,22.4L24.4,63.5A11.6,11.6 0 0 1 1.7,68L0.6,24ZM-0.6,24L-1.7,68A11.6,11.6 0 0 1 -24.4,63.5L-8.6,22.4ZM-9.7,21.9L-27.6,62.1A11.6,11.6 0 0 1 -46.9,49.3L-16.5,17.4ZM-17.4,16.5L-49.3,46.9A11.6,11.6 0 0 1 -62.1,27.6L-21.9,9.7ZM-22.4,8.6L-63.5,24.4A11.6,11.6 0 0 1 -68,1.7L-24,0.6ZM-24,-0.6L-68,-1.7A11.6,11.6 0 0 1 -63.5,-24.4L-22.4,-8.6ZM-21.9,-9.7L-62.1,-27.6A11.6,11.6 0 0 1 -49.3,-46.9L-17.4,-16.5ZM-16.5,-17.4L-46.9,-49.3A11.6,11.6 0 0 1 -27.6,-62.1L-9.7,-21.9ZM-8.6,-22.4L-24.4,-63.5A11.6,11.6 0 0 1 -1.7,-68L-0.6,-24ZM0.6,-24L1.7,-68A11.6,11.6 0 0 1 24.4,-63.5L8.6,-22.4ZM9.7,-21.9L27.6,-62.1A11.6,11.6 0 0 1 46.9,-49.3L16.5,-17.4ZM17.4,-16.5L49.3,-46.9A11.6,11.6 0 0 1 62.1,-27.6L21.9,-9.7ZM22.4,-8.6L63.5,-24.4A11.6,11.6 0 0 1 68,-1.7L24,-0.6Z"
+            />
+            <path
+              fill="#ffdf73"
+              stroke="#141016"
+              stroke-width="2.4"
+              stroke-linejoin="round"
+              d="M19.7,-3.7L60.9,-11.4A11.4,11.4 0 0 1 60.9,11.4L19.7,3.7ZM19.6,4.1L60.7,12.8A11.4,11.4 0 0 1 51.9,33.9L16.8,10.9ZM16.5,11.3L51.2,35A11.4,11.4 0 0 1 35,51.2L11.3,16.5ZM10.9,16.8L33.9,51.9A11.4,11.4 0 0 1 12.8,60.7L4.1,19.6ZM3.7,19.7L11.4,60.9A11.4,11.4 0 0 1 -11.4,60.9L-3.7,19.7ZM-4.1,19.6L-12.8,60.7A11.4,11.4 0 0 1 -33.9,51.9L-10.9,16.8ZM-11.3,16.5L-35,51.2A11.4,11.4 0 0 1 -51.2,35L-16.5,11.3ZM-16.8,10.9L-51.9,33.9A11.4,11.4 0 0 1 -60.7,12.8L-19.6,4.1ZM-19.7,3.7L-60.9,11.4A11.4,11.4 0 0 1 -60.9,-11.4L-19.7,-3.7ZM-19.6,-4.1L-60.7,-12.8A11.4,11.4 0 0 1 -51.9,-33.9L-16.8,-10.9ZM-16.5,-11.3L-51.2,-35A11.4,11.4 0 0 1 -35,-51.2L-11.3,-16.5ZM-10.9,-16.8L-33.9,-51.9A11.4,11.4 0 0 1 -12.8,-60.7L-4.1,-19.6ZM-3.7,-19.7L-11.4,-60.9A11.4,11.4 0 0 1 11.4,-60.9L3.7,-19.7ZM4.1,-19.6L12.8,-60.7A11.4,11.4 0 0 1 33.9,-51.9L10.9,-16.8ZM11.3,-16.5L35,-51.2A11.4,11.4 0 0 1 51.2,-35L16.5,-11.3ZM16.8,-10.9L51.9,-33.9A11.4,11.4 0 0 1 60.7,-12.8L19.6,-4.1Z"
+            />
+            <path
+              fill="none"
+              stroke="#9c6a12"
+              stroke-width="1.3"
+              stroke-opacity="0.6"
+              d="M25,0L62,0M23.1,9.6L57.3,23.7M17.7,17.7L43.8,43.8M9.6,23.1L23.7,57.3M0,25L0,62M-9.6,23.1L-23.7,57.3M-17.7,17.7L-43.8,43.8M-23.1,9.6L-57.3,23.7M-25,0L-62,0M-23.1,-9.6L-57.3,-23.7M-17.7,-17.7L-43.8,-43.8M-9.6,-23.1L-23.7,-57.3M0,-25L0,-62M9.6,-23.1L23.7,-57.3M17.7,-17.7L43.8,-43.8M23.1,-9.6L57.3,-23.7"
+            />
+            <circle cx="0" cy="0" r="20.5" fill="#f5cc66" stroke="#141016" stroke-width="2.8" />
+            <circle cx="0" cy="0" r="11.5" fill="#d6281c" stroke="#141016" stroke-width="2" />
+            <circle cx="0" cy="0" r="4.5" fill="#ffdf73" stroke="#141016" stroke-width="1.4" />
+          </g>
+        </defs>
+
+        <!-- DAWN (暁 · Рассвет): Top-Right 16-Ray Kyokujitsu + Imperial Gold Kikkamonsho -->
+        <g class="phase-layer phase-layer-dawn" mask="url(#mask-dawn)">
+          <use href="#kyokujitsu-sunburst" transform="translate(1040 144)" />
+          <g transform="translate(1040 144)">
+            <circle cx="0" cy="0" r="108" fill="#ffcf96" fill-opacity="0.34" />
+            <circle cx="0" cy="0" r="90" fill="url(#sun-disc-dawn-grad)" stroke="#141016" stroke-width="3.6" />
+            <circle cx="0" cy="0" r="81" fill="none" stroke="#fff1cc" stroke-width="1.8" stroke-opacity="0.72" />
+            <g class="kikka-spin-group">
+              <use href="#kikkamonsho-crest" />
+            </g>
+          </g>
+        </g>
+
+        <!-- SUNSET (夕 · Закат): Top-Left 16-Ray Kyokujitsu + Imperial Gold Kikkamonsho -->
+        <g class="phase-layer phase-layer-sunset" mask="url(#mask-sunset)">
+          <use href="#kyokujitsu-sunburst" transform="translate(256 144)" />
+          <g transform="translate(256 144)">
+            <circle cx="0" cy="0" r="112" fill="#ff9933" fill-opacity="0.32" />
+            <circle cx="0" cy="0" r="90" fill="url(#sun-disc-sunset-grad)" stroke="#141016" stroke-width="3.8" />
+            <circle cx="0" cy="0" r="81" fill="none" stroke="#ffdf73" stroke-width="1.8" stroke-opacity="0.72" />
+            <g class="kikka-spin-group">
+              <use href="#kikkamonsho-crest" />
+            </g>
+          </g>
+        </g>
+
+        <!-- NIGHT (夜 · Ночь): Prussian-Indigo Woodblock Vignette + Inked Full Moon + Twinkling Manga Stars -->
+        <g class="phase-layer phase-layer-night" mask="url(#mask-night)">
+          <rect x="0" y="0" width="1600" height="440" fill="url(#night-sky-grad)" />
+          <rect x="0" y="0" width="1600" height="440" fill="url(#manga-halftone-indigo)" />
+          <!-- Twinkling 4-point manga stars -->
+          <g class="night-stars" fill="#fff6d6" stroke="#141016" stroke-width="1.1" stroke-linejoin="round">
+            <path class="manga-star ms-1" d="M792,68L796,78L806,82L796,86L792,96L788,86L778,82L788,78Z" />
+            <path class="manga-star ms-2" d="M1165,126L1168,133L1175,136L1168,139L1165,146L1162,139L1155,136L1162,133Z" />
+            <path class="manga-star ms-3" d="M852,144L855,152L863,155L855,158L852,166L849,158L841,155L849,152Z" />
+            <path class="manga-star ms-4" d="M1148,216L1151,223L1158,226L1151,229L1148,236L1145,229L1138,226L1145,223Z" />
+            <path class="manga-star ms-2" d="M1174,56L1176.5,62L1182.5,64.5L1176.5,67L1174,73L1171.5,67L1165.5,64.5L1171.5,62Z" />
+            <path class="manga-star ms-1" d="M908,84L911,91L918,94L911,97L908,104L905,97L898,94L905,91Z" />
+            <path class="manga-star ms-3" d="M620,66L622.5,72L628.5,74.5L622.5,77L620,83L617.5,77L611.5,74.5L617.5,72Z" />
+            <path class="manga-star ms-4" d="M220,86L223.5,94L231.5,97.5L223.5,101L220,109L216.5,101L208.5,97.5L216.5,94Z" />
+            <path class="manga-star ms-2" d="M370,134L372.5,140L378.5,142.5L372.5,145L370,151L367.5,145L361.5,142.5L367.5,140Z" />
+            <path class="manga-star ms-1" d="M926,246L928.5,252L934.5,254.5L928.5,257L926,263L923.5,257L917.5,254.5L923.5,252Z" />
+          </g>
+          <!-- Inked Full Moon (満月) + Subtle Chrysanthemum Moon Halo -->
+          <g transform="translate(1040 144)">
+            <circle cx="0" cy="0" r="118" fill="#f5cc66" fill-opacity="0.14" />
+            <g class="kikka-spin-group" opacity="0.34" transform="scale(1.32)">
+              <use href="#kikkamonsho-crest" />
+            </g>
+            <circle cx="0" cy="0" r="76" fill="url(#moon-disc-grad)" stroke="#141016" stroke-width="3.4" />
+            <path
+              d="M-28,-32 A16,16 0 1 1 -42,-8 A22,22 0 1 0 -28,-32Z"
+              fill="#d6b978"
+              fill-opacity="0.4"
+            />
+            <circle cx="24" cy="18" r="14" fill="#d6b978" fill-opacity="0.3" />
+            <circle cx="10" cy="-24" r="9" fill="#d6b978" fill-opacity="0.28" />
+            <circle cx="0" cy="0" r="68" fill="none" stroke="#fffbe6" stroke-width="1.5" stroke-opacity="0.65" />
+          </g>
+        </g>
+      </svg>
+    </div>
+    <div id="selection-box" hidden></div>
+
+    <!-- Top Resource & Shogunate Lacquer-Gold Banner -->
+    <header id="top-bar" class="aoe-panel okami-scroll era-age-1" hidden>
+      <div class="top-bar-left">
+        <!-- Wood: Bamboo & Timber Bundle -->
+        <div class="res-chip" data-res="wood" title="Дерево и бамбук">
+          <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="4" y="6" width="5" height="14" rx="1.5" fill="#709448" stroke="#15110f" stroke-width="1.3" />
+            <rect x="9.5" y="4" width="5" height="16" rx="1.5" fill="#88ad5a" stroke="#15110f" stroke-width="1.3" />
+            <rect x="15" y="7" width="5" height="13" rx="1.5" fill="#62833d" stroke="#15110f" stroke-width="1.3" />
+            <path stroke="#15110f" stroke-width="1.2" d="M4 11h5M9.5 9.5h5M9.5 14.5h5M15 12h5" />
+            <path stroke="#c92b1d" stroke-width="1.8" d="M3.5 16.5h17" />
+          </svg>
+          <span id="res-wood" class="res-val">200</span>
+        </div>
+
+        <!-- Food: Japanese Rice Bowl & Sheaf -->
+        <div class="res-chip" data-res="food" title="Рис и провизия">
+          <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 12a7 7 0 0 1 14 0z" fill="#f5ebd3" stroke="#15110f" stroke-width="1.3" />
+            <path d="M4 12h16c0 4.5-3.2 7.5-8 7.5S4 16.5 4 12z" fill="#c92b1d" stroke="#15110f" stroke-width="1.3" />
+            <path d="M8.5 19.2h7l-.8 2H9.3z" fill="#7d1b12" stroke="#15110f" stroke-width="1.2" />
+            <path stroke="#f5cc66" stroke-width="1.4" stroke-linecap="round" d="M13 7l6-4M15.5 8l4.5-3" />
+          </svg>
+          <span id="res-food" class="res-val">200</span>
+        </div>
+
+        <!-- Gold: Koban Oval Coin -->
+        <div class="res-chip" data-res="gold" title="Золото (Кобан)">
+          <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="6.5" y="3" width="11" height="18" rx="5.5" fill="#d9a438" stroke="#15110f" stroke-width="1.3" />
+            <rect x="8.5" y="5" width="7" height="14" rx="3.5" fill="#f5cc66" stroke="#7d5b20" stroke-width="0.9" />
+            <path stroke="#5c3e0b" stroke-width="1.3" d="M9.5 9h5M9.5 12h5M9.5 15h5" />
+          </svg>
+          <span id="res-gold" class="res-val">100</span>
+        </div>
+
+        <!-- Stone: Ishigaki Castle Stone -->
+        <div class="res-chip" data-res="stone" title="Камень (Исигаки)">
+          <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <polygon points="4,16 7,7 14,5 20,9 19,17 10,19" fill="#9ea5ad" stroke="#15110f" stroke-width="1.3" />
+            <polygon points="7,7 14,5 14.5,11.5 9,12.5" fill="#d8dfe6" />
+            <polygon points="14.5,11.5 20,9 19,17 10,19" fill="#6b727b" />
+          </svg>
+          <span id="res-stone" class="res-val">200</span>
+        </div>
+
+        <!-- Population: Samurai Kabuto Helmet -->
+        <div class="res-chip res-pop" data-res="pop" title="Население / Лимит">
+          <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 13a7 7 0 0 1 14 0v3.5l-2.5 2H7.5L5 16.5z" fill="#3a3330" stroke="#15110f" stroke-width="1.3" />
+            <path d="M3.5 15.5l3-1.5v3.5l-3 1zM20.5 15.5l-3-1.5v3.5l3 1z" fill="#c92b1d" stroke="#15110f" stroke-width="1.1" />
+            <path d="M12 10L8.2 4.5l2.3 1.5L12 3.5l1.5 2.5 2.3-1.5z" fill="#f5cc66" stroke="#15110f" stroke-width="1" />
+          </svg>
+          <span id="res-pop" class="res-val">3/5</span>
+        </div>
+
+        <!-- Spirit of Kami: Luminous Sakura-Gold -->
+        <div class="res-chip res-spirit" data-res="spirit" title="Дух Ками (霊力) для Небесной Кисти">
+          <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="8" fill="#f3a4be" fill-opacity="0.28" stroke="#f5cc66" stroke-width="1.3" />
+            <path d="M12 5.2c1.6 2.5 4.8 3.2 4.8 6.3a4.8 4.8 0 0 1-9.6 0c0-3.1 3.2-3.8 4.8-6.3z" fill="#f3a4be" stroke="#15110f" stroke-width="1.1" />
+            <circle cx="12" cy="12.5" r="2.1" fill="#fff6e0" />
+          </svg>
+          <span class="spirit-kanji" aria-hidden="true">霊力</span>
+          <span id="res-spirit" class="res-val spirit-val">60/120</span>
+        </div>
+      </div>
+
+      <div class="top-bar-center">
+        <div class="age-emblem era-age-1" id="hud-age-badge" title="Текущая эпоха клана">
+          <span class="hanko-seal age-kanji" id="hud-age-kanji">弥生</span>
+          <span class="age-name" id="hud-age-name">I Эпоха Яёй</span>
+        </div>
+        <div class="civ-pill" id="hud-civ-name">Ода 織田</div>
+      </div>
+
+      <div class="top-bar-right">
+        <button id="btn-idle-villager" class="top-btn top-btn-alert" type="button" title="Выбрать свободного крестьянина (.)">
+          <span class="top-btn-label">Без дела</span>
+          <span id="idle-villager-count" class="badge-count">0</span>
+        </button>
+        <button id="btn-focus-tc" class="top-btn" type="button" title="Перейти к Главной усадьбе Ясики (Пробел)">Ясики</button>
+        <button id="btn-reset-cam" class="top-btn" type="button" title="Сбросить угол камеры">Камера</button>
+        <span class="top-divider"></span>
+        <span id="hud-timer" class="match-timer">00:00</span>
+        <button
+          id="btn-time-of-day"
+          class="top-btn top-btn-time phase-day"
+          data-phase="day"
+          type="button"
+          title="Сменить время суток (N): Рассвет → День → Закат → Ночь"
+        >
+          昼 День
+        </button>
+        <button id="btn-quality" class="top-btn top-btn-compact" type="button" title="Качество графики: Высокое">Выс</button>
+        <button id="btn-speed" class="top-btn top-btn-compact" type="button" title="Скорость игры">1×</button>
+        <button id="btn-pause" class="top-btn top-btn-compact" type="button" title="Пауза">⏸</button>
+        <button id="btn-mute" class="top-btn top-btn-compact" type="button" title="Звук">🔊</button>
+        <button id="btn-main-menu" class="top-btn" type="button" title="Вернуться в главное меню">☰ Меню</button>
+        <button id="btn-fullscreen" class="top-btn top-btn-compact" type="button" title="Полный экран (F11)">⛶</button>
+        <button id="btn-exit-game" class="top-btn top-btn-compact" type="button" title="Выйти из игры">✕</button>
+      </div>
+    </header>
+
+    <!-- Celestial Brush Powers Bar (Suzuribako Ink-Stone Palette) -->
+    <div id="brush-bar" class="aoe-panel brush-bar" hidden role="toolbar" aria-label="Силы Небесной Кисти"></div>
+
+    <!-- Collapsible Training / Sandbox Dojo Scroll Panel -->
+    <aside id="training-panel" class="aoe-panel training-panel" hidden aria-label="Свиток тренировки">
+      <button id="training-collapse-btn" class="training-header-btn" type="button">
+        <span><span class="hanko-mini">稽</span> Свиток тренировки · 稽古</span>
+        <span id="training-collapse-arrow" class="training-collapse-arrow">▾</span>
+      </button>
+      <div id="training-panel-body" class="training-panel-body">
+        <div class="sandbox-section">
+          <div class="sandbox-section-title">Выбор клана · 家紋</div>
+          <div id="sandbox-civ-row" class="sandbox-civ-row"></div>
+        </div>
+
+        <div class="sandbox-section">
+          <div class="sandbox-section-title">Выбрать эпоху · 時代 (I–IV)</div>
+          <div id="sandbox-ages-wrap" class="sandbox-ages-wrap"></div>
+        </div>
+
+        <div class="sandbox-section">
+          <div class="sandbox-section-title">Создать постройку · 建築 (15)</div>
+          <div id="sandbox-buildings-grid" class="sandbox-buildings-grid"></div>
+        </div>
+
+        <div class="sandbox-section">
+          <div class="sandbox-section-header">
+            <span class="sandbox-section-title">Призвать отряд · 出陣 (10)</span>
+            <div class="sandbox-team-toggle" id="sandbox-team-toggle">
+              <button type="button" class="sandbox-team-btn is-active" data-team="0" title="Призывать отряды игрока (Индиго)">Свои</button>
+              <button type="button" class="sandbox-team-btn" data-team="1" title="Призывать вражеские отряды (Вермильон)">Враг</button>
+            </div>
+          </div>
+          <div id="sandbox-units-grid" class="sandbox-units-grid"></div>
+        </div>
+
+        <div class="sandbox-section">
+          <div class="sandbox-section-title">Дары Ками · 神威</div>
+          <div class="sandbox-actions-row">
+            <button id="btn-sandbox-res" class="sandbox-action-btn" type="button" title="Добавить +5000 ко всем ресурсам">+5000 рес.</button>
+            <button id="btn-sandbox-spirit" class="sandbox-action-btn" type="button" title="Восстановить Дух Ками до максимума">+Дух Ками</button>
+            <button id="btn-sandbox-ai" class="sandbox-action-btn" type="button" title="Включить или выключить ИИ противника">ИИ: Выкл</button>
+            <button id="btn-sandbox-reveal" class="sandbox-action-btn is-active" type="button" title="Открыть или скрыть туман войны">Туман: Откр</button>
+          </div>
+        </div>
+
+        <div class="sandbox-section">
+          <div class="sandbox-section-header">
+            <span class="sandbox-section-title">Время суток · 昼夜 (N)</span>
+            <button id="btn-sandbox-time-auto" class="sandbox-time-auto-btn is-active" type="button" title="Включить или выключить автоматическую смену дня и ночи">Авто: Вкл</button>
+          </div>
+          <div id="sandbox-time-row" class="sandbox-time-row">
+            <button type="button" class="sandbox-time-btn" data-phase="dawn" title="Рассвет (暁)">暁 Рассвет</button>
+            <button type="button" class="sandbox-time-btn is-active" data-phase="day" title="День (昼)">昼 День</button>
+            <button type="button" class="sandbox-time-btn" data-phase="sunset" title="Закат (夕)">夕 Закат</button>
+            <button type="button" class="sandbox-time-btn" data-phase="night" title="Ночь (夜)">夜 Ночь</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Age / Celestial Event Unfurled Scroll Banner Toast -->
+    <div id="banner-toast" class="banner-toast" hidden aria-live="polite">
+      <div class="banner-toast-crest">印</div>
+      <div class="banner-toast-body">
+        <div id="banner-toast-title" class="banner-toast-title"></div>
+        <div id="banner-toast-subtitle" class="banner-toast-subtitle"></div>
+      </div>
+      <div class="banner-toast-crest banner-toast-crest-gold">✦</div>
+    </div>
+
+    <!-- Comic Chapter-Panel Day-Night Transition Stamp Banner -->
+    <div id="time-banner" class="time-banner" data-phase="day" hidden aria-live="polite">
+      <div class="time-banner-emblem" aria-hidden="true">
+        <svg class="time-banner-svg" viewBox="-32 -32 64 64" xmlns="http://www.w3.org/2000/svg">
+          <!-- 16-Ray Rising/Setting Sun + 16-Petal Kikkamonsho (Dawn & Sunset) -->
+          <g class="tb-emblem-sunburst">
+            <circle cx="0" cy="0" r="30" fill="#fff1cc" stroke="#141016" stroke-width="2" />
+            <path
+              class="tb-rays"
+              fill="#d6281c"
+              d="M0,0L31,0L30.4,6ZM0,0L28.6,11.9L25.8,17.2ZM0,0L21.9,21.9L17.2,25.8ZM0,0L11.9,28.6L6,30.4ZM0,0L0,31L-6,30.4ZM0,0L-11.9,28.6L-17.2,25.8ZM0,0L-21.9,21.9L-25.8,17.2ZM0,0L-28.6,11.9L-30.4,6ZM0,0L-31,0L-30.4,-6ZM0,0L-28.6,-11.9L-25.8,-17.2ZM0,0L-21.9,-21.9L-17.2,-25.8ZM0,0L-11.9,-28.6L-6,-30.4ZM0,0L0,-31L6,-30.4ZM0,0L11.9,-28.6L17.2,-25.8ZM0,0L21.9,-21.9L25.8,-17.2ZM0,0L28.6,-11.9L30.4,-6Z"
+            />
+            <circle cx="0" cy="0" r="18" fill="#d6281c" stroke="#141016" stroke-width="1.6" />
+            <path
+              fill="#ffdf73"
+              stroke="#141016"
+              stroke-width="1.1"
+              stroke-linejoin="round"
+              d="M5.4,-1L16.2,-3A3,3 0 0 1 16.2,3L5.4,1ZM5.4,1.1L16.1,3.4A3,3 0 0 1 13.8,9L4.6,3ZM4.5,3.1L13.6,9.3A3,3 0 0 1 9.3,13.6L3.1,4.5ZM3,4.6L9,13.8A3,3 0 0 1 3.4,16.1L1.1,5.4ZM1,5.4L3,16.2A3,3 0 0 1 -3,16.2L-1,5.4ZM-1.1,5.4L-3.4,16.1A3,3 0 0 1 -9,13.8L-3,4.6ZM-3.1,4.5L-9.3,13.6A3,3 0 0 1 -13.6,9.3L-4.5,3.1ZM-4.6,3L-13.8,9A3,3 0 0 1 -16.1,3.4L-5.4,1.1ZM-5.4,1L-16.2,3A3,3 0 0 1 -16.2,-3L-5.4,-1ZM-5.4,-1.1L-16.1,-3.4A3,3 0 0 1 -13.8,-9L-4.6,-3ZM-4.5,-3.1L-13.6,-9.3A3,3 0 0 1 -9.3,-13.6L-3.1,-4.5ZM-3,-4.6L-9,-13.8A3,3 0 0 1 -3.4,-16.1L-1.1,-5.4ZM-1,-5.4L-3,-16.2A3,3 0 0 1 3,-16.2L1,-5.4ZM1.1,-5.4L3.4,-16.1A3,3 0 0 1 9,-13.8L3,-4.6ZM3.1,-4.5L9.3,-13.6A3,3 0 0 1 13.6,-9.3L4.5,-3.1ZM4.6,-3L13.8,-9A3,3 0 0 1 16.1,-3.4L5.4,-1.1Z"
+            />
+            <circle cx="0" cy="0" r="5.5" fill="#f5cc66" stroke="#141016" stroke-width="1.3" />
+            <circle cx="0" cy="0" r="2.6" fill="#d6281c" />
+          </g>
+          <!-- Gold Sun (Day) -->
+          <g class="tb-emblem-day">
+            <circle cx="0" cy="0" r="29" fill="#fff3c9" stroke="#141016" stroke-width="2" />
+            <circle cx="0" cy="0" r="19" fill="#f5cc66" stroke="#141016" stroke-width="2" />
+            <circle cx="0" cy="0" r="12" fill="#e53024" stroke="#141016" stroke-width="1.4" />
+          </g>
+          <!-- Indigo Moon (Night) -->
+          <g class="tb-emblem-night">
+            <circle cx="0" cy="0" r="29" fill="#0b1530" stroke="#f5cc66" stroke-width="2" />
+            <circle cx="0" cy="0" r="17" fill="#fff6d6" stroke="#141016" stroke-width="1.8" />
+            <path d="M-7,-7 A7,7 0 1 1 -11,3 A10,10 0 1 0 -7,-7Z" fill="#d6b978" fill-opacity="0.55" />
+            <path d="M-19,-16L-17.8,-13L-14.8,-11.8L-17.8,-10.6L-19,-7.6L-20.2,-10.6L-23.2,-11.8L-20.2,-13Z" fill="#ffdf73" />
+            <path d="M18,12L19,14.5L21.5,15.5L19,16.5L18,19L17,16.5L14.5,15.5L17,14.5Z" fill="#fff6d6" />
+          </g>
+        </svg>
+      </div>
+      <div id="time-banner-seal" class="time-banner-seal">昼</div>
+      <div class="time-banner-body">
+        <div id="time-banner-title" class="time-banner-title">昼 · ДЕНЬ · Сияние Солнца</div>
+      </div>
+    </div>
+
+    <!-- Bottom 3-Column Emakimono Command Deck -->
+    <footer id="bottom-hud" hidden>
+      <!-- Left: Portrait & Selection / Queue -->
+      <section id="hud-selection-panel" class="aoe-panel hud-col-left">
+        <div id="selection-empty" class="selection-empty">
+          <div class="empty-seal">大神</div>
+          <div class="empty-text">Выберите отряд, крестьянина или постройку клана</div>
+        </div>
+
+        <div id="selection-single" class="selection-single" hidden>
+          <div class="portrait-col">
+            <div class="portrait-frame">
+              <img id="sel-portrait-img" alt="" />
+              <div id="sel-portrait-fallback" class="icon-fallback" hidden></div>
+              <span id="sel-team-tag" class="portrait-team-dot"></span>
+              <span id="sel-hanko-stamp" class="portrait-hanko" aria-hidden="true">印</span>
+            </div>
+            <div class="hp-bar-wrap">
+              <div id="sel-hp-fill" class="hp-bar-fill"></div>
+              <span id="sel-hp-text" class="hp-bar-text">0 / 0</span>
+            </div>
+          </div>
+
+          <div class="sel-details-col">
+            <div class="sel-header-row">
+              <span id="sel-name" class="sel-title"></span>
+              <span id="sel-sub" class="sel-subtitle"></span>
+            </div>
+
+            <div id="sel-stats-row" class="sel-stats-row"></div>
+            <div id="sel-extra-row" class="sel-extra-row"></div>
+
+            <!-- Production Queue -->
+            <div id="sel-queue-wrap" class="sel-queue-wrap" hidden>
+              <div class="queue-progress-row">
+                <div class="queue-active-slot" id="sel-queue-active"></div>
+                <div class="queue-meta">
+                  <div id="sel-queue-label" class="queue-label"></div>
+                  <div class="queue-bar-track">
+                    <div id="sel-queue-bar" class="queue-bar-fill"></div>
+                  </div>
+                </div>
+              </div>
+              <div id="sel-queue-list" class="queue-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="selection-multi" class="selection-multi" hidden>
+          <div class="multi-header">
+            <span id="multi-title" class="sel-title">Выбрано отрядов: 0</span>
+            <span id="multi-sub" class="sel-subtitle"></span>
+          </div>
+          <div id="multi-grid" class="multi-grid"></div>
+        </div>
+      </section>
+
+      <!-- Center: 4x3 Shoji Manga Action Command Grid -->
+      <section id="hud-command-panel" class="aoe-panel hud-col-center">
+        <div class="command-header">
+          <span id="cmd-context-title" class="cmd-context-title">ПРИКАЗЫ · 号令</span>
+          <span id="cmd-build-banner" class="cmd-build-banner" hidden></span>
+        </div>
+        <div id="command-grid" class="command-grid" role="group" aria-label="Сетка команд"></div>
+      </section>
+
+      <!-- Right: Ukiyo-e Cartographer's Isometric Diamond Minimap -->
+      <section id="minimap-wrap" class="aoe-panel hud-col-right">
+        <div class="minimap-frame">
+          <canvas id="minimap-canvas" width="244" height="162"></canvas>
+          <div class="minimap-corner mc-top"></div>
+          <div class="minimap-corner mc-right"></div>
+          <div class="minimap-corner mc-bottom"></div>
+          <div class="minimap-corner mc-left"></div>
+        </div>
+      </section>
+    </footer>
+
+    <!-- Okami Washi Comic Callout Hover Tooltip -->
+    <div id="hud-tooltip" class="hud-tooltip okami-tooltip" hidden role="tooltip">
+      <div class="tt-header">
+        <span id="tt-title" class="tt-title"></span>
+        <span id="tt-hotkey" class="tt-hotkey"></span>
+      </div>
+      <div id="tt-banner" class="tt-banner" hidden></div>
+      <div id="tt-costs" class="tt-costs"></div>
+      <div id="tt-pop-req" class="tt-pop-req" hidden></div>
+      <div id="tt-req" class="tt-req" hidden></div>
+      <div id="tt-desc" class="tt-desc"></div>
+      <div id="tt-stats" class="tt-stats" hidden></div>
+    </div>
+
+    <!-- Loading Screen Overlay: Unfurled Washi Scroll + Rotating Ensō -->
+    <div id="loading-screen" class="overlay-backdrop loading-backdrop">
+      <div class="scroll-shell loading-scroll-shell">
+        <div class="scroll-roller scroll-roller-top" aria-hidden="true">
+          <span class="roller-cap"></span>
+          <span class="roller-rod"></span>
+          <span class="roller-cap"></span>
+        </div>
+        <div class="loading-card washi-scroll-card">
+          <div class="loading-sun-bg" aria-hidden="true"></div>
+          <div class="okami-crest-row loading-crest-row">
+            <div class="enso-emblem" aria-hidden="true">
+              <svg class="enso-svg" viewBox="0 0 120 120">
+                <circle class="enso-gold-ring" cx="60" cy="60" r="50" fill="none" stroke="#d9a438" stroke-width="3.5" stroke-dasharray="240 40" stroke-linecap="round" />
+                <path class="enso-ink-stroke" d="M 60 12 A 48 48 0 1 1 24 91" fill="none" stroke="#15110f" stroke-width="8" stroke-linecap="round" />
+                <path d="M 62 12 A 48 48 0 0 1 94 26" fill="none" stroke="#c92b1d" stroke-width="3.5" stroke-linecap="round" />
+              </svg>
+              <span class="sun-disc-crest loading-sun-disc">☀</span>
+            </div>
+            <span class="hanko-stamp">大神</span>
+          </div>
+          <h1 class="loading-title">ŌKAMI: ЭПОХА СЁГУНАТА</h1>
+          <p class="loading-sub">«Точим катаны и растираем тушь суми-э...»</p>
+          <div class="loading-track">
+            <div id="loading-bar-fill" class="loading-fill" style="width: 0%"></div>
+          </div>
+          <div id="loading-label" class="loading-label">Растирание туши и натяжение свитков васи...</div>
+        </div>
+        <div class="scroll-roller scroll-roller-bottom" aria-hidden="true">
+          <span class="roller-cap"></span>
+          <span class="roller-rod"></span>
+          <span class="roller-cap"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Menu Overlay: Iconic Japanese Kakejiku Hanging Scroll + Sakura Petals -->
+    <div id="main-menu-overlay" class="overlay-backdrop main-menu-backdrop" hidden>
+      <!-- Pure CSS Drifting Sakura Petals -->
+      <div class="sakura-fall" aria-hidden="true">
+        <span class="sakura-petal sp-1"></span>
+        <span class="sakura-petal sp-2"></span>
+        <span class="sakura-petal sp-3"></span>
+        <span class="sakura-petal sp-4"></span>
+        <span class="sakura-petal sp-5"></span>
+        <span class="sakura-petal sp-6"></span>
+        <span class="sakura-petal sp-7"></span>
+        <span class="sakura-petal sp-8"></span>
+      </div>
+
+      <div class="kakejiku-wrap">
+        <div class="kakejiku-cord" aria-hidden="true"></div>
+        <div class="scroll-roller scroll-roller-top" aria-hidden="true">
+          <span class="roller-cap"></span>
+          <span class="roller-rod"></span>
+          <span class="roller-cap"></span>
+        </div>
+
+        <div class="main-menu-card washi-scroll-card">
+          <div class="main-menu-aura" aria-hidden="true"></div>
+          <div class="kakejiku-kanji-col kanji-col-left" aria-hidden="true">武士道</div>
+          <div class="kakejiku-kanji-col kanji-col-right" aria-hidden="true">戦国絵巻</div>
+
+          <div class="okami-crest-row">
+            <div class="sun-disc-crest">☀</div>
+            <div class="hanko-stamp" title="Печать Аматэрасу — Оками">大神</div>
+          </div>
+          <h1 class="main-menu-title">ŌKAMI: ЭПОХА СЁГУНАТА</h1>
+          <p class="main-menu-subtitle">«Феодальная Япония в акварели и туши суми-э»</p>
+          <div class="main-menu-divider" aria-hidden="true">
+            <span>桜</span>
+          </div>
+          <div class="main-menu-buttons">
+            <button id="btn-menu-play" class="gold-cta-btn main-menu-cta" type="button">
+              <span>⚔ Начать игру</span>
+              <span class="btn-kanji-sub">出陣</span>
+            </button>
+            <button id="btn-menu-training" class="menu-secondary-btn main-menu-cta" type="button">
+              <span>⚒ Тренировка</span>
+              <span class="btn-kanji-sub">稽古</span>
+            </button>
+          </div>
+          <div class="main-menu-utility">
+            <button id="btn-menu-fullscreen" class="menu-utility-btn" type="button">
+              ⛶ Полный экран
+            </button>
+            <button id="btn-menu-exit" class="menu-utility-btn menu-exit-btn" type="button">
+              ✕ Выход · 退出
+            </button>
+          </div>
+        </div>
+
+        <div class="scroll-roller scroll-roller-bottom" aria-hidden="true">
+          <span class="roller-cap"></span>
+          <span class="roller-rod"></span>
+          <span class="roller-cap"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Skirmish Setup Overlay: Japanese War Council Scroll (軍議 · ВОЕННЫЙ СОВЕТ) -->
+    <div id="title-overlay" class="overlay-backdrop setup-backdrop" hidden>
+      <div class="setup-modal washi-scroll-card">
+        <header class="setup-header">
+          <div class="hanko-stamp-sm">軍</div>
+          <div class="setup-header-text">
+            <h1 class="setup-title">ВОЕННЫЙ СОВЕТ · 軍議</h1>
+            <p class="setup-subtitle">Выберите великий клан и начните путь к сёгунату</p>
+          </div>
+          <div class="hanko-stamp-sm">議</div>
+        </header>
+
+        <div class="setup-body">
+          <div class="setup-col">
+            <h2 class="setup-section-title">Ваш клан · 大名家</h2>
+            <div id="setup-player-civs" class="civ-cards"></div>
+
+            <div class="setup-civ-detail" id="setup-civ-detail">
+              <div class="civ-detail-head">
+                <span id="setup-civ-name" class="civ-detail-name"></span>
+                <span id="setup-civ-sub" class="civ-detail-sub"></span>
+              </div>
+              <p id="setup-civ-desc" class="civ-detail-desc"></p>
+              <ul id="setup-civ-bonuses" class="civ-bonus-list"></ul>
+            </div>
+          </div>
+
+          <div class="setup-col setup-settings-col">
+            <h2 class="setup-section-title">Свиток схватки · 合戦条項</h2>
+
+            <div class="form-grid">
+              <label class="form-field">
+                <span>Эпоха старта</span>
+                <select id="cfg-start-age">
+                  <option value="1" selected>弥生 · I Эпоха Яёй</option>
+                  <option value="2">平安 · II Эпоха Хэйан</option>
+                  <option value="3">鎌倉 · III Эпоха Камакура</option>
+                  <option value="4">戦国 · IV Эпоха Сэнгоку</option>
+                </select>
+              </label>
+
+              <label class="form-field">
+                <span>Клан противника (ИИ)</span>
+                <select id="cfg-ai-civ"></select>
+              </label>
+
+              <label class="form-field">
+                <span>Сложность</span>
+                <select id="cfg-difficulty">
+                  <option value="easy">Лёгкий</option>
+                  <option value="normal" selected>Средний</option>
+                  <option value="hard">Высокий</option>
+                </select>
+              </label>
+
+              <label class="form-field">
+                <span>Размер долины</span>
+                <select id="cfg-map-size">
+                  <option value="small">Малая (Быстрая)</option>
+                  <option value="medium" selected>Средняя (Классика)</option>
+                  <option value="large">Огромная (Империи)</option>
+                </select>
+              </label>
+
+              <label class="form-field">
+                <span>Начальные ресурсы</span>
+                <select id="cfg-start-res">
+                  <option value="standard" selected>Стандарт (200Д / 200Р / 100З / 200К)</option>
+                  <option value="medium">Богатые (500Д / 500Р / 300З / 300К)</option>
+                  <option value="high">Сёгунские (1000Д / 1000Р / 800З / 600К)</option>
+                </select>
+              </label>
+
+              <label class="form-field">
+                <span>Лимит населения</span>
+                <select id="cfg-pop-limit">
+                  <option value="75">75</option>
+                  <option value="125" selected>125</option>
+                  <option value="200">200</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="form-checkbox">
+              <input id="cfg-reveal-map" type="checkbox" />
+              <span>Открыть свиток карты (без тумана войны)</span>
+            </label>
+
+            <div class="setup-actions">
+              <button id="btn-setup-back" class="menu-secondary-btn setup-back-btn" type="button">
+                ← Главное меню
+              </button>
+              <button id="btn-start-skirmish" class="gold-cta-btn" type="button">
+                ⚔ В поход! · 出陣
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Victory / Defeat Manga Splash Scroll Modal -->
+    <div id="endgame-overlay" class="overlay-backdrop endgame-backdrop" hidden>
+      <div class="endgame-card washi-scroll-card">
+        <div class="endgame-rays" aria-hidden="true"></div>
+        <div id="endgame-crest" class="endgame-crest">☀</div>
+        <h2 id="endgame-title" class="endgame-title">ПОБЕДА · 勝利</h2>
+        <p id="endgame-subtitle" class="endgame-subtitle"></p>
+        <div id="endgame-stats" class="endgame-stats"></div>
+        <div class="endgame-actions">
+          <button id="btn-endgame-mainmenu" class="menu-secondary-btn" type="button">☰ Главное меню</button>
+          <button id="btn-endgame-menu" class="gold-cta-btn" type="button">⚔ Новая битва</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

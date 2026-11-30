@@ -1,0 +1,898 @@
+import { BUILDINGS } from '../data/buildings.ts';
+import type { BrushPowerId, BuildingEntity, BuildingKind, CivId, SimSnapshot, UnitEntity } from '../data/types.ts';
+import { WorldRenderer, type PickResult } from './WorldRenderer.ts';
+
+export type CursorModeClass = 'cursor-default' | 'cursor-attack' | 'cursor-gather' | 'cursor-build' | 'cursor-brush';
+
+export type SelectionTarget =
+  | { kind: 'none' }
+  | { kind: 'units'; unitIds: number[] }
+  | { kind: 'building'; buildingId: number }
+  | { kind: 'resource'; resourceId: number }
+  | { kind: 'animal'; animalId: number };
+
+export interface InputCommandSink {
+  onSelectionChanged?: (selection: SelectionTarget) => void;
+  onMoveUnits?: (unitIds: number[], x: number, z: number) => void;
+  onAttackMoveUnits?: (unitIds: number[], x: number, z: number) => void;
+  onAttackUnit?: (unitIds: number[], targetUnitId: number) => void;
+  onAttackBuilding?: (unitIds: number[], targetBuildingId: number) => void;
+  onAttackAnimal?: (unitIds: number[], targetAnimalId: number) => void;
+  onGatherResource?: (unitIds: number[], resourceId: number) => void;
+  onWorkFarm?: (unitIds: number[], farmBuildingId: number) => void;
+  onBuildBuilding?: (unitIds: number[], buildingId: number) => void;
+  onRepairBuilding?: (unitIds: number[], buildingId: number) => void;
+  onReturnResource?: (unitIds: number[], dropoffBuildingId: number) => void;
+  onGarrisonUnits?: (unitIds: number[], buildingId: number) => void;
+  onSetRallyPoint?: (buildingId: number, x: number, z: number) => void;
+  onPlaceBuilding?: (kind: BuildingKind, x: number, z: number) => boolean;
+  canPlaceBuilding?: (kind: BuildingKind, x: number, z: number) => boolean;
+  onCancelOrDelete?: (selection: SelectionTarget) => void;
+  onBuildModeChanged?: (kind: BuildingKind | null) => void;
+  onCastBrushPower?: (power: BrushPowerId, x: number, z: number) => boolean | void;
+  onBrushModeChanged?: (power: BrushPowerId | null) => void;
+}
+
+export class InputController {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly world: WorldRenderer;
+  private readonly sink: InputCommandSink;
+  private readonly selectionBoxEl: HTMLElement | null;
+
+  private snapshot: SimSnapshot | null = null;
+  private playerCiv: CivId = 'oda';
+
+  private selectedUnitIds: number[] = [];
+  private selectedBuildingId: number | null = null;
+  private selectedResourceId: number | null = null;
+  private selectedAnimalId: number | null = null;
+
+  private buildKind: BuildingKind | null = null;
+  private brushPower: BrushPowerId | null = null;
+  private attackMoveMode = false;
+  private enabled = true;
+  private cursorClass: CursorModeClass = 'cursor-default';
+
+  // Drag marquee state
+  private isLeftDown = false;
+  private isDraggingBox = false;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private lastMouseClientX = 0;
+  private lastMouseClientY = 0;
+
+  // Double-click unit selection tracking
+  private lastClickTime = 0;
+  private lastClickUnitKind: UnitEntity['kind'] | null = null;
+  private lastClickX = 0;
+  private lastClickY = 0;
+
+  // Control groups 1..5
+  private readonly controlGroups = new Map<number, number[]>();
+  private lastGroupTapKey = -1;
+  private lastGroupTapTime = 0;
+  private idleVillagerCycleIndex = 0;
+  private lastHoverCheckTime = 0;
+
+  private readonly onMouseDownBound: (e: MouseEvent) => void;
+  private readonly onMouseMoveBound: (e: MouseEvent) => void;
+  private readonly onMouseUpBound: (e: MouseEvent) => void;
+  private readonly onPointerLeaveBound: () => void;
+  private readonly onWindowBlurBound: () => void;
+  private readonly onContextMenuBound: (e: MouseEvent) => void;
+  private readonly onKeyDownBound: (e: KeyboardEvent) => void;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    world: WorldRenderer,
+    sink: InputCommandSink = {},
+    selectionBoxEl: HTMLElement | null = document.getElementById('selection-box'),
+  ) {
+    this.canvas = canvas;
+    this.world = world;
+    this.sink = sink;
+    this.selectionBoxEl = selectionBoxEl;
+
+    this.setCursorClass('cursor-default');
+
+    this.onMouseDownBound = this.handleMouseDown.bind(this);
+    this.onMouseMoveBound = this.handleMouseMove.bind(this);
+    this.onMouseUpBound = this.handleMouseUp.bind(this);
+    this.onPointerLeaveBound = () => {
+      this.world.setHoveredTarget(null);
+    };
+    this.onWindowBlurBound = () => {
+      this.world.setHoveredTarget(null);
+    };
+    this.onContextMenuBound = (e: MouseEvent) => e.preventDefault();
+    this.onKeyDownBound = this.handleKeyDown.bind(this);
+
+    this.canvas.addEventListener('mousedown', this.onMouseDownBound);
+    window.addEventListener('mousemove', this.onMouseMoveBound);
+    window.addEventListener('mouseup', this.onMouseUpBound);
+    this.canvas.addEventListener('mouseleave', this.onPointerLeaveBound);
+    window.addEventListener('blur', this.onWindowBlurBound);
+    this.canvas.addEventListener('contextmenu', this.onContextMenuBound);
+    window.addEventListener('keydown', this.onKeyDownBound);
+  }
+
+  public syncSnapshot(snapshot: SimSnapshot | null, playerCiv: CivId = 'oda'): void {
+    this.snapshot = snapshot;
+    this.playerCiv = playerCiv;
+
+    if (!snapshot) return;
+
+    // Prune dead units/buildings from current selection
+    if (this.selectedUnitIds.length > 0) {
+      const aliveSet = new Set(
+        snapshot.units.filter((u) => u.hp > 0 && u.garrisonedInId === null).map((u) => u.id),
+      );
+      const next = this.selectedUnitIds.filter((id) => aliveSet.has(id));
+      if (next.length !== this.selectedUnitIds.length) {
+        this.selectedUnitIds = next;
+        this.emitSelection();
+      }
+    }
+
+    if (this.selectedBuildingId !== null) {
+      const alive = snapshot.buildings.some((b) => b.id === this.selectedBuildingId && b.hp > 0);
+      if (!alive) {
+        this.selectedBuildingId = null;
+        this.emitSelection();
+      }
+    }
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    if (!enabled) {
+      this.isLeftDown = false;
+      this.isDraggingBox = false;
+      if (this.selectionBoxEl) {
+        this.selectionBoxEl.hidden = true;
+      }
+      this.attackMoveMode = false;
+      this.cancelBuildPlacement();
+      this.cancelBrushCast();
+      this.world.setHoveredTarget(null);
+      this.setCursorClass('cursor-default');
+    }
+  }
+
+  public startBuildPlacement(kind: BuildingKind): void {
+    this.cancelBrushCast();
+    this.attackMoveMode = false;
+    this.world.setHoveredTarget(null);
+    this.buildKind = kind;
+    this.sink.onBuildModeChanged?.(kind);
+    this.setCursorClass('cursor-build');
+    this.updateBuildGhostAtCursor();
+  }
+
+  public cancelBuildPlacement(): void {
+    if (this.buildKind === null) return;
+    this.buildKind = null;
+    this.world.setBuildGhost(null);
+    this.sink.onBuildModeChanged?.(null);
+    this.setCursorClass('cursor-default');
+  }
+
+  public getBuildPlacementKind(): BuildingKind | null {
+    return this.buildKind;
+  }
+
+  public startBrushCast(power: BrushPowerId): void {
+    this.cancelBuildPlacement();
+    this.attackMoveMode = false;
+    this.world.setHoveredTarget(null);
+    this.brushPower = power;
+    this.sink.onBrushModeChanged?.(power);
+    this.setCursorClass('cursor-brush');
+    this.updateBrushTargetAtCursor();
+  }
+
+  public cancelBrushCast(): void {
+    if (this.brushPower === null) return;
+    this.brushPower = null;
+    this.world.setBrushTargetRing(null);
+    this.sink.onBrushModeChanged?.(null);
+    this.setCursorClass('cursor-default');
+  }
+
+  public getActiveBrushPower(): BrushPowerId | null {
+    return this.brushPower;
+  }
+
+  public startAttackMoveMode(): void {
+    if (this.getSelectedPlayerUnitIds().length > 0 && this.buildKind === null && this.brushPower === null) {
+      this.attackMoveMode = true;
+      this.setCursorClass('cursor-attack');
+    }
+  }
+
+  public getSelection(): SelectionTarget {
+    if (this.selectedUnitIds.length > 0) return { kind: 'units', unitIds: [...this.selectedUnitIds] };
+    if (this.selectedBuildingId !== null) return { kind: 'building', buildingId: this.selectedBuildingId };
+    if (this.selectedResourceId !== null) return { kind: 'resource', resourceId: this.selectedResourceId };
+    if (this.selectedAnimalId !== null) return { kind: 'animal', animalId: this.selectedAnimalId };
+    return { kind: 'none' };
+  }
+
+  public selectUnits(unitIds: number[]): void {
+    this.selectedUnitIds = [...unitIds];
+    this.selectedBuildingId = null;
+    this.selectedResourceId = null;
+    this.selectedAnimalId = null;
+    this.emitSelection();
+  }
+
+  public selectBuilding(buildingId: number): void {
+    this.selectedUnitIds = [];
+    this.selectedBuildingId = buildingId;
+    this.selectedResourceId = null;
+    this.selectedAnimalId = null;
+    this.emitSelection();
+  }
+
+  public clearSelection(): void {
+    this.selectedUnitIds = [];
+    this.selectedBuildingId = null;
+    this.selectedResourceId = null;
+    this.selectedAnimalId = null;
+    this.emitSelection();
+  }
+
+  public focusIdleVillager(): void {
+    if (!this.snapshot) return;
+    const idleVillagers = this.snapshot.units.filter(
+      (u) =>
+        u.team === 0 &&
+        u.kind === 'villager' &&
+        u.hp > 0 &&
+        u.garrisonedInId === null &&
+        u.order.kind === 'idle',
+    );
+    if (idleVillagers.length === 0) return;
+
+    this.idleVillagerCycleIndex = this.idleVillagerCycleIndex % idleVillagers.length;
+    const v = idleVillagers[this.idleVillagerCycleIndex]!;
+    this.idleVillagerCycleIndex = (this.idleVillagerCycleIndex + 1) % idleVillagers.length;
+
+    this.selectUnits([v.id]);
+    this.world.cameraController.focusOn(v.x, v.z);
+  }
+
+  public focusTownCenter(): void {
+    if (!this.snapshot) return;
+    const tc = this.snapshot.buildings.find(
+      (b) => b.team === 0 && b.kind === 'town_center' && b.hp > 0,
+    );
+    if (tc) {
+      this.selectBuilding(tc.id);
+      this.world.cameraController.focusOn(tc.x, tc.z);
+    }
+  }
+
+  public focusHero(): void {
+    if (!this.snapshot) return;
+    const daimyo = this.snapshot.units.find(
+      (u) => u.team === 0 && u.kind === 'daimyo' && u.hp > 0 && u.garrisonedInId === null,
+    );
+    if (daimyo) {
+      this.selectUnits([daimyo.id]);
+      this.world.cameraController.focusOn(daimyo.x, daimyo.z);
+    }
+  }
+
+  private emitSelection(): void {
+    this.sink.onSelectionChanged?.(this.getSelection());
+  }
+
+  private toNdc(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const y = -(((clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1);
+    return { x, y };
+  }
+
+  private handleMouseDown(e: MouseEvent): void {
+    if (!this.enabled || e.altKey) return; // CameraController handles Alt+LMB/RMB orbit
+
+    this.lastMouseClientX = e.clientX;
+    this.lastMouseClientY = e.clientY;
+
+    if (e.button === 0) {
+      if (this.brushPower !== null) {
+        const ndc = this.toNdc(e.clientX, e.clientY);
+        const wp = this.world.screenToWorld(ndc.x, ndc.y);
+        if (wp) {
+          this.sink.onCastBrushPower?.(this.brushPower, wp.x, wp.z);
+        }
+        this.cancelBrushCast();
+        return;
+      }
+
+      if (this.buildKind !== null) {
+        const ndc = this.toNdc(e.clientX, e.clientY);
+        const wp = this.world.screenToWorld(ndc.x, ndc.y);
+        if (wp) {
+          const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding(this.buildKind, wp.x, wp.z) : true;
+          if (valid) {
+            const placed = this.sink.onPlaceBuilding ? this.sink.onPlaceBuilding(this.buildKind, wp.x, wp.z) : true;
+            if (placed && !e.shiftKey) {
+              this.cancelBuildPlacement();
+            }
+          }
+        }
+        return;
+      }
+
+      if (this.attackMoveMode) {
+        const ndc = this.toNdc(e.clientX, e.clientY);
+        this.issueAttackMoveOrTarget(ndc.x, ndc.y);
+        this.attackMoveMode = false;
+        this.updateHoverCursor(e.clientX, e.clientY);
+        return;
+      }
+
+      this.isLeftDown = true;
+      this.isDraggingBox = false;
+      this.dragStartX = e.clientX;
+      this.dragStartY = e.clientY;
+    } else if (e.button === 2) {
+      if (this.brushPower !== null) {
+        this.cancelBrushCast();
+        return;
+      }
+      if (this.buildKind !== null) {
+        this.cancelBuildPlacement();
+        return;
+      }
+      const ndc = this.toNdc(e.clientX, e.clientY);
+      if (this.attackMoveMode) {
+        this.issueAttackMoveOrTarget(ndc.x, ndc.y);
+        this.attackMoveMode = false;
+        this.updateHoverCursor(e.clientX, e.clientY);
+        return;
+      }
+      this.issueContextOrder(ndc.x, ndc.y, e.altKey);
+    }
+  }
+
+  private handleMouseMove(e: MouseEvent): void {
+    this.lastMouseClientX = e.clientX;
+    this.lastMouseClientY = e.clientY;
+    if (!this.enabled) {
+      this.world.setHoveredTarget(null);
+      return;
+    }
+
+    if (this.brushPower !== null) {
+      this.updateBrushTargetAtCursor();
+      this.setCursorClass('cursor-brush');
+      this.world.setHoveredTarget(null);
+      return;
+    }
+
+    if (this.buildKind !== null) {
+      this.updateBuildGhostAtCursor();
+      this.setCursorClass('cursor-build');
+      this.world.setHoveredTarget(null);
+      return;
+    }
+
+    if (this.isLeftDown) {
+      const dx = e.clientX - this.dragStartX;
+      const dy = e.clientY - this.dragStartY;
+      if (!this.isDraggingBox && Math.hypot(dx, dy) > 6) {
+        this.isDraggingBox = true;
+        this.world.setHoveredTarget(null);
+      }
+      if (this.isDraggingBox && this.selectionBoxEl) {
+        const left = Math.min(this.dragStartX, e.clientX);
+        const top = Math.min(this.dragStartY, e.clientY);
+        const width = Math.abs(dx);
+        const height = Math.abs(dy);
+        this.selectionBoxEl.hidden = false;
+        this.selectionBoxEl.style.left = `${left}px`;
+        this.selectionBoxEl.style.top = `${top}px`;
+        this.selectionBoxEl.style.width = `${width}px`;
+        this.selectionBoxEl.style.height = `${height}px`;
+      }
+      return;
+    }
+
+    if (e.altKey || (e.buttons & 4) !== 0 || this.world.cameraController.isDraggingCamera()) {
+      this.world.setHoveredTarget(null);
+      return;
+    }
+
+    if (e.target !== this.canvas) {
+      this.world.setHoveredTarget(null);
+      this.setCursorClass('cursor-default');
+      return;
+    }
+
+    const now = performance.now();
+    if (now - this.lastHoverCheckTime < 60) {
+      return;
+    }
+    this.lastHoverCheckTime = now;
+
+    this.updateHoverCursor(e.clientX, e.clientY);
+  }
+
+  private handleMouseUp(e: MouseEvent): void {
+    if (e.button !== 0 || !this.isLeftDown) return;
+    this.isLeftDown = false;
+
+    if (this.selectionBoxEl) {
+      this.selectionBoxEl.hidden = true;
+    }
+
+    if (this.isDraggingBox) {
+      this.isDraggingBox = false;
+      const a = this.toNdc(this.dragStartX, this.dragStartY);
+      const b = this.toNdc(e.clientX, e.clientY);
+      const minX = Math.min(a.x, b.x);
+      const maxX = Math.max(a.x, b.x);
+      const minY = Math.min(a.y, b.y);
+      const maxY = Math.max(a.y, b.y);
+
+      const boxedIds = this.world.getPlayerUnitsInNdcBox(minX, minY, maxX, maxY);
+      if (e.shiftKey) {
+        const merged = new Set(this.selectedUnitIds);
+        for (const id of boxedIds) merged.add(id);
+        this.selectUnits(Array.from(merged));
+      } else if (boxedIds.length > 0) {
+        this.selectUnits(boxedIds);
+      } else {
+        this.clearSelection();
+      }
+      return;
+    }
+
+    // Single LMB click select
+    const ndc = this.toNdc(e.clientX, e.clientY);
+    const pick = this.world.pickEntityAt(ndc.x, ndc.y);
+    if (!pick) {
+      if (!e.shiftKey) this.clearSelection();
+      return;
+    }
+
+    if (pick.type === 'unit') {
+      const unit = this.snapshot?.units.find((u) => u.id === pick.id);
+      if (unit && unit.team === 0) {
+        const now = performance.now();
+        const isDoubleClick =
+          now - this.lastClickTime < 340 &&
+          this.lastClickUnitKind === unit.kind &&
+          Math.hypot(e.clientX - this.lastClickX, e.clientY - this.lastClickY) < 10;
+
+        this.lastClickTime = now;
+        this.lastClickUnitKind = unit.kind;
+        this.lastClickX = e.clientX;
+        this.lastClickY = e.clientY;
+
+        if (isDoubleClick) {
+          const allVisibleSameKind = this.world.getVisiblePlayerUnitsOfKind(unit.kind);
+          if (e.shiftKey) {
+            const merged = new Set([...this.selectedUnitIds, ...allVisibleSameKind]);
+            this.selectUnits(Array.from(merged));
+          } else {
+            this.selectUnits(allVisibleSameKind);
+          }
+          return;
+        }
+
+        if (e.shiftKey) {
+          const set = new Set(this.selectedUnitIds);
+          if (set.has(unit.id)) set.delete(unit.id);
+          else set.add(unit.id);
+          this.selectUnits(Array.from(set));
+        } else {
+          this.selectUnits([unit.id]);
+        }
+      } else if (unit) {
+        this.selectUnits([unit.id]);
+      }
+      return;
+    }
+
+    if (pick.type === 'building') {
+      this.selectBuilding(pick.id);
+      return;
+    }
+
+    if (pick.type === 'resource') {
+      this.selectedUnitIds = [];
+      this.selectedBuildingId = null;
+      this.selectedResourceId = pick.id;
+      this.selectedAnimalId = null;
+      this.emitSelection();
+      return;
+    }
+
+    if (pick.type === 'animal') {
+      this.selectedUnitIds = [];
+      this.selectedBuildingId = null;
+      this.selectedResourceId = null;
+      this.selectedAnimalId = pick.id;
+      this.emitSelection();
+    }
+  }
+
+  private issueAttackMoveOrTarget(ndcX: number, ndcY: number): void {
+    const unitIds = this.getSelectedPlayerUnitIds();
+    if (unitIds.length === 0) return;
+
+    const pick = this.world.pickEntityAt(ndcX, ndcY);
+    if (pick && pick.type === 'unit') {
+      const target = this.snapshot?.units.find((u) => u.id === pick.id);
+      if (target && target.team !== 0) {
+        this.sink.onAttackUnit?.(unitIds, target.id);
+        this.world.vfx.spawnAttackMarker(target.x, target.y, target.z);
+        return;
+      }
+    }
+    if (pick && pick.type === 'building') {
+      const target = this.snapshot?.buildings.find((b) => b.id === pick.id);
+      if (target && target.team !== 0) {
+        this.sink.onAttackBuilding?.(unitIds, target.id);
+        this.world.vfx.spawnAttackMarker(target.x, target.y, target.z);
+        return;
+      }
+    }
+
+    const wp = this.world.screenToWorld(ndcX, ndcY);
+    if (wp) {
+      this.sink.onAttackMoveUnits?.(unitIds, wp.x, wp.z);
+      this.world.vfx.spawnAttackMarker(wp.x, wp.y, wp.z);
+    }
+  }
+
+  private issueContextOrder(ndcX: number, ndcY: number, altKey: boolean): void {
+    const playerUnitIds = this.getSelectedPlayerUnitIds();
+
+    if (playerUnitIds.length === 0) {
+      // Rally point for selected player building
+      if (this.selectedBuildingId !== null) {
+        const b = this.snapshot?.buildings.find((item) => item.id === this.selectedBuildingId);
+        if (b && b.team === 0 && BUILDINGS[b.kind].trainableUnits.length > 0) {
+          const wp = this.world.screenToWorld(ndcX, ndcY);
+          if (wp) {
+            this.sink.onSetRallyPoint?.(b.id, wp.x, wp.z);
+            this.world.vfx.spawnMoveMarker(wp.x, wp.y, wp.z);
+          }
+        }
+      }
+      return;
+    }
+
+    const pick = this.world.pickEntityAt(ndcX, ndcY);
+    if (pick) {
+      if (pick.type === 'unit') {
+        const targetUnit = this.snapshot?.units.find((u) => u.id === pick.id);
+        if (targetUnit && targetUnit.team !== 0) {
+          this.sink.onAttackUnit?.(playerUnitIds, targetUnit.id);
+          this.world.vfx.spawnAttackMarker(targetUnit.x, targetUnit.y, targetUnit.z);
+          return;
+        }
+      }
+
+      if (pick.type === 'building') {
+        const targetBldg = this.snapshot?.buildings.find((b) => b.id === pick.id);
+        if (targetBldg) {
+          if (targetBldg.team !== 0) {
+            this.sink.onAttackBuilding?.(playerUnitIds, targetBldg.id);
+            this.world.vfx.spawnAttackMarker(targetBldg.x, targetBldg.y, targetBldg.z);
+            return;
+          }
+          this.handleRightClickOwnBuilding(playerUnitIds, targetBldg, altKey);
+          return;
+        }
+      }
+
+      if (pick.type === 'resource') {
+        const res = this.snapshot?.resources.find((r) => r.id === pick.id);
+        if (res && !res.depleted) {
+          const villagers = this.filterVillagers(playerUnitIds);
+          if (villagers.length > 0) {
+            this.sink.onGatherResource?.(villagers, res.id);
+            this.world.vfx.spawnMoveMarker(res.x, res.y, res.z);
+            return;
+          }
+        }
+      }
+
+      if (pick.type === 'animal') {
+        const animal = this.snapshot?.animals.find((a) => a.id === pick.id);
+        if (animal && !animal.dead) {
+          if (animal.isHostile || animal.team === 1) {
+            this.sink.onAttackAnimal?.(playerUnitIds, animal.id);
+            this.world.vfx.spawnAttackMarker(animal.x, animal.y, animal.z);
+          } else {
+            const villagers = this.filterVillagers(playerUnitIds);
+            const targets = villagers.length > 0 ? villagers : playerUnitIds;
+            this.sink.onAttackAnimal?.(targets, animal.id);
+            this.world.vfx.spawnAttackMarker(animal.x, animal.y, animal.z);
+          }
+          return;
+        }
+      }
+    }
+
+    const wp = this.world.screenToWorld(ndcX, ndcY);
+    if (wp) {
+      this.sink.onMoveUnits?.(playerUnitIds, wp.x, wp.z);
+      this.world.vfx.spawnMoveMarker(wp.x, wp.y, wp.z);
+    }
+  }
+
+  private handleRightClickOwnBuilding(unitIds: number[], b: BuildingEntity, altKey: boolean): void {
+    const villagers = this.filterVillagers(unitIds);
+
+    if (!b.isConstructed && villagers.length > 0) {
+      this.sink.onBuildBuilding?.(villagers, b.id);
+      this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+      return;
+    }
+
+    if (b.kind === 'farm' && b.isConstructed && (b.foodRemaining ?? 0) > 0 && villagers.length > 0) {
+      this.sink.onWorkFarm?.(villagers, b.id);
+      this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+      return;
+    }
+
+    if (b.isConstructed && b.hp < b.maxHp && villagers.length > 0 && !altKey) {
+      this.sink.onRepairBuilding?.(villagers, b.id);
+      this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+      return;
+    }
+
+    // Check if carrying villagers should drop off resources at this building
+    const stats = BUILDINGS[b.kind];
+    if (stats.dropoffKinds.length > 0 && villagers.length > 0 && !altKey && this.snapshot) {
+      const carriers = villagers.filter((vid) => {
+        const v = this.snapshot!.units.find((u) => u.id === vid);
+        return v && v.carryAmount > 0 && v.carryKind !== null && stats.dropoffKinds.includes(v.carryKind);
+      });
+      if (carriers.length > 0) {
+        this.sink.onReturnResource?.(carriers, b.id);
+        this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+        return;
+      }
+    }
+
+    if (b.isConstructed && stats.garrisonCap > 0) {
+      this.sink.onGarrisonUnits?.(unitIds, b.id);
+      this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+      return;
+    }
+
+    this.sink.onMoveUnits?.(unitIds, b.x, b.z);
+    this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+  }
+
+  private updateBrushTargetAtCursor(): void {
+    if (!this.brushPower) return;
+    const ndc = this.toNdc(this.lastMouseClientX, this.lastMouseClientY);
+    const wp = this.world.screenToWorld(ndc.x, ndc.y);
+    if (!wp) {
+      this.world.setBrushTargetRing(null);
+      return;
+    }
+    this.world.setBrushTargetRing(this.brushPower, wp.x, wp.z);
+  }
+
+  private updateBuildGhostAtCursor(): void {
+    if (!this.buildKind) return;
+    const ndc = this.toNdc(this.lastMouseClientX, this.lastMouseClientY);
+    const wp = this.world.screenToWorld(ndc.x, ndc.y);
+    if (!wp) {
+      this.world.setBuildGhost(null);
+      return;
+    }
+    const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding(this.buildKind, wp.x, wp.z) : true;
+    this.world.setBuildGhost(this.buildKind, this.playerCiv, wp.x, wp.z, valid);
+  }
+
+  private updateHoverCursor(clientX: number, clientY: number): void {
+    if (this.brushPower !== null) {
+      this.setCursorClass('cursor-brush');
+      this.world.setHoveredTarget(null);
+      return;
+    }
+    if (this.buildKind !== null) {
+      this.setCursorClass('cursor-build');
+      this.world.setHoveredTarget(null);
+      return;
+    }
+    if (this.attackMoveMode) {
+      this.setCursorClass('cursor-attack');
+      this.world.setHoveredTarget(null);
+      return;
+    }
+
+    const ndc = this.toNdc(clientX, clientY);
+    const pick = this.world.pickEntityAt(ndc.x, ndc.y);
+    if (pick && (pick.type === 'unit' || pick.type === 'building')) {
+      this.world.setHoveredTarget({ type: pick.type, id: pick.id });
+    } else {
+      this.world.setHoveredTarget(null);
+    }
+    this.updateHoverCursorFromPick(pick);
+  }
+
+  private updateHoverCursorFromPick(pick: PickResult | null): void {
+    const playerUnitIds = this.getSelectedPlayerUnitIds();
+    if (playerUnitIds.length === 0 || !pick) {
+      this.setCursorClass('cursor-default');
+      return;
+    }
+
+    if (pick.type === 'unit') {
+      const u = this.snapshot?.units.find((item) => item.id === pick.id);
+      this.setCursorClass(u && u.team !== 0 ? 'cursor-attack' : 'cursor-default');
+      return;
+    }
+    if (pick.type === 'building') {
+      const b = this.snapshot?.buildings.find((item) => item.id === pick.id);
+      if (b && b.team !== 0) {
+        this.setCursorClass('cursor-attack');
+      } else if (b && b.team === 0 && !b.isConstructed && this.filterVillagers(playerUnitIds).length > 0) {
+        this.setCursorClass('cursor-build');
+      } else {
+        this.setCursorClass('cursor-default');
+      }
+      return;
+    }
+    if (pick.type === 'resource') {
+      this.setCursorClass(this.filterVillagers(playerUnitIds).length > 0 ? 'cursor-gather' : 'cursor-default');
+      return;
+    }
+    if (pick.type === 'animal') {
+      const a = this.snapshot?.animals.find((item) => item.id === pick.id);
+      if (a && (a.isHostile || a.team === 1)) {
+        this.setCursorClass('cursor-attack');
+      } else {
+        this.setCursorClass(this.filterVillagers(playerUnitIds).length > 0 ? 'cursor-gather' : 'cursor-attack');
+      }
+      return;
+    }
+
+    this.setCursorClass('cursor-default');
+  }
+
+  private setCursorClass(next: CursorModeClass): void {
+    if (this.cursorClass === next) return;
+    this.canvas.classList.remove('cursor-default', 'cursor-attack', 'cursor-gather', 'cursor-build', 'cursor-brush');
+    this.canvas.classList.add(next);
+    this.cursorClass = next;
+  }
+
+  private getSelectedPlayerUnitIds(): number[] {
+    if (!this.snapshot) return [];
+    return this.selectedUnitIds.filter((id) => {
+      const u = this.snapshot!.units.find((item) => item.id === id);
+      return u && u.team === 0 && u.hp > 0 && u.garrisonedInId === null;
+    });
+  }
+
+  private filterVillagers(unitIds: number[]): number[] {
+    if (!this.snapshot) return [];
+    return unitIds.filter((id) => {
+      const u = this.snapshot!.units.find((item) => item.id === id);
+      return u && u.team === 0 && u.kind === 'villager';
+    });
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (!this.enabled) return;
+    const activeEl = document.activeElement;
+    if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')) {
+      return;
+    }
+
+    if (e.code === 'Escape') {
+      if (this.brushPower !== null) {
+        this.cancelBrushCast();
+      } else if (this.buildKind !== null) {
+        this.cancelBuildPlacement();
+      } else if (this.attackMoveMode) {
+        this.attackMoveMode = false;
+        this.updateHoverCursor(this.lastMouseClientX, this.lastMouseClientY);
+      } else {
+        this.clearSelection();
+      }
+      return;
+    }
+
+    // Attack-Move cursor mode (A)
+    if (e.code === 'KeyA' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (this.getSelectedPlayerUnitIds().length > 0 && this.buildKind === null && this.brushPower === null) {
+        this.attackMoveMode = true;
+        this.setCursorClass('cursor-attack');
+      }
+      return;
+    }
+
+    if (e.code === 'Period' || e.key === '.') {
+      e.preventDefault();
+      this.focusIdleVillager();
+      return;
+    }
+
+    if (e.code === 'Space') {
+      e.preventDefault();
+      this.focusTownCenter();
+      return;
+    }
+
+    if (e.code === 'KeyH') {
+      e.preventDefault();
+      this.focusHero();
+      return;
+    }
+
+    if (e.code === 'Delete') {
+      e.preventDefault();
+      this.sink.onCancelOrDelete?.(this.getSelection());
+      return;
+    }
+
+    // Control groups 1..5
+    const groupMatch = /^Digit([1-5])$/.exec(e.code);
+    if (groupMatch) {
+      const groupNum = Number(groupMatch[1]);
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const playerUnits = this.getSelectedPlayerUnitIds();
+        if (playerUnits.length > 0) {
+          this.controlGroups.set(groupNum, playerUnits);
+        }
+      } else {
+        e.preventDefault();
+        const ids = this.controlGroups.get(groupNum);
+        if (ids && ids.length > 0 && this.snapshot) {
+          const alive = ids.filter((id) =>
+            this.snapshot!.units.some((u) => u.id === id && u.team === 0 && u.hp > 0 && u.garrisonedInId === null),
+          );
+          this.controlGroups.set(groupNum, alive);
+          if (alive.length > 0) {
+            this.selectUnits(alive);
+            const now = performance.now();
+            if (this.lastGroupTapKey === groupNum && now - this.lastGroupTapTime < 360) {
+              let sx = 0;
+              let sz = 0;
+              let count = 0;
+              for (const id of alive) {
+                const u = this.snapshot.units.find((item) => item.id === id);
+                if (u) {
+                  sx += u.x;
+                  sz += u.z;
+                  count++;
+                }
+              }
+              if (count > 0) {
+                this.world.cameraController.focusOn(sx / count, sz / count);
+              }
+            }
+            this.lastGroupTapKey = groupNum;
+            this.lastGroupTapTime = now;
+          }
+        }
+      }
+    }
+  }
+
+  public dispose(): void {
+    this.canvas.removeEventListener('mousedown', this.onMouseDownBound);
+    window.removeEventListener('mousemove', this.onMouseMoveBound);
+    window.removeEventListener('mouseup', this.onMouseUpBound);
+    this.canvas.removeEventListener('mouseleave', this.onPointerLeaveBound);
+    window.removeEventListener('blur', this.onWindowBlurBound);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
+    window.removeEventListener('keydown', this.onKeyDownBound);
+  }
+}

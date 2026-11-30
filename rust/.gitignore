@@ -1,0 +1,5 @@
+/target/
+/raw_assets/
+/AOE3_Rust.exe
+*.pdb
+*.log

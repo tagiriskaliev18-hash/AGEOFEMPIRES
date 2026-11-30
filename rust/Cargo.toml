@@ -1,0 +1,42 @@
+[package]
+name = "aoe3_rust"
+version = "0.2.0"
+edition = "2021"
+description = "Age of Empires III: Remastered — Native Rust + Bevy PBR 3D RTS"
+
+[dependencies]
+bevy = { version = "0.16", features = [
+    "bevy_pbr",
+    "bevy_gltf",
+    "bevy_audio",
+    "bevy_ui",
+    "bevy_text",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_winit",
+    "bevy_window",
+    "bevy_asset",
+    "bevy_scene",
+    "bevy_gizmos",
+    "tonemapping_luts",
+    "png",
+    "jpeg",
+    "hdr",
+    "wav",
+    "default_font",
+] }
+rand = "0.8"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 16

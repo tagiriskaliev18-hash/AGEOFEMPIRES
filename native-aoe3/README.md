@@ -6,6 +6,7 @@
 
 Просто скачайте и запустите двойным кликом:
 - **`AGEOFEMPIRES_Demo.exe`** (в папке `native-aoe3/build/` или во вкладке **Releases** репозитория).
+- Чтобы создать ярлык **«Age of Empires III Demo»** с иконкой на Рабочем столе Windows, запустите **`native-aoe3/Create_Desktop_Shortcut.bat`** двойным кликом.
 - Зависит **только** от стандартных системных библиотек Windows (`KERNEL32.dll`, `USER32.dll`, `GDI32.dll`, `OPENGL32.dll`, `WINMM.dll`, `msvcrt.dll`).
 - Требуется любая видеокарта с поддержкой **OpenGL 3.3**.
 

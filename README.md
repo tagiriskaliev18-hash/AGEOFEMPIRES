@@ -1,4 +1,16 @@
-# wizardEPIC — Арена стихий
+# AGEOFEMPIRES — Age of Empires III: Remastered (Demo)
+
+Проект полноценной переделки **Age of Empires**. Первый этап — урезанная играбельная демо-версия в стиле **Age of Empires III: Definitive Edition** полностью в собственной реализации (`aoe3-demo/`).
+
+## Быстрый запуск демо (`aoe3-demo/`)
+
+1. Откройте [`aoe3-demo/Play_AoE3_Demo.html`](aoe3-demo/Play_AoE3_Demo.html) в любом браузере (Chrome / Edge / Firefox) **или** запустите [`aoe3-demo/Launch_AoE3_Demo.bat`](aoe3-demo/Launch_AoE3_Demo.bat) на Windows.
+2. Установка сторонних библиотек и движков не требуется — игра полностью автономна.
+3. Подробное описание механик, управления и архитектуры модулей — в [`aoe3-demo/README.md`](aoe3-demo/README.md).
+
+---
+
+## Архив предыдущего проекта: wizardEPIC — Арена стихий
 
 Third-person spell-casting sandbox with massive destruction, built on **Unreal Engine 5.8.4**.
 

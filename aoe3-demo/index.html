@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Age of Empires III: Remastered Demo — собственная колониальная RTS-реализация с Метрополией, Исследователем, Торговым путём и пороховыми сражениями." />
+  <title>Age of Empires III: Remastered — Demo</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Main 2.5D Isometric Viewport -->
+  <div id="game-viewport">
+    <canvas id="game-canvas"></canvas>
+  </div>
+
+  <!-- Title & Skirmish Setup Screen -->
+  <div id="title-screen">
+    <div class="title-panel">
+      <div class="title-crest">
+        <div class="title-eyebrow">AGEOFEMPIRES PROJECT · OWN IMPLEMENTATION</div>
+        <h1 class="title-main">AGE OF EMPIRES III: REMASTERED</h1>
+        <p class="title-sub">Урезанная играбельная демо-версия: Метрополия, Исследователь, Торговый путь, 3 Эпохи и пороховые сражения с ИИ</p>
+      </div>
+
+      <h2 class="setup-label">Выберите колониальную державу</h2>
+      <div id="civ-picker" class="civ-grid"></div>
+
+      <div class="setup-row">
+        <div class="diff-group">
+          <span class="setup-label" style="margin:0 6px 0 0;">Сложность ИИ:</span>
+          <button type="button" class="diff-btn" data-diff="easy">Лёгкий</button>
+          <button type="button" class="diff-btn selected" data-diff="medium">Средний</button>
+          <button type="button" class="diff-btn" data-diff="hard">Сложный</button>
+        </div>
+        <button type="button" id="btn-start-game" class="btn-primary-gold">⚔ В БОЙ — НАЧАТЬ СХВАТКУ</button>
+      </div>
+
+      <div class="title-features">
+        <span>⛵ Поставки из Метрополии (12 карт)</span>
+        <span>🧭 Исследователь и Сокровища</span>
+        <span>🚩 Торговый путь и Дилижанс</span>
+        <span>🎖 Залпы мушкетёров и Фальконеты</span>
+        <span>🏛 3 Эпохи и Политики</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-Game AoE III: DE HUD -->
+  <div id="hud-root" class="hidden">
+    <!-- Top-Left: Home City Flag + Age Crest -->
+    <div class="hud-top-left">
+      <button type="button" id="hc-flag-btn" class="hc-flag-btn" title="Открыть поставки из Метрополии (H)">
+        <div class="hc-flag-banner">
+          <span class="hc-flag-crest"></span>
+          <span id="hc-city-name">Лондон</span>
+        </div>
+        <div class="hc-xp-track"><div id="hc-xp-fill"></div></div>
+        <div id="hc-xp-text">0 / 280 XP</div>
+        <span id="hc-shipment-badge" class="hc-badge hidden">0</span>
+        <span id="hc-transit-badge" class="hc-transit hidden">⛵ 5с</span>
+      </button>
+
+      <div class="age-crest-box">
+        <div class="age-crest-head">
+          <span id="age-roman">I</span>
+          <span id="age-name">Эпоха открытий</span>
+        </div>
+        <div id="age-progress-wrap" class="hidden">
+          <div id="age-progress-fill"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top-Right: Telemetry & Controls -->
+    <div class="hud-top-right hud-interactive">
+      <span id="match-clock">00:00</span>
+      <button type="button" id="btn-speed" class="top-icon-btn" title="Скорость игры">1×</button>
+      <button type="button" id="btn-pause" class="top-icon-btn" title="Пауза">❚❚</button>
+      <button type="button" id="btn-sound" class="top-icon-btn" title="Звук">🔊</button>
+      <button type="button" id="btn-help" class="top-icon-btn" title="Управление и механики">?</button>
+      <button type="button" id="btn-menu" class="top-icon-btn" title="Меню схватки">☰</button>
+    </div>
+
+    <!-- Right-Side Alerts Feed -->
+    <div id="notif-feed"></div>
+
+    <!-- Bottom AoE3 Console -->
+    <div class="hud-bottom">
+      <!-- Bottom-Left: Ornate Circular Minimap + Resource Ledger -->
+      <div class="hud-bottom-left">
+        <div class="minimap-frame">
+          <canvas id="minimap-canvas" width="200" height="200"></canvas>
+        </div>
+
+        <div class="res-ledger">
+          <div class="res-row" title="Еда (охота, ягоды, мельницы)">
+            <span>🌾 Еда</span><span id="res-food">200</span>
+          </div>
+          <div class="res-row" title="Дерево (лес и ящики)">
+            <span>🪵 Дерево</span><span id="res-wood">200</span>
+          </div>
+          <div class="res-row" title="Монеты (серебряные рудники и рынок)">
+            <span>🪙 Монеты</span><span id="res-coin">100</span>
+          </div>
+          <div class="res-row" title="Население / Предел (стройте Дома)">
+            <span>👥 Насел.</span><span id="res-pop">6/10</span>
+          </div>
+          <div class="res-quick-btns">
+            <button type="button" id="btn-idle-settler" class="quick-pill" title="Найти свободного поселенца (.)">
+              ⚒ <span id="idle-count">0</span>
+            </button>
+            <button type="button" id="btn-select-explorer" class="quick-pill" title="Выбрать Исследователя (E)">
+              🧭 Герой
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom-Center: Selection Inspector -->
+      <div class="hud-selection">
+        <div class="sel-header">
+          <span id="sel-title">Британская империя</span>
+          <span id="sel-subtitle">Эпоха I</span>
+        </div>
+        <div id="sel-body"></div>
+      </div>
+
+      <!-- Bottom-Right: 4x3 Command Card -->
+      <div class="hud-commands">
+        <div id="cmd-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tooltip -->
+  <div id="hud-tooltip" class="hidden"></div>
+
+  <!-- Home City Deck Modal -->
+  <div id="hc-modal" class="modal-backdrop hidden">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="hc-modal-title" class="modal-title">Метрополия</h2>
+        <button type="button" class="modal-close" data-close-modal>✕</button>
+      </div>
+      <div id="hc-modal-sub" class="hc-sub"></div>
+      <div id="hc-deck-body"></div>
+    </div>
+  </div>
+
+  <!-- Age-Up Politician Choice Modal -->
+  <div id="age-modal" class="modal-backdrop hidden">
+    <div class="modal-panel narrow">
+      <div class="modal-header">
+        <h2 id="age-modal-title" class="modal-title">Переход в новую Эпоху</h2>
+        <button type="button" class="modal-close" data-close-modal>✕</button>
+      </div>
+      <p style="margin:0 0 14px;color:var(--parchment-muted);">Выберите политика-покровителя, чья награда прибудет к вашей Ратуше после завершения перехода:</p>
+      <div id="age-modal-body" class="pol-grid"></div>
+    </div>
+  </div>
+
+  <!-- Help & Controls Modal -->
+  <div id="help-modal" class="modal-backdrop hidden">
+    <div class="modal-panel narrow">
+      <div class="modal-header">
+        <h2 class="modal-title">Управление и особенности Age of Empires III</h2>
+        <button type="button" class="modal-close" data-close-modal>✕</button>
+      </div>
+      <ul class="help-list">
+        <li><b>ЛКМ / Рамка:</b> выбор юнитов и зданий. Двойной клик — выбрать всех видимых бойцов одного типа.</li>
+        <li><b>ПКМ:</b> умный приказ — идти, добывать ресурсы, строить, чинить, захватывать сокровище или атаковать.</li>
+        <li><b>Камера:</b> Стрелки / I-J-K-L (или WASD без выделения), <b>СКМ-перетаскивание</b>, <b>Alt+ЛКМ</b>, клик по миникарте и <b>колёсико мыши</b> для зума.</li>
+        <li><b>Метрополия (H):</b> добыча, постройки, сокровища и бои дают Опыт (XP). Накопив шкалу, отправьте бесплатную поставку войск, ящиков или Звёздного форта!</li>
+        <li><b>Без переноски ресурсов:</b> как в оригинальном AoE III, поселенцы мгновенно зачисляют добытую Еду, Дерево и Монеты.</li>
+        <li><b>Исследователь (E):</b> сражается со стражами, забирает Сокровища, строит Фактории и использует «Меткий выстрел» (<b>C</b>).</li>
+        <li><b>Горячие клавиши:</b> <b>Space</b> — Ратуша, <b>Точка (.)</b> — свободный поселенец, <b>A</b> — Атака-марш, <b>Ctrl+1..5 / 1..5</b> — отряды.</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Victory / Defeat Post-Game Ledger -->
+  <div id="end-modal" class="modal-backdrop hidden">
+    <div class="modal-panel narrow">
+      <div class="modal-header">
+        <h2 id="end-title" class="modal-title">ПОБЕДА</h2>
+      </div>
+      <p id="end-subtitle" style="margin:0;color:var(--parchment);"></p>
+      <div id="end-stats" class="end-stats-grid"></div>
+      <div class="modal-actions">
+        <button type="button" id="btn-end-menu" class="diff-btn">В меню</button>
+        <button type="button" id="btn-restart-match" class="btn-primary-gold">Сыграть ещё раз</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Game Modules (classic script order — works offline via file:// and standalone bundle!) -->
+  <script src="src/config.js"></script>
+  <script src="src/audio.js"></script>
+  <script src="src/mapgen.js"></script>
+  <script src="src/engine.js"></script>
+  <script src="src/ai.js"></script>
+  <script src="src/renderer.js"></script>
+  <script src="src/ui.js"></script>
+  <script src="src/main.js"></script>
+</body>
+</html>

@@ -1,202 +1,54 @@
 # AGEOFEMPIRES — Age of Empires III: Remastered (Native 3D `.exe` Demo)
 
-Проект полноценной переделки **Age of Empires**. Первый этап — урезанная играбельная 3D-демо в стиле **Age of Empires III: Definitive Edition**, написанная на нативном **C++20 + OpenGL 3.3 + Win32 API + WinMM** (`native-aoe3/`), **без браузера, Electron и сторонних DLL**.
+Полноценная переделка **Age of Empires**. Первый этап — урезанная играбельная 3D-демо в духе **Age of Empires III: Definitive Edition** в собственной реализации на **C++20 + OpenGL 3.3 + Win32 API + WinMM** — **без браузеров, без Electron и без сторонних DLL**.
 
-## Быстрый запуск на Windows (`.exe`)
+## Быстрый запуск на Windows
 
-1. Скачайте и запустите двойным кликом готовый файл **`AGEOFEMPIRES_Demo.exe`** (`native-aoe3/build/AGEOFEMPIRES_Demo.exe` или из раздела **Releases** на GitHub).
-2. Приложение полностью автономно (~705 КБ, зависит только от системных библиотек Windows: `KERNEL32.dll`, `USER32.dll`, `GDI32.dll`, `OPENGL32.dll`, `WINMM.dll`).
-3. Подробное описание механик, управления и сборки из исходников — в [`native-aoe3/README.md`](native-aoe3/README.md).
+1. Скачайте репозиторий или напрямую файл **[`AGEOFEMPIRES_Demo.exe`](AGEOFEMPIRES_Demo.exe)** (708 КБ, автономный 64-битный Windows-исполняемый файл).
+2. Запустите `AGEOFEMPIRES_Demo.exe` двойным кликом — дополнительных установок не требуется (используются только системные библиотеки Windows: `KERNEL32.dll`, `USER32.dll`, `GDI32.dll`, `OPENGL32.dll`, `WINMM.dll`).
+3. Чтобы создать ярлык **«Age of Empires III Demo»** с золотой иконкой на Рабочем столе Windows, запустите [`Create_Desktop_Shortcut.bat`](Create_Desktop_Shortcut.bat).
 
----
+> Требуется видеокарта с поддержкой **OpenGL 3.3**.
 
-## Архив предыдущего проекта: wizardEPIC — Арена стихий
+## Ключевые особенности демо
 
-Third-person spell-casting sandbox with massive destruction, built on **Unreal Engine 5.8.4**.
+- **Нативный 3D-движок (OpenGL 3.3 GLSL):**
+  - Объёмный 3D-рельеф Нового Света (`140×140`) с холмами, песчаными берегами, каменными бродами и торговым трактом;
+  - Карта мягких теней солнца **2048×2048** (PCF 3×3) + полусферное освещение + ACES tone mapping;
+  - Анимированный шейдер речной воды с солнечными бликами;
+  - GPU туман войны поверх 3D-рельефа;
+  - Процедурные PBR-текстуры (кирпич, фахверк, камень, доски, черепица) и многосоставные 3D-модели зданий и войск;
+  - Объёмный 3D пороховой дым, трассеры залпов, параболические ядра Фальконета, разлетающиеся обломки зданий;
+  - Встроенный кириллический шрифт (`src/font_atlas.hpp`) и нативный HUD с круглой миникартой;
+  - Процедурный PCM-синтезатор звука (`winmm.dll` `waveOut`).
+- **Фирменные механики Age of Empires III:**
+  - **3 державы:** **Британия** (Усадьбы создают бесплатного Поселенца), **Франция** (ускоренные Поселенцы и сильные Гусары), **Испания** (+25% XP и сильный Исследователь);
+  - **Метрополия (`H`):** 12 карт поставок на 3 Эпохи (отряды, ящики ресурсов, приток дерева, 2 Фальконета, Звёздный форт);
+  - **Исследователь (`E`) и Сокровища:** охраняемые клады, навык «Меткий выстрел» (`C`), ранение вместо гибели и выкуп в Ратуше;
+  - **Торговый путь и Дилижанс:** Фактории с переключением поставок (Опыт / Еда / Дерево / Монеты);
+  - **3 Эпохи и выбор Политиков**, мгновенный сбор Еды/Дерева/Монет без переноски, ополчение Ратуши, рынок, улучшения и ИИ-противник (3 уровня сложности).
 
-Cast four elemental spells — **Fire**, **Earth**, **Wind**, **Lightning** — and demolish an arena full of destructible structures, props, and crystal targets. Everything is procedurally generated and data-driven.
+## Управление
 
-![UE 5.8](https://img.shields.io/badge/Unreal_Engine-5.8.4-313131?logo=unrealengine)
-![C++](https://img.shields.io/badge/C++-20-00599C?logo=cplusplus)
-![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python)
+- **ЛКМ / Рамка:** выбор отряда (двойной клик — все видимые юниты этого типа).
+- **ПКМ:** идти, собирать ресурсы, строить, чинить, брать сокровище или атаковать.
+- **3D-камера:** Стрелки / `I-J-K-L` / `СКМ` / `Alt+ЛКМ` — панорама; **`Z` / `X`** или кнопки **`< >`** — вращение 3D-камеры; **колёсико мыши** — 3D-зум.
+- **Горячие клавиши:** `H` — Метрополия, `Space` — Ратуша, `.` — свободный Поселенец, `E` — Исследователь, `C` — Меткий выстрел, `A` — Атака-марш, `Ctrl+1..5` / `1..5` — отряды.
 
----
+## Структура проекта и сборка
 
-## 🏗️ Project Structure
-
-```
-wizardEPIC/
-├── Config/                         # UE project configs
-├── Content/                        # UE content (imported by Forge)
-│   └── Wizard/                     # Generated game content
-├── Source/WizardEPIC/              # C++ game module
-│   ├── Public/                     # Headers (types, classes)
-│   └── Private/                    # Implementation
-├── Scripts/forge/                  # Content generation pipeline
-│   ├── contract.py                 # Shared asset names & data contract
-│   ├── offline_forge.py            # Offline asset generator (Python stdlib)
-│   ├── ue_forge.py                 # UE editor import & level assembly
-│   └── Generated/                  # Output (textures, audio, meshes, layout)
-├── Run_Forge.bat                   # One-click: generate + import assets
-├── Play_WizardEPIC.bat             # One-click: launch the game
-├── wizardEPIC.uproject             # UE project file
-└── README.md                       # This file
-```
-
----
-
-## 🔧 Prerequisites
-
-| Tool | Version | Notes |
-|------|---------|-------|
-| Unreal Engine | **5.8.4** | Installed at `C:\Program Files\Epic Games\UE_5.8` |
-| Visual Studio / Build Tools | 2022+ | C++20, Windows SDK |
-| Python | **3.10+** | For the content forge (stdlib only — no pip packages) |
-
-Python is detected automatically from `uv` or system PATH.
-
----
-
-## 🚀 Build & Run (Step by Step)
-
-### 1. Generate C++ project files
-
-```bat
-cd C:\Users\user\Desktop\wizardEPIC
-"C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\DotNET\UnrealBuildTool\UnrealBuildTool.exe" ^
-  -projectfiles -project="%CD%\wizardEPIC.uproject" -game -rocket -progress
+```text
+AGEOFEMPIRES/
+├── AGEOFEMPIRES_Demo.exe       # Готовый автономный Windows x64 .exe
+├── Create_Desktop_Shortcut.bat # Создание ярлыка на Рабочем столе Windows
+├── CMakeLists.txt              # CMake-конфигурация (Windows / Linux)
+├── build.sh                    # Сборка Windows .exe (MinGW-w64) и Linux-бинарника
+├── src/                        # Исходный код C++20 + OpenGL 3.3 + Win32 + WinMM
+├── res/                        # Иконка и ресурсы Windows .exe
+└── tools/bake_font.py          # Генератор встроенного кириллического шрифта
 ```
 
-Or open the `.uproject` in the editor — it generates project files automatically.
-
-### 2. Build C++ module
-
-```bat
-"C:\Program Files\Epic Games\UE_5.8\Engine\Build\BatchFiles\Build.bat" ^
-  WizardEPICEditor Win64 Development "%CD%\wizardEPIC.uproject" -waitmutex
+Сборка из исходников (Linux с MinGW-w64):
+```bash
+bash build.sh
 ```
-
-### 3. Generate & import content (Forge)
-
-```bat
-Run_Forge.bat
-```
-
-This runs two stages:
-1. **`offline_forge.py`** — Generates ~200 assets (textures, audio, meshes, fracture pieces) into `Scripts/forge/Generated/` using pure Python (no packages needed).
-2. **`ue_forge.py`** — Imports everything into the UE editor, creates materials, spell DataAssets, destructible definitions, and assembles the arena level `L_Arena`.
-
-> **Note:** The script waits for any running C++ build (`UnrealBuildTool.exe`) before launching the editor (8 GB RAM machine constraint).
-
-### 4. Play!
-
-```bat
-Play_WizardEPIC.bat
-```
-
-Or open the project in the editor and press **Play**.
-
----
-
-## 🎮 Controls
-
-| Input | Action |
-|-------|--------|
-| `1` / `2` / `3` / `4` | Select spell: Fire / Earth / Wind / Lightning |
-| Mouse Wheel | Cycle spells |
-| **LMB** (tap) | Cast spell |
-| **LMB** (hold) | Charge spell (bigger blast at release) |
-| `Shift` | Sprint |
-| **RMB** / `Q` | Dash |
-| `Space` | Jump |
-| `R` | Reset arena (restore all structures) |
-| `H` | Toggle hint overlays |
-| `Tab` | Toggle mouse capture |
-
----
-
-## ⚡ Spell System
-
-| Spell | Element | Delivery | Description |
-|-------|---------|----------|-------------|
-| **Fireball** | Fire 🔥 | Projectile | Fast projectile that detonates on contact |
-| **Earthen Wedge** | Earth 🪨 | Ground Line | Pillars erupt from the ground in a line |
-| **Storm's Echo** | Wind 💨 | Cone | Short-range directional gust |
-| **Lightning** | Lightning ⚡ | Strike | Instant bolt strikes at the aim point |
-
-Each spell has:
-- **Tap cast** — instant at base power
-- **Charged cast** — hold LMB for up to 2.5× power, radius, and FX
-- **Cooldown** — per-spell timer
-- **Material multipliers** — different elements are more/less effective against different materials
-
----
-
-## 💥 Destruction System
-
-- **Structures** (walls, pillars, arches, towers) have individually simulated fracture pieces with a support graph
-- **Progressive collapse** — breaking a support piece causes pieces above it to fall in a staggered cascade
-- **Breakable props** (pots, crates, barrels, rocks, trees) shatter into debris
-- **Crystal targets** — 15 glowing crystals worth bonus points, respawn after 22 seconds
-- **Scoring** — points per broken piece, combo multiplier for rapid destruction, collapse bonuses
-
----
-
-## 🔨 Content Forge Pipeline
-
-The forge is a two-stage pipeline that generates all game content procedurally:
-
-### Stage 1: `offline_forge.py` (runs on any machine)
-
-Uses **only Python stdlib** (no numpy, no Pillow):
-- 11 FX sprite textures (smoke, dust, sparks, runes...)
-- 6 environment textures (ground, rock, sandstone, wood, crystal)
-- 4 spell icon textures (256×256 with element glyphs)
-- 7 FX meshes (quad, sphere, ring, pillar, bolt, chip, shard)
-- 8 environment meshes (terrain bowl, cliff ring, grass, bushes, ruins)
-- 15 destructible shapes × 4–20 Voronoi fracture pieces each
-- 22 sound effects (spells, breaks, UI) + ambient loop
-- `layout.json` — complete arena layout data
-
-### Stage 2: `ue_forge.py` (runs inside UE editor)
-
-- Imports all generated assets into `/Game/Wizard/`
-- Creates 30+ materials (environment, FX, UI, decals)
-- Creates 4 `USpellDataAsset` instances with full tuning
-- Creates 15 `UDestructibleDefinition` DataAssets with piece data
-- Assembles the arena level with lighting, terrain, structures, props, crystals, vegetation
-
-### Re-running the forge
-
-```bat
-Run_Forge.bat
-```
-
-It's safe to re-run — all assets are overwritten/updated.
-
----
-
-## 📂 Data Contract
-
-The single source of truth for all shared asset names is:
-- **C++ side:** `Source/WizardEPIC/Public/WizardTypes.h` → `namespace WizardPaths`
-- **Python side:** `Scripts/forge/contract.py`
-- **Documentation:** `.sdd/api/CONTENT_CONTRACT.md`
-
-All C++ code loads assets by soft path — missing content logs a warning but doesn't crash.
-
----
-
-## 📋 .gitignore Notes
-
-The following are **excluded** from version control:
-- `Binaries/`, `Intermediate/`, `DerivedDataCache/`, `Saved/`, `Build/` — UE build output
-- `.sdd/` — orchestration scratch workspace
-- `Scripts/forge/Generated/` — regenerated by `offline_forge.py`
-- `.vs/`, `*.sln`, `*.pdb` — IDE/build files
-
----
-
-## 📜 License
-
-Private project. All rights reserved.

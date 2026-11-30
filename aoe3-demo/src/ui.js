@@ -79,6 +79,16 @@ window.AOE3 = window.AOE3 || {};
     _bindStaticButtons() {
       const el = this.el;
       el.hcBtn.addEventListener('click', () => this.toggleHomeCity());
+      const camL = document.getElementById('btn-cam-left');
+      const camR = document.getElementById('btn-cam-right');
+      if (camL) camL.addEventListener('click', () => {
+        if (this.app.renderer) this.app.renderer.rotateCamera(Math.PI / 6);
+        NS.sound.play('click');
+      });
+      if (camR) camR.addEventListener('click', () => {
+        if (this.app.renderer) this.app.renderer.rotateCamera(-Math.PI / 6);
+        NS.sound.play('click');
+      });
       el.speedBtn.addEventListener('click', () => {
         const eng = this.app.engine;
         if (!eng) return;

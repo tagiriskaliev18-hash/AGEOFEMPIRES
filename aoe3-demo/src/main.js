@@ -49,9 +49,12 @@ window.AOE3 = window.AOE3 || {};
       this.crackshotMode = false;
       this.controlGroups = {};
 
+      if (this.renderer && this.renderer.dispose) {
+        this.renderer.dispose();
+      }
       this.engine = new NS.GameEngine(opts);
       this.ai = new NS.SkirmishAI(this.engine, 1);
-      this.renderer = new NS.IsometricRenderer(this.canvas, this.minimapCanvas, this.engine);
+      this.renderer = new NS.Renderer3D(this.canvas, this.minimapCanvas, this.engine);
 
       this.engine.onGameOver = (winner) => this.hud.showGameOver(winner);
 
@@ -623,6 +626,10 @@ window.AOE3 = window.AOE3 || {};
     // -------------------------------------------------------------------------
     _updateCamera(dt) {
       if (!this.renderer || this.hud.hcOpen || this.hud.ageModalOpen || this.hud.helpOpen) return;
+      // Smooth 3D camera orbit with Z / X keys
+      if (this.keys.has('KeyZ')) this.renderer.rotateCamera(1.55 * dt);
+      if (this.keys.has('KeyX')) this.renderer.rotateCamera(-1.55 * dt);
+
       const panSpeed = (22 / this.renderer.zoom) * dt;
       let sx = 0, sy = 0;
       if (this.keys.has('ArrowLeft') || this.keys.has('KeyJ')) sx -= 1;
@@ -630,7 +637,6 @@ window.AOE3 = window.AOE3 || {};
       if (this.keys.has('ArrowUp') || this.keys.has('KeyI')) sy -= 1;
       if (this.keys.has('ArrowDown') || this.keys.has('KeyK')) sy += 1;
 
-      // Also support WASD camera pan when nothing is selected or Shift not blocking
       const hasSel = this.getSelectedUnits().length > 0 || this.getSelectedBuildings().length > 0;
       if (!hasSel) {
         if (this.keys.has('KeyA')) sx -= 1;
@@ -640,11 +646,14 @@ window.AOE3 = window.AOE3 || {};
       }
 
       if (sx !== 0 || sy !== 0) {
-        // Convert screen-axis pan to isometric world axes cleanly
-        const wx = (sx + sy) * panSpeed * 0.72;
-        const wy = (sy - sx) * panSpeed * 0.72;
-        this.renderer.camX += wx;
-        this.renderer.camY += wy;
+        // Align screen pan cleanly with current 3D camera yaw angle!
+        const yaw = this.renderer.camYaw || Math.PI * 0.25;
+        const fwdX = Math.cos(yaw);
+        const fwdY = -Math.sin(yaw);
+        const rightX = Math.sin(yaw);
+        const rightY = Math.cos(yaw);
+        this.renderer.camX += (rightX * sx - fwdX * sy) * panSpeed;
+        this.renderer.camY += (rightY * sx - fwdY * sy) * panSpeed;
         this.renderer.clampCamera();
       }
     }

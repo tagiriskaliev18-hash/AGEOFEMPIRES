@@ -8,9 +8,10 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <!-- Main 2.5D Isometric Viewport -->
+  <!-- Main Full 3D WebGL Viewport + 2D Tactical Overlay -->
   <div id="game-viewport">
     <canvas id="game-canvas"></canvas>
+    <canvas id="overlay-canvas"></canvas>
   </div>
 
   <!-- Title & Skirmish Setup Screen -->
@@ -74,6 +75,8 @@
     <!-- Top-Right: Telemetry & Controls -->
     <div class="hud-top-right hud-interactive">
       <span id="match-clock">00:00</span>
+      <button type="button" id="btn-cam-left" class="top-icon-btn" title="Повернуть 3D камеру влево (Z)">⟲</button>
+      <button type="button" id="btn-cam-right" class="top-icon-btn" title="Повернуть 3D камеру вправо (X)">⟳</button>
       <button type="button" id="btn-speed" class="top-icon-btn" title="Скорость игры">1×</button>
       <button type="button" id="btn-pause" class="top-icon-btn" title="Пауза">❚❚</button>
       <button type="button" id="btn-sound" class="top-icon-btn" title="Звук">🔊</button>
@@ -169,7 +172,7 @@
       <ul class="help-list">
         <li><b>ЛКМ / Рамка:</b> выбор юнитов и зданий. Двойной клик — выбрать всех видимых бойцов одного типа.</li>
         <li><b>ПКМ:</b> умный приказ — идти, добывать ресурсы, строить, чинить, захватывать сокровище или атаковать.</li>
-        <li><b>Камера:</b> Стрелки / I-J-K-L (или WASD без выделения), <b>СКМ-перетаскивание</b>, <b>Alt+ЛКМ</b>, клик по миникарте и <b>колёсико мыши</b> для зума.</li>
+        <li><b>3D Камера:</b> Стрелки / I-J-K-L (или WASD без выделения), <b>СКМ</b> / <b>Alt+ЛКМ</b> — панорама, <b>Z / X</b> (или кнопки <b>⟲ ⟳</b>) — вращение 3D-камеры, <b>колёсико мыши</b> — 3D зум.</li>
         <li><b>Метрополия (H):</b> добыча, постройки, сокровища и бои дают Опыт (XP). Накопив шкалу, отправьте бесплатную поставку войск, ящиков или Звёздного форта!</li>
         <li><b>Без переноски ресурсов:</b> как в оригинальном AoE III, поселенцы мгновенно зачисляют добытую Еду, Дерево и Монеты.</li>
         <li><b>Исследователь (E):</b> сражается со стражами, забирает Сокровища, строит Фактории и использует «Меткий выстрел» (<b>C</b>).</li>
@@ -193,7 +196,8 @@
     </div>
   </div>
 
-  <!-- Game Modules (classic script order — works offline via file:// and standalone bundle!) -->
+  <!-- Three.js 3D Engine + Game Modules (works 100% offline via file:// and standalone bundle!) -->
+  <script src="vendor/three.min.js"></script>
   <script src="src/config.js"></script>
   <script src="src/audio.js"></script>
   <script src="src/mapgen.js"></script>

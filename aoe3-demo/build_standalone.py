@@ -22,7 +22,7 @@ def build(output_path: pathlib.Path) -> str:
         js = js.replace("</script>", "<\\/script>")
         return f"<script>\n{js}\n</script>"
 
-    html = re.sub(r'<script src="(src/[^"]+)"></script>', inline_script, html)
+    html = re.sub(r'<script src="((?:vendor|src)/[^"]+)"></script>', inline_script, html)
     output_path.write_text(html, encoding="utf-8")
     return html
 

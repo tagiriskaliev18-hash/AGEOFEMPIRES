@@ -3,7 +3,7 @@ import type { BuildingEntity, FogState, TeamId, UnitEntity } from '../data/types
 import { UNITS } from '../data/units.ts';
 import type { MapData } from './mapGen.ts';
 
-const ALL_TEAMS: readonly TeamId[] = [0, 1, 2, 3, 4, 5, 6, 7];
+const ALL_TEAMS: readonly TeamId[] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 export class FogOfWar {
   public readonly gridSize: number;

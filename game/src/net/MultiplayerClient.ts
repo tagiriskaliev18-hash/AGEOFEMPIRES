@@ -35,6 +35,12 @@ export type NetCommand =
   | { type: 'queue_age_up'; buildingId: number; ageTechId: AgeTechId }
   | { type: 'cancel_queue'; buildingId: number; index: number }
   | { type: 'cancel_building'; buildingId: number }
+  | { type: 'demolish_building'; buildingId: number }
+  | { type: 'toggle_gate_lock'; buildingId: number }
+  | { type: 'convert_wall_to_gate'; wallBuildingId: number }
+  | { type: 'accept_peasant_quest'; questId: number }
+  | { type: 'decline_peasant_quest'; questId: number }
+  | { type: 'pray_at_altar'; buildingId: number }
   | { type: 'market_trade'; action: 'buy' | 'sell'; kind: 'wood' | 'food' | 'stone' }
   | { type: 'set_stance'; unitIds: number[]; stance: UnitStance }
   | { type: 'set_formation'; unitIds: number[]; formation: FormationKind }
@@ -67,6 +73,7 @@ export interface CompactStateSync {
   solarSuns: SimSnapshot['solarSuns'];
   samuraiQuest: SimSnapshot['samuraiQuest'];
   edoiaQuest: SimSnapshot['edoiaQuest'];
+  peasantQuests: SimSnapshot['peasantQuests'];
   sunmoPeaceTimer: number;
   activeDialog: SimSnapshot['activeDialog'];
   resourceDeltas: CompactResourceDelta[];
@@ -330,6 +337,7 @@ export class MultiplayerSession {
       solarSuns: snapshot.solarSuns,
       samuraiQuest: snapshot.samuraiQuest,
       edoiaQuest: snapshot.edoiaQuest,
+      peasantQuests: snapshot.peasantQuests,
       sunmoPeaceTimer: snapshot.sunmoPeaceTimer,
       activeDialog: snapshot.activeDialog,
       resourceDeltas,

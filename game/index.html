@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ŌKAMI: Эпоха Сёгуната</title>
+    <meta name="theme-color" content="#14100d" />
+    <link rel="icon" type="image/x-icon" href="./favicon.ico?v=3" />
+    <link rel="icon" type="image/png" sizes="256x256" href="./assets/ui/app-icon-256.png?v=3" />
+    <link rel="apple-touch-icon" sizes="512x512" href="./assets/ui/app-icon-512.png?v=3" />
+    <link rel="manifest" href="./manifest.webmanifest" />
     <style>
       @font-face {
         font-family: 'GeorgiaLocal';
@@ -198,6 +203,7 @@
         <p id="quest-dialog-body" class="quest-dialog-body"></p>
         <div class="quest-dialog-actions">
           <button id="btn-quest-dialog-focus" class="menu-secondary-btn" type="button" hidden>📍 Показать на карте</button>
+          <button id="btn-quest-dialog-accept" class="menu-primary-btn gold-cta-btn" type="button" hidden>Помочь</button>
           <button id="btn-quest-dialog-ok" class="gold-cta-btn" type="button">Понятно · 承知</button>
         </div>
       </div>
@@ -461,41 +467,99 @@
       <div id="tt-stats" class="tt-stats" hidden></div>
     </div>
 
-    <!-- Loading Screen Overlay: Unfurled Washi Scroll + Rotating Ensō -->
+    <!-- Loading Screen Overlay: Panoramic Azuchi-Momoyama Byōbu & Emakimono Dock -->
     <div id="loading-screen" class="overlay-backdrop loading-backdrop">
-      <div class="scroll-shell loading-scroll-shell">
-        <div class="scroll-roller scroll-roller-top" aria-hidden="true">
-          <span class="roller-cap"></span>
-          <span class="roller-rod"></span>
-          <span class="roller-cap"></span>
+      <div class="loading-artwork" style="background-image: url('./assets/ui/loading-bg.png');" aria-hidden="true"></div>
+      <div class="loading-vignette" aria-hidden="true"></div>
+      <div class="loading-gold-frame" aria-hidden="true"></div>
+      <div class="loading-petals" aria-hidden="true">
+        <span class="loading-petal lp-1"></span>
+        <span class="loading-petal lp-2"></span>
+        <span class="loading-petal lp-3"></span>
+        <span class="loading-petal lp-4"></span>
+        <span class="loading-petal lp-5"></span>
+        <span class="loading-petal lp-6"></span>
+        <span class="loading-petal lp-7"></span>
+        <span class="loading-petal lp-8"></span>
+      </div>
+      <div class="loading-top-crest">
+        <span class="hanko-stamp loading-hanko">大神</span>
+        <div class="loading-crest-text">
+          <span class="loading-crest-brand">ŌKAMI</span>
+          <span class="loading-crest-sub">Эпоха Сёгуната</span>
         </div>
-        <div class="loading-card washi-scroll-card">
-          <div class="loading-sun-bg" aria-hidden="true"></div>
-          <div class="okami-crest-row loading-crest-row">
-            <div class="enso-emblem" aria-hidden="true">
-              <svg class="enso-svg" viewBox="0 0 120 120">
-                <circle class="enso-gold-ring" cx="60" cy="60" r="50" fill="none" stroke="#d9a438" stroke-width="3.5" stroke-dasharray="240 40" stroke-linecap="round" />
-                <path class="enso-ink-stroke" d="M 60 12 A 48 48 0 1 1 24 91" fill="none" stroke="#15110f" stroke-width="8" stroke-linecap="round" />
-                <path d="M 62 12 A 48 48 0 0 1 94 26" fill="none" stroke="#c92b1d" stroke-width="3.5" stroke-linecap="round" />
+      </div>
+      <div class="loading-bottom-dock">
+        <div class="loading-dock-inner">
+          <div class="loading-dock-main">
+            <div class="loading-enso-wrap">
+              <svg class="loading-enso-svg" viewBox="0 0 120 120" aria-hidden="true">
+                <circle class="loading-enso-gold-ring" cx="60" cy="60" r="50" fill="none" stroke="#d9a438" stroke-width="2.5" stroke-dasharray="235 45" stroke-linecap="round" />
+                <path class="loading-enso-ink-stroke" d="M 60 12 A 48 48 0 1 1 24 91" fill="none" stroke="#f5ebd3" stroke-width="6.5" stroke-linecap="round" />
+                <path d="M 62 12 A 48 48 0 0 1 94 26" fill="none" stroke="#e33d2c" stroke-width="3.2" stroke-linecap="round" />
               </svg>
-              <span class="sun-disc-crest loading-sun-disc">☀</span>
+              <span id="loading-pct" class="loading-pct">0%</span>
             </div>
-            <span class="hanko-stamp">大神</span>
+            <div class="loading-dock-copy">
+              <div class="loading-tip-header">СВИТОК МУДРОСТИ · 兵法</div>
+              <p id="loading-tip" class="loading-tip">
+                Помощь мирным жителям и молитва у Алтаря ведут к пути Кицунэ, а тёмные жертвы — к пути Они.
+              </p>
+              <div id="loading-label" class="loading-label">Растирание туши и натяжение свитков васи...</div>
+            </div>
           </div>
-          <h1 class="loading-title">ŌKAMI: ЭПОХА СЁГУНАТА</h1>
-          <p class="loading-sub">«Точим катаны и растираем тушь суми-э...»</p>
           <div class="loading-track">
-            <div id="loading-bar-fill" class="loading-fill" style="width: 0%"></div>
+            <div id="loading-bar-fill" class="loading-fill" style="width: 0%">
+              <span class="loading-brush-tip" aria-hidden="true"></span>
+            </div>
           </div>
-          <div id="loading-label" class="loading-label">Растирание туши и натяжение свитков васи...</div>
-        </div>
-        <div class="scroll-roller scroll-roller-bottom" aria-hidden="true">
-          <span class="roller-cap"></span>
-          <span class="roller-rod"></span>
-          <span class="roller-cap"></span>
         </div>
       </div>
     </div>
+
+    <!-- Cinematic Japanese Opening Splash Screen (Emakimono / Byōbu) -->
+    <section id="intro-splash" class="intro-splash" hidden aria-label="Начальная заставка ŌKAMI: Эпоха Сёгуната">
+      <div class="intro-bg" style="background-image: url('./assets/ui/intro-splash.png');" aria-hidden="true"></div>
+      <div class="intro-sun-rays" aria-hidden="true"></div>
+      <div class="intro-vignette" aria-hidden="true"></div>
+      <div class="intro-petals" aria-hidden="true">
+        <span class="intro-petal ip-1"></span>
+        <span class="intro-petal ip-2"></span>
+        <span class="intro-petal ip-3"></span>
+        <span class="intro-petal ip-4"></span>
+        <span class="intro-petal ip-5"></span>
+        <span class="intro-petal ip-6"></span>
+        <span class="intro-petal ip-7"></span>
+        <span class="intro-petal ip-8"></span>
+        <span class="intro-petal ip-9"></span>
+        <span class="intro-petal ip-10"></span>
+        <span class="intro-petal ip-11"></span>
+        <span class="intro-petal ip-12"></span>
+        <span class="intro-petal ip-13"></span>
+        <span class="intro-petal ip-14"></span>
+      </div>
+
+      <div class="intro-center">
+        <div class="intro-banner">
+          <div class="intro-banner-glow" aria-hidden="true"></div>
+          <div class="intro-crest-row">
+            <div class="intro-rising-sun" aria-hidden="true">
+              <span class="intro-sun-core">☀</span>
+            </div>
+            <div class="intro-hanko-seal" title="Печать Аматэрасу — Оками">大神</div>
+          </div>
+          <h1 class="intro-title">ŌKAMI: ЭПОХА СЁГУНАТА</h1>
+          <p class="intro-subtitle">大神 · 戦国絵巻 — «Хроники Солнца, Туши и Стали»</p>
+          <div class="intro-brush-line" aria-hidden="true">
+            <span class="intro-brush-stroke"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="intro-prompt">
+        <span class="intro-prompt-pill">Нажмите любую клавишу или кликните, чтобы войти · 押して開始</span>
+      </div>
+    </section>
 
     <!-- Main Menu Overlay: Iconic Japanese Kakejiku Hanging Scroll + Sakura Petals -->
     <div id="main-menu-overlay" class="overlay-backdrop main-menu-backdrop" hidden>
@@ -872,8 +936,8 @@
                 </div>
                 <div class="karma-tier-row" data-side="oni" data-tier="400">
                   <div class="kt-plaque">
-                    <div class="kt-head"><span class="kt-mark">400</span><span class="kt-title">+30% урон и ярость Они</span><span class="kt-check">✓</span></div>
-                    <div class="kt-sub">Кровавая мощь · отключается ниже 400</div>
+                    <div class="kt-head"><span class="kt-mark">400</span><span class="kt-title">+35% урон ТОЛЬКО у демонов</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Кровавая мощь действует только на демонов · блок &lt;400</div>
                   </div>
                   <span class="kt-connector"></span>
                 </div>
@@ -886,8 +950,8 @@
                 </div>
                 <div class="karma-tier-row" data-side="oni" data-tier="200">
                   <div class="kt-plaque">
-                    <div class="kt-head"><span class="kt-mark">200</span><span class="kt-title">Печать Войны Они</span><span class="kt-check">✓</span></div>
-                    <div class="kt-sub">Усиленный натиск клана · блок ниже 200</div>
+                    <div class="kt-head"><span class="kt-mark">200</span><span class="kt-title">Казармы Демонов (鬼兵舎)</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Открывает постройку Казарм Демонов и +15% урона демонам · блок &lt;200</div>
                   </div>
                   <span class="kt-connector"></span>
                 </div>
@@ -920,10 +984,10 @@
 
         <footer class="karma-rules-strip">
           <div>
-            <strong>🦊 Как растить Кицунэ:</strong> выполнение квестов долины (+100..+120), постройка Святилищ Дзиндзя (+35), найм Сохэев/Ямабуси (+15) и Дзумамото (+50).
+            <strong>🦊 Как растить Кицунэ:</strong> выполнение квестов долины (+100..+120), помощь мирным хуторам (+28..+38 Кицунэ), молитва на Алтаре (+24..30 Кицунэ), постройка Святилищ Дзиндзя (+35), найм Сохэев/Ямабуси (+15) и Дзумамото (+50).
           </div>
           <div>
-            <strong>👹 Как растить Они:</strong> убийство вражеских крестьян (+18), призыв Демона Онидзюцу (+55) и жестокая война.
+            <strong>👹 Как растить Они:</strong> убийство вражеских крестьян (+18), разбой и убийство мирных жителей или разграбление построек их хуторов (+10..+18 Они / −Кицунэ), постройка Казарм Демонов (+20 Они), призыв демонов (+6 Они) и Демона Онидзюцу (+55).
           </div>
           <div>
             <strong>⚖ Кара отступничества:</strong> рост одной шкалы снижает другую. При падении ниже рубежа дары изымаются обратно (ресурсы — вплоть до отрицательного долга, отряды — переходят врагу).

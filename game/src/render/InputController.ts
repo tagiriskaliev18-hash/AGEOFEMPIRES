@@ -40,6 +40,7 @@ export interface InputCommandSink {
   onPlaceWallLine?: (segments: Array<{ x: number; z: number; rotation: number }>) => boolean;
   canPlaceBuilding?: (kind: BuildingKind, x: number, z: number) => boolean;
   onCancelOrDelete?: (selection: SelectionTarget) => void;
+  onDemolishBuilding?: (buildingId: number) => void;
   onBuildModeChanged?: (kind: BuildingKind | null) => void;
   onCastBrushPower?: (power: BrushPowerId, x: number, z: number) => boolean | void;
   onBrushModeChanged?: (power: BrushPowerId | null) => void;
@@ -74,6 +75,7 @@ export class InputController {
   private isDraggingWall = false;
   private wallDragStart: { x: number; z: number } | null = null;
   private wallManualRotation = 0;
+  private lastSnapWallId: number | null = null;
   private wallPreviewSegments: Array<{ x: number; z: number; rotation: number; valid: boolean }> = [];
   private brushPower: BrushPowerId | null = null;
   private attackMoveMode = false;
@@ -195,7 +197,8 @@ export class InputController {
     this.attackMoveMode = false;
     this.world.setHoveredTarget(null);
     this.buildKind = kind;
-    this.world.cameraController.setRotationKeysLocked(kind === 'wall');
+    this.lastSnapWallId = null;
+    this.world.cameraController.setRotationKeysLocked(kind === 'wall' || kind === 'gate');
     this.sink.onBuildModeChanged?.(kind);
     this.setCursorClass('cursor-build');
     this.updateBuildGhostAtCursor();
@@ -206,6 +209,7 @@ export class InputController {
     this.buildKind = null;
     this.isDraggingWall = false;
     this.wallDragStart = null;
+    this.lastSnapWallId = null;
     this.wallPreviewSegments = [];
     this.world.setBuildGhost(null);
     this.world.setWallLineGhost(null);
@@ -330,6 +334,7 @@ export class InputController {
   }
 
   private emitSelection(): void {
+    this.world.setSelectedResourceId(this.selectedResourceId);
     this.sink.onSelectionChanged?.(this.getSelection());
   }
 
@@ -362,15 +367,17 @@ export class InputController {
         const wp = this.world.screenToWorld(ndc.x, ndc.y);
         if (wp) {
           if (this.buildKind === 'wall') {
-            const snapped = this.snapWallPoint(wp.x, wp.z);
+            const snapped = this.snapWallPoint(wp.x, wp.z, 'wall');
             this.isDraggingWall = true;
             this.wallDragStart = snapped;
             this.updateWallDragPreview(snapped.x, snapped.z);
             return;
           }
-          const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding(this.buildKind, wp.x, wp.z) : true;
+          const placePos = this.buildKind === 'gate' ? this.snapWallPoint(wp.x, wp.z, 'gate') : wp;
+          const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding(this.buildKind, placePos.x, placePos.z) : true;
           if (valid) {
-            const placed = this.sink.onPlaceBuilding ? this.sink.onPlaceBuilding(this.buildKind, wp.x, wp.z, 0) : true;
+            const rot = this.buildKind === 'gate' ? this.wallManualRotation : 0;
+            const placed = this.sink.onPlaceBuilding ? this.sink.onPlaceBuilding(this.buildKind, placePos.x, placePos.z, rot) : true;
             if (placed && !e.shiftKey) {
               this.cancelBuildPlacement();
             }
@@ -602,6 +609,22 @@ export class InputController {
     }
   }
 
+  private isUnitAirborne(u: UnitEntity): boolean {
+    return (
+      (u.kind === 'hero_shiro' && (u.flyingTimer ?? 0) > 0 && (u.shiroDismountedTimer ?? 0) <= 0) ||
+      u.kind === 'kansai_dragon'
+    );
+  }
+
+  private filterAirCapableAttackers(unitIds: number[]): number[] {
+    return unitIds.filter((id) => {
+      const uu = this.snapshot?.units.find((u) => u.id === id);
+      if (!uu) return false;
+      const st = UNITS[uu.kind];
+      return Boolean(st.projectileKind) || st.range > 3.6;
+    });
+  }
+
   private issueAttackMoveOrTarget(ndcX: number, ndcY: number): void {
     const unitIds = this.getSelectedPlayerUnitIds();
     if (unitIds.length === 0) return;
@@ -622,6 +645,16 @@ export class InputController {
         }
         if ((this.snapshot?.sunmoPeaceTimer ?? 0) > 0) {
           this.sink.onBlockedActionHint?.('Дар Суньмо: атаки по войскам запрещены во время перемирия!');
+          return;
+        }
+        if (this.isUnitAirborne(target)) {
+          const rangedIds = this.filterAirCapableAttackers(unitIds);
+          if (rangedIds.length === 0) {
+            this.sink.onBlockedActionHint?.('Дракон в небе! В полёте его могут атаковать только стрелки и дальний бой!');
+            return;
+          }
+          this.sink.onAttackUnit?.(rangedIds, target.id);
+          this.world.vfx.spawnAttackMarker(target.x, target.y, target.z);
           return;
         }
         this.sink.onAttackUnit?.(unitIds, target.id);
@@ -697,6 +730,16 @@ export class InputController {
             this.sink.onBlockedActionHint?.('Дар Суньмо активен: атаковать юнитов нельзя! (Охота на зверей открыта)');
             return;
           }
+          if (this.isUnitAirborne(targetUnit)) {
+            const rangedIds = this.filterAirCapableAttackers(playerUnitIds);
+            if (rangedIds.length === 0) {
+              this.sink.onBlockedActionHint?.('Дракон в небе! В полёте его могут атаковать только стрелки и дальний бой!');
+              return;
+            }
+            this.sink.onAttackUnit?.(rangedIds, targetUnit.id);
+            this.world.vfx.spawnAttackMarker(targetUnit.x, targetUnit.y, targetUnit.z);
+            return;
+          }
           this.sink.onAttackUnit?.(playerUnitIds, targetUnit.id);
           this.world.vfx.spawnAttackMarker(targetUnit.x, targetUnit.y, targetUnit.z);
           return;
@@ -737,6 +780,7 @@ export class InputController {
           const villagers = this.filterVillagers(playerUnitIds);
           if (villagers.length > 0) {
             this.sink.onGatherResource?.(villagers, res.id);
+            this.world.flashResourceHighlight(res.id);
             this.world.vfx.spawnMoveMarker(res.x, res.y, res.z);
             return;
           }
@@ -778,6 +822,7 @@ export class InputController {
 
     if (b.kind === 'farm' && b.isConstructed && (b.foodRemaining ?? 0) > 0 && villagers.length > 0) {
       this.sink.onWorkFarm?.(villagers, b.id);
+      this.world.flashBuildingHighlight(b.id);
       this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
       return;
     }
@@ -823,35 +868,63 @@ export class InputController {
     this.world.setBrushTargetRing(this.brushPower, wp.x, wp.z);
   }
 
-  private snapWallPoint(x: number, z: number): { x: number; z: number } {
-    const WALL_STEP = 2.65;
+  private snapWallPoint(x: number, z: number, forKind: BuildingKind = 'wall'): { x: number; z: number } {
+    const WALL_STEP = 2.55;
     if (!this.snapshot) return { x, z };
-    let best: { x: number; z: number } | null = null;
-    let bestDist = 4.2;
+    let best: { x: number; z: number; bId: number; rot: number } | null = null;
+    let bestScore = 4.4;
     for (const b of this.snapshot.buildings) {
       if (b.hp <= 0 || b.team !== this.localTeam) continue;
-      if (b.kind !== 'wall' && b.kind !== 'watch_tower' && b.kind !== 'castle') continue;
+      if (b.kind !== 'wall' && b.kind !== 'gate' && b.kind !== 'watch_tower' && b.kind !== 'castle') continue;
       const dx = x - b.x;
       const dz = z - b.z;
       const d = Math.hypot(dx, dz);
-      if (d < bestDist && d > 0.1) {
-        bestDist = d;
-        const targetDist = b.kind === 'wall' ? WALL_STEP : b.radius + BUILDINGS.wall.footprintRadius - 0.15;
-        // Snap angle cleanly to 45 deg increments around existing wall/tower
-        const rawAng = Math.atan2(dz, dx);
-        const snapAng = Math.round(rawAng / (Math.PI / 4)) * (Math.PI / 4);
-        best = {
-          x: b.x + Math.cos(snapAng) * targetDist,
-          z: b.z + Math.sin(snapAng) * targetDist,
-        };
+      if (d < 4.4 && d > 0.1) {
+        if (b.kind === 'wall' || b.kind === 'gate') {
+          const targetDist = b.kind === 'gate' || forKind === 'gate' ? 3.35 : WALL_STEP;
+          const ax = Math.cos(b.rotation);
+          const az = -Math.sin(b.rotation);
+          const candidates = [
+            { px: b.x + ax * targetDist, pz: b.z + az * targetDist, rot: b.rotation, bias: 0 },
+            { px: b.x - ax * targetDist, pz: b.z - az * targetDist, rot: b.rotation, bias: 0 },
+            { px: b.x - az * targetDist, pz: b.z + ax * targetDist, rot: (b.rotation + Math.PI * 0.5) % (Math.PI * 2), bias: 0.45 },
+            { px: b.x + az * targetDist, pz: b.z - ax * targetDist, rot: (b.rotation + Math.PI * 0.5) % (Math.PI * 2), bias: 0.45 },
+          ];
+          for (const cand of candidates) {
+            const cDist = Math.hypot(x - cand.px, z - cand.pz) + cand.bias;
+            if (cDist < bestScore) {
+              bestScore = cDist;
+              best = { x: cand.px, z: cand.pz, bId: b.id, rot: cand.rot };
+            }
+          }
+        } else {
+          const targetDist = b.radius + (forKind === 'gate' ? BUILDINGS.gate.footprintRadius : BUILDINGS.wall.footprintRadius) - 0.15;
+          const rawAng = Math.atan2(dz, dx);
+          const snapAng = Math.round(rawAng / (Math.PI / 4)) * (Math.PI / 4);
+          const px = b.x + Math.cos(snapAng) * targetDist;
+          const pz = b.z + Math.sin(snapAng) * targetDist;
+          const cDist = Math.hypot(x - px, z - pz);
+          if (cDist < bestScore) {
+            bestScore = cDist;
+            best = { x: px, z: pz, bId: b.id, rot: Math.atan2(-Math.sin(snapAng), Math.cos(snapAng)) };
+          }
+        }
       }
     }
-    return best ?? { x, z };
+    if (best) {
+      if (this.lastSnapWallId !== best.bId) {
+        this.lastSnapWallId = best.bId;
+        this.wallManualRotation = best.rot;
+      }
+      return { x: best.x, z: best.z };
+    }
+    this.lastSnapWallId = null;
+    return { x, z };
   }
 
   private updateWallDragPreview(endX: number, endZ: number): void {
     if (!this.wallDragStart) return;
-    const WALL_STEP = 2.65;
+    const WALL_STEP = 2.55;
     const MAX_WALL_SEGMENTS = 28;
     const sx = this.wallDragStart.x;
     const sz = this.wallDragStart.z;
@@ -902,11 +975,11 @@ export class InputController {
       this.world.setWallLineGhost(null);
       return;
     }
-    if (this.buildKind === 'wall') {
-      const snapped = this.snapWallPoint(wp.x, wp.z);
-      const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding('wall', snapped.x, snapped.z) : true;
+    if (this.buildKind === 'wall' || this.buildKind === 'gate') {
+      const snapped = this.snapWallPoint(wp.x, wp.z, this.buildKind);
+      const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding(this.buildKind, snapped.x, snapped.z) : true;
       this.world.setWallLineGhost(null);
-      this.world.setBuildGhost('wall', this.playerCiv, snapped.x, snapped.z, valid, this.wallManualRotation);
+      this.world.setBuildGhost(this.buildKind, this.playerCiv, snapped.x, snapped.z, valid, this.wallManualRotation);
       return;
     }
     const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding(this.buildKind, wp.x, wp.z) : true;
@@ -935,6 +1008,13 @@ export class InputController {
     const pick = this.world.pickEntityAt(ndc.x, ndc.y);
     if (pick && (pick.type === 'unit' || pick.type === 'building')) {
       this.world.setHoveredTarget({ type: pick.type, id: pick.id });
+    } else if (pick && pick.type === 'resource') {
+      const res = this.snapshot?.resources.find((r) => r.id === pick.id);
+      if (!res || !res.depleted) {
+        this.world.setHoveredTarget({ type: 'resource', id: pick.id });
+      } else {
+        this.world.setHoveredTarget(null);
+      }
     } else {
       this.world.setHoveredTarget(null);
     }
@@ -955,7 +1035,8 @@ export class InputController {
         u.team !== this.localTeam &&
         u.team !== NEUTRAL_TEAM_EDOIA &&
         u.team !== NEUTRAL_TEAM_QUEST &&
-        (this.snapshot?.sunmoPeaceTimer ?? 0) <= 0;
+        (this.snapshot?.sunmoPeaceTimer ?? 0) <= 0 &&
+        (!this.isUnitAirborne(u) || this.filterAirCapableAttackers(playerUnitIds).length > 0);
       this.setCursorClass(canAtk ? 'cursor-attack' : 'cursor-default');
       return;
     }
@@ -971,6 +1052,15 @@ export class InputController {
         this.setCursorClass('cursor-attack');
       } else if (b && b.team === this.localTeam && !b.isConstructed && this.filterVillagers(playerUnitIds).length > 0) {
         this.setCursorClass('cursor-build');
+      } else if (
+        b &&
+        b.team === this.localTeam &&
+        b.kind === 'farm' &&
+        b.isConstructed &&
+        (b.foodRemaining ?? 0) > 0 &&
+        this.filterVillagers(playerUnitIds).length > 0
+      ) {
+        this.setCursorClass('cursor-gather');
       } else {
         this.setCursorClass('cursor-default');
       }
@@ -1037,10 +1127,10 @@ export class InputController {
       return;
     }
 
-    // Rotate wall preview cleanly with Q (CCW), E (CW), or R while planning wall placement!
+    // Rotate wall or gate preview cleanly with Q (CCW), E (CW), or R while planning placement!
     if (
       (e.code === 'KeyQ' || e.code === 'KeyE' || e.code === 'KeyR') &&
-      this.buildKind === 'wall' &&
+      (this.buildKind === 'wall' || this.buildKind === 'gate') &&
       !this.isDraggingWall
     ) {
       e.preventDefault();
@@ -1090,8 +1180,15 @@ export class InputController {
       return;
     }
 
-    if (e.code === 'Delete') {
+    if (e.code === 'Delete' || e.key === 'Delete') {
       e.preventDefault();
+      if (this.selectedBuildingId !== null && this.snapshot) {
+        const selB = this.snapshot.buildings.find((b) => b.id === this.selectedBuildingId && b.hp > 0);
+        if (selB && selB.team === this.localTeam) {
+          this.sink.onDemolishBuilding?.(this.selectedBuildingId);
+          return;
+        }
+      }
       this.sink.onCancelOrDelete?.(this.getSelection());
       return;
     }

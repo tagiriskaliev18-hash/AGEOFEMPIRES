@@ -118,6 +118,7 @@ export class StrategicAI {
     this.team = team;
     this.difficulty = difficulty;
     this.profile = DIFFICULTY_PROFILES[difficulty];
+    this.accumTime = ((team as number) % 4) * 0.26;
   }
 
   public update(dt: number, sim: SimCommandHost): void {

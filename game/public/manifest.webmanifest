@@ -1,0 +1,23 @@
+{
+  "name": "ŌKAMI: Эпоха Сёгуната",
+  "short_name": "ŌKAMI",
+  "description": "Феодальная Япония в стиле суми-э и акварели Ōkami — 3D RTS",
+  "start_url": "./",
+  "display": "fullscreen",
+  "background_color": "#14100d",
+  "theme_color": "#14100d",
+  "icons": [
+    {
+      "src": "./assets/ui/app-icon-256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/ui/app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

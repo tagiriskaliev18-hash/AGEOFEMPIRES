@@ -127,6 +127,14 @@ export const TEAM_COLORS: Record<TeamId, TeamColorInfo> = {
     hex: 0xd4b46a,
     emissiveHex: 0x735c2c,
   },
+  8: {
+    team: 8,
+    label: 'Мирные жители',
+    primary: '#d4b47c',
+    secondary: '#edd4a1',
+    hex: 0xd4b47c,
+    emissiveHex: 0x6e5a34,
+  },
 };
 
 export const BUILDING_MODEL_KEYS: Record<BuildingKind, BuildingModelKey> = {
@@ -144,8 +152,10 @@ export const BUILDING_MODEL_KEYS: Record<BuildingKind, BuildingModelKey> = {
   market: 'market',
   watch_tower: 'tower',
   wall: 'wall',
+  gate: 'gate',
   castle: 'castle',
   hero_altar: 'hero_altar',
+  demon_barracks: 'demon_barracks',
 };
 
 const JAPANESE_BUILDING_MODELS: Record<BuildingKind, string> = {
@@ -163,8 +173,10 @@ const JAPANESE_BUILDING_MODELS: Record<BuildingKind, string> = {
   market: 'models/bldg_jp_market.glb',
   watch_tower: 'models/bldg_jp_tower.glb',
   wall: 'models/bldg_jp_wall.glb',
+  gate: 'models/bldg_jp_gate.glb',
   castle: 'models/bldg_jp_castle.glb',
   hero_altar: 'models/bldg_jp_hero_altar.glb',
+  demon_barracks: 'models/bldg_jp_demon_barracks.glb',
 };
 
 export interface BrushPowerDef {

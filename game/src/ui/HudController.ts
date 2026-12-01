@@ -3,8 +3,9 @@ import { AGE_INFO, BRUSH_POWER_LIST, CIVS, CIV_LIST, TEAM_COLORS } from '../data
 import { AGE_TECH_BY_CURRENT_AGE, AGE_TECHS, TECHS } from '../data/techs';
 import { UNIT_LIST, UNITS } from '../data/units';
 import { getHeroSkills } from '../sim/simulation';
-import type {
-  Age,
+import {
+  NEUTRAL_TEAM_PEASANTS,
+  type Age,
   AgeTechId,
   AnimalEntity,
   BonusTarget,
@@ -73,6 +74,8 @@ export interface HudCallbacks {
   onReturnToMainMenu: () => void;
   onCastSunmoGift?: () => void;
   onDismissQuestDialog?: () => void;
+  onAcceptPeasantQuest?: (questId: number) => void;
+  onDeclinePeasantQuest?: (questId: number) => void;
   onMpHostStart?: (hostName: string, port: number, playerCount: PlayerCount, startAge: Age) => void;
   onMpHostStop?: () => void;
   onMpJoin?: (name: string, address: string) => void;
@@ -103,6 +106,10 @@ export interface HudCallbacks {
   onSetStance: (stance: UnitStance) => void;
   onSetFormation: (formation: FormationKind) => void;
   onUngarrison: (buildingId: number) => void;
+  onDemolishBuilding?: (buildingId: number) => void;
+  onToggleGateLock?: (buildingId: number) => void;
+  onConvertWallToGate?: (wallBuildingId: number) => void;
+  onPrayAtAltar?: (buildingId: number) => void;
   onStopUnits: () => void;
   onAttackMoveMode: () => void;
   onCastHeroSkill?: (heroUnitId: number, slot: 0 | 1 | 2 | 3) => void;
@@ -140,6 +147,7 @@ interface CommandSlot {
   locked?: boolean;
   active?: boolean;
   isHeroFrame?: boolean;
+  isDanger?: boolean;
   queueCount?: number;
   progress?: number; // 0..1
   onTrigger: () => void;
@@ -182,9 +190,11 @@ const MIL_BUILDINGS: BuildingKind[] = [
   'stable',
   'watch_tower',
   'wall',
+  'gate',
   'castle',
   'shrine',
   'hero_altar',
+  'demon_barracks',
 ];
 
 const ORDER_LABELS: Record<UnitOrderKind, string> = {
@@ -306,6 +316,7 @@ const BONUS_TARGET_LABELS: Record<BonusTarget, string> = {
   monk: 'монахов',
   gunpowder: 'стрелков тэппо',
   ashigaru: 'асигару',
+  demon: 'демонов',
 };
 
 const QUALITY_CYCLE: QualityPreset[] = ['high', 'medium', 'low'];
@@ -350,6 +361,17 @@ const TIME_PHASE_META: Record<
   },
 };
 
+const LOADING_TIPS: readonly string[] = [
+  'Путь Кицунэ и Путь Они: благородные деяния даруют благословение Кицунэ (+20% к атаке и мир Эдуи), а путь Они усиливает демонов.',
+  'Казармы Демонов и Алтарь Онидзюцу: заключив тёмный договор при Они ≥ 200, вы призовёте демонов Акрё, Дзёрогумо, Ондэко, Сууибу и Онидзюцу.',
+  'Молитва у Святилища: отправьте жителей молиться к Алтарю, чтобы накапливать карму Кицунэ и взывать к божественной защите богини Суньмо.',
+  'Мирные селяне и задания долины: помогайте нейтральным жителям ради золота, союзников и кармы Кицунэ — или совершайте набеги ради пути Они.',
+  'Вращайте Ворота крепости клавишей [R] перед постройкой, чтобы точно вписать проход в стену и перекрыть путь вражеской коннице.',
+  'Улучшения Алтаря Героев: изучайте закалку духа, мастерство легенды и вознесение Ками — они усиливают здоровье, броню, скорость и урон Героя.',
+  'Дракон Кансай и воздушный полёт: парящий в небе дракон недосягаем для мечников и всадников — сбивайте его лучниками Юми, Тэппо или башнями.',
+  'Экзорцизм Сохэев и Ямабуси: священные монахи наносят +45% очищающего урона по всем демонам и исцеляют раненых союзников на поле боя.',
+];
+
 export class HudController {
   private callbacks: HudCallbacks;
   private sound?: SoundEngine;
@@ -359,6 +381,11 @@ export class HudController {
   private loadingScreen = this.reqEl('loading-screen');
   private loadingBarFill = this.reqEl('loading-bar-fill');
   private loadingLabel = this.reqEl('loading-label');
+  private loadingPct = document.getElementById('loading-pct');
+  private loadingTip = document.getElementById('loading-tip');
+  private loadingTipTimer: number | null = null;
+  private loadingTipIndex = 0;
+  private introSplash = document.getElementById('intro-splash');
   private mainMenuOverlay = this.reqEl('main-menu-overlay');
   private titleOverlay = this.reqEl('title-overlay');
   private mpOverlay = document.getElementById('mp-overlay');
@@ -376,6 +403,7 @@ export class HudController {
   private questDialogTitle = document.getElementById('quest-dialog-title');
   private questDialogBody = document.getElementById('quest-dialog-body');
   private btnQuestDialogFocus = document.getElementById('btn-quest-dialog-focus');
+  private btnQuestDialogAccept = document.getElementById('btn-quest-dialog-accept') as HTMLButtonElement | null;
   private btnQuestDialogOk = document.getElementById('btn-quest-dialog-ok');
   private bottomHud = this.reqEl('bottom-hud');
   private trainingPanel = this.reqEl('training-panel');
@@ -441,6 +469,7 @@ export class HudController {
   private lastQuestTrackerSig = '';
   private lastDialogId: number | null = null;
   private currentDialogTargetPos: { x: number; z: number } | null = null;
+  private currentPeasantQuestId: number | null = null;
   private localTeam: TeamId = 0;
 
   // Toast
@@ -564,6 +593,9 @@ export class HudController {
   private lastHudUpdateMs = 0;
   private hudDirty = true;
   private endgameShown = false;
+  private introAutoTimerId: number | null = null;
+  private introLeaveTimerId: number | null = null;
+  private introCleanupListeners: (() => void) | null = null;
 
   constructor(callbacks: HudCallbacks, sound?: SoundEngine) {
     this.callbacks = callbacks;
@@ -675,12 +707,111 @@ export class HudController {
   public setLoadingProgress(pct: number, label: string): void {
     const clamped = Math.max(0, Math.min(100, pct));
     this.loadingBarFill.style.width = `${clamped.toFixed(1)}%`;
+    if (this.loadingPct) {
+      this.loadingPct.textContent = `${Math.round(clamped)}%`;
+    }
     this.loadingLabel.textContent = label;
     this.loadingScreen.hidden = false;
+
+    if (this.loadingTip && this.loadingTipTimer === null) {
+      this.loadingTipIndex = Math.floor(Math.random() * LOADING_TIPS.length);
+      this.loadingTip.textContent = LOADING_TIPS[this.loadingTipIndex] ?? '';
+      this.loadingTipTimer = window.setInterval(() => {
+        if (this.loadingScreen.hidden) return;
+        this.loadingTipIndex = (this.loadingTipIndex + 1) % LOADING_TIPS.length;
+        if (this.loadingTip) {
+          this.loadingTip.textContent = LOADING_TIPS[this.loadingTipIndex] ?? '';
+        }
+      }, 3600);
+    }
   }
 
   public hideLoading(): void {
     this.loadingScreen.hidden = true;
+    if (this.loadingTipTimer !== null) {
+      window.clearInterval(this.loadingTipTimer);
+      this.loadingTipTimer = null;
+    }
+  }
+
+  public showIntroSplash(onComplete?: () => void): void {
+    const el = this.introSplash;
+    if (!el) {
+      onComplete?.();
+      return;
+    }
+
+    this.clearIntroSplashState();
+    el.classList.remove('is-leaving');
+    el.hidden = false;
+    void el.offsetWidth;
+
+    let dismissed = false;
+    const finishNow = (fromUser: boolean): void => {
+      if (dismissed) return;
+      dismissed = true;
+      this.clearIntroSplashState();
+
+      if (fromUser) {
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+      }
+
+      el.classList.add('is-leaving');
+      this.introLeaveTimerId = window.setTimeout(() => {
+        el.hidden = true;
+        el.classList.remove('is-leaving');
+        this.introLeaveTimerId = null;
+        onComplete?.();
+      }, 680);
+    };
+
+    const onClick = (): void => {
+      finishNow(true);
+    };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.repeat) return;
+      if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return;
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === ' ' || e.key === 'Enter' || e.key === 'Escape') {
+        e.preventDefault();
+      }
+      finishNow(true);
+    };
+
+    el.addEventListener('click', onClick);
+    window.addEventListener('keydown', onKeyDown, true);
+    this.introCleanupListeners = () => {
+      el.removeEventListener('click', onClick);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+
+    this.introAutoTimerId = window.setTimeout(() => {
+      finishNow(false);
+    }, 5500);
+  }
+
+  public hideIntroSplash(): void {
+    this.clearIntroSplashState();
+    if (this.introSplash) {
+      this.introSplash.classList.remove('is-leaving');
+      this.introSplash.hidden = true;
+    }
+  }
+
+  private clearIntroSplashState(): void {
+    if (this.introAutoTimerId !== null) {
+      window.clearTimeout(this.introAutoTimerId);
+      this.introAutoTimerId = null;
+    }
+    if (this.introLeaveTimerId !== null) {
+      window.clearTimeout(this.introLeaveTimerId);
+      this.introLeaveTimerId = null;
+    }
+    if (this.introCleanupListeners) {
+      this.introCleanupListeners();
+      this.introCleanupListeners = null;
+    }
   }
 
   public showMainMenu(): void {
@@ -704,6 +835,7 @@ export class HudController {
   }
 
   public showTitleScreen(): void {
+    this.hideIntroSplash();
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
     this.mainMenuOverlay.hidden = true;
@@ -724,6 +856,7 @@ export class HudController {
   }
 
   public showMultiplayerModal(): void {
+    this.hideIntroSplash();
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
     this.mainMenuOverlay.hidden = true;
@@ -744,6 +877,7 @@ export class HudController {
   }
 
   public hideTitleScreen(mode: GameMode = 'skirmish'): void {
+    this.hideIntroSplash();
     this.currentMode = mode;
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
@@ -1490,15 +1624,20 @@ export class HudController {
       market: 'Рынок',
       watch_tower: 'Башня',
       wall: 'Стена',
+      gate: 'Ворота',
       castle: 'Замок',
       hero_altar: 'Алтарь',
+      demon_barracks: 'Демоны',
     };
     this.sandboxBuildingsGrid.innerHTML = '';
     this.sandboxBuildBtns.clear();
     for (const bStats of BUILDING_LIST) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = bStats.kind === 'hero_altar' ? 'sandbox-icon-btn is-hero' : 'sandbox-icon-btn';
+      btn.className =
+        bStats.kind === 'hero_altar' || bStats.kind === 'demon_barracks'
+          ? 'sandbox-icon-btn is-hero'
+          : 'sandbox-icon-btn';
       btn.title = `${bStats.name} (${AGE_INFO[bStats.ageReq].roman}) — ${bStats.description}`;
 
       const img = document.createElement('img');
@@ -1542,6 +1681,10 @@ export class HudController {
       hero_onijutsu: 'Онидзюцу',
       hero_dzumamoto: 'Дзумамото',
       hero_shiro: 'Широ',
+      demon_akuryo: 'Акрё',
+      demon_jorogumo: 'Дзёрогумо',
+      demon_ondeko: 'Ондэко',
+      demon_suuiba: 'Сууиба',
       kansai_dragon: 'Кансай',
       terracotta_warrior: 'Терракота',
       quest_samurai: 'Ронин',
@@ -1549,6 +1692,7 @@ export class HudController {
       bandit_raider: 'Бандит',
       edoia_villager: 'Эдуя',
       shumon_rider: 'Шумон',
+      peaceful_peasant: 'Житель',
     };
     const teamBtns = this.sandboxTeamToggle.querySelectorAll<HTMLButtonElement>('.sandbox-team-btn');
     teamBtns.forEach((btn) => {
@@ -1996,6 +2140,7 @@ export class HudController {
   private initHotkeys(): void {
     window.addEventListener('keydown', (e) => {
       if (
+        (this.introSplash && !this.introSplash.hidden) ||
         !this.mainMenuOverlay.hidden ||
         !this.titleOverlay.hidden ||
         !this.loadingScreen.hidden ||
@@ -2054,9 +2199,9 @@ export class HudController {
         return;
       }
 
-      // Do not trigger Q/E/R command grid hotkeys while rotating a Wall placement preview!
+      // Do not trigger Q/E/R command grid hotkeys while rotating a Wall or Gate placement preview!
       if (
-        this.lastActiveBuildKind === 'wall' &&
+        (this.lastActiveBuildKind === 'wall' || this.lastActiveBuildKind === 'gate') &&
         (e.code === 'KeyQ' || e.code === 'KeyE' || e.code === 'KeyR')
       ) {
         return;
@@ -2067,7 +2212,7 @@ export class HudController {
       if (idx === -1) return;
 
       const slot = this.currentSlots[idx];
-      if (!slot) return;
+      if (!slot || slot.hotkey === 'Del') return;
 
       e.preventDefault();
       this.sound?.unlock();
@@ -2315,11 +2460,15 @@ export class HudController {
     this.updateHpBar(Math.max(0, res.amount), Math.max(1, res.maxAmount));
     this.selName.textContent = info.name;
     this.selSub.textContent = `${info.kanji} · Природный ресурс`;
-    this.selStatsRow.innerHTML = [
-      `<span class="stat-badge">Ресурс: <strong>${RESOURCE_LABELS[res.resourceKind]}</strong></span>`,
-      `<span class="stat-badge">Осталось: <strong>${Math.ceil(res.amount)} / ${Math.ceil(res.maxAmount)}</strong></span>`,
-    ].join('');
-    this.selExtraRow.innerHTML = `<div class="sel-unit-desc">${info.desc}</div>`;
+    const statsSig = `sr:${res.id}:${Math.ceil(res.amount)}`;
+    if (statsSig !== this.lastSelStatsSig) {
+      this.lastSelStatsSig = statsSig;
+      this.selStatsRow.innerHTML = [
+        `<span class="stat-badge">Ресурс: <strong>${RESOURCE_LABELS[res.resourceKind]}</strong></span>`,
+        `<span class="stat-badge">Осталось: <strong>${Math.ceil(res.amount)} / ${Math.ceil(res.maxAmount)}</strong></span>`,
+      ].join('');
+      this.selExtraRow.innerHTML = `<div class="sel-unit-desc">${info.desc}</div>`;
+    }
     this.selQueueWrap.hidden = true;
   }
 
@@ -2338,7 +2487,8 @@ export class HudController {
     }
     this.updateHpBar(Math.max(0, animal.hp), Math.max(1, animal.maxHp));
 
-    this.selName.textContent = lore.name;
+    this.selName.textContent =
+      animal.isHostile && animal.kind === 'fox' ? 'Дикий хищник · 野獣' : lore.name;
     const stateLabel = animal.dead
       ? 'Побеждён'
       : animal.animState === 'Attack'
@@ -2347,7 +2497,9 @@ export class HudController {
           ? 'Преследует'
           : animal.animState === 'Walk'
             ? 'Патрулирует'
-            : lore.subtitle;
+            : animal.isHostile && animal.kind === 'fox'
+              ? 'Враждебный зверь'
+              : lore.subtitle;
     this.selSub.textContent = `${lore.kanji} · ${stateLabel}`;
 
     const statsSig = `sa:${animal.id}:${animal.kind}:${animal.dead ? 1 : 0}:${Math.floor(animal.foodRemaining)}`;
@@ -2411,15 +2563,18 @@ export class HudController {
         : stats.name;
     const isSpiritHero = stats.heroPrimaryAttr === 'spirit';
     const isSteelHero = stats.heroPrimaryAttr === 'steel';
-    this.selSub.textContent = stats.isAltarHero
-      ? `Ур. ${unit.heroLevel ?? 1} · ${isSpiritHero ? 'Посланник Солнца ☀' : isSteelHero ? 'Всадник Дракона 🐉' : 'Герой Огня 🔥'}`
-      : unit.kind === 'kansai_dragon'
-        ? `Свободный полёт · Сплеш-огонь (${Math.ceil(unit.summonTimer ?? 0)}с)`
-        : unit.isDemonCopy
-          ? `Демоническая копия · Аура Огня и Иммунитет к Огню`
-          : stats.civOnly
-            ? `Уникальный отряд · ${CIVS[stats.civOnly].name}`
-            : `${TEAM_COLORS[unit.team].label}`;
+    this.selSub.textContent =
+      unit.possessedByTeam !== undefined
+        ? `Одержим духом Акрё (${Math.ceil(unit.possessedTimer ?? 15)}с)!`
+        : stats.isAltarHero
+          ? `Ур. ${unit.heroLevel ?? 1} · ${isSpiritHero ? 'Посланник Солнца ☀' : isSteelHero ? 'Всадник Дракона 🐉' : 'Герой Огня 🔥'}`
+          : unit.kind === 'kansai_dragon'
+            ? `Свободный полёт · Сплеш-огонь (${Math.ceil(unit.summonTimer ?? 0)}с)`
+            : unit.isDemonCopy
+              ? `Демоническая копия · Аура Огня и Иммунитет к Огню`
+              : stats.civOnly
+                ? `Уникальный отряд · ${CIVS[stats.civOnly].name}`
+                : `${TEAM_COLORS[unit.team].label}`;
 
     const heroSig = stats.isAltarHero
       ? `:${unit.heroLevel ?? 1}:${Math.floor(unit.heroMana ?? 0)}:${Math.floor(unit.heroXp ?? 0)}:${(unit.flyingTimer ?? 0) > 0 ? 1 : 0}:${(unit.shiroDismountedTimer ?? 0) > 0 ? 1 : 0}`
@@ -2432,8 +2587,13 @@ export class HudController {
       ((unit.solarBuffTimer ?? 0) > 0 ? 4 : 0) |
       ((unit.regenOrbTimer ?? 0) > 0 ? 8 : 0) |
       ((unit.curseTimer ?? 0) > 0 ? 16 : 0) |
-      (unit.isDemonCopy ? 32 : 0);
-    const statsSig = `su:${unit.id}:${unit.kind}:${unit.team}:${player.age}:${techSig}${heroSig}:${statusFlags}`;
+      (unit.isDemonCopy ? 32 : 0) |
+      (unit.possessedByTeam !== undefined ? 64 : 0) |
+      ((unit.poisonTimer ?? 0) > 0 ? 128 : 0) |
+      ((unit.danceTranceTimer ?? 0) > 0 ? 256 : 0);
+    const align = Math.round(player.alignment ?? 0);
+    const karmaTier = align >= 400 ? 4 : align <= -400 ? -4 : align <= -200 ? -2 : 0;
+    const statsSig = `su:${unit.id}:${unit.kind}:${unit.team}:${player.age}:${techSig}${heroSig}:${statusFlags}:${karmaTier}`;
     if (statsSig !== this.lastSelStatsSig) {
       this.lastSelStatsSig = statsSig;
       const lvlAtkBonus = stats.isAltarHero && unit.heroLevel ? (unit.heroLevel - 1) * 5 : 0;
@@ -2481,6 +2641,15 @@ export class HudController {
       if (unit.isDemonCopy) {
         badges.push(`<span class="stat-badge" style="border-color:#c92414;color:#9e1006">🔥 Аура огня · Иммунитет</span>`);
       }
+      if (unit.possessedByTeam !== undefined) {
+        badges.push(`<span class="stat-badge" style="border-color:#8a1cff;color:#5a0bb8">👻 Одержим духом Акрё!</span>`);
+      }
+      if ((unit.poisonTimer ?? 0) > 0) {
+        badges.push(`<span class="stat-badge" style="border-color:#26a65b;color:#116b36">☠ Яд Дзёрогумо</span>`);
+      }
+      if ((unit.danceTranceTimer ?? 0) > 0) {
+        badges.push(`<span class="stat-badge" style="border-color:#d9264e;color:#910f2d">💃 Проклятый танец</span>`);
+      }
       badges.push(`<span class="stat-badge">Атака: <strong>${attackTotal}</strong></span>`);
       badges.push(
         `<span class="stat-badge">Броня: <strong>${stats.meleeArmor + armorBonus[0] + lvlArmorBonus}/${stats.pierceArmor + armorBonus[1] + lvlArmorBonus}</strong></span>`
@@ -2514,6 +2683,12 @@ export class HudController {
     }
     if ((unit.burnTimer ?? 0) > 0) {
       extras.push(`Горит (${Math.ceil(unit.burnTimer ?? 0)}с)`);
+    }
+    if ((unit.poisonTimer ?? 0) > 0) {
+      extras.push(`Отравлен (${Math.ceil(unit.poisonTimer ?? 0)}с)`);
+    }
+    if ((unit.danceTranceTimer ?? 0) > 0) {
+      extras.push(`Танец Ондэко (${Math.ceil(unit.danceTranceTimer ?? 0)}с)`);
     }
     if ((unit.slowTimer ?? 0) > 0) {
       extras.push(`Замедлен (${Math.ceil(unit.slowTimer ?? 0)}с)`);
@@ -2558,7 +2733,9 @@ export class HudController {
 
     this.selName.textContent = stats.name;
     this.selSub.textContent = b.isConstructed
-      ? `${CIVS[b.civ].name} ${CIVS[b.civ].kanji}`
+      ? b.team === NEUTRAL_TEAM_PEASANTS
+        ? TEAM_COLORS[b.team].label
+        : `${CIVS[b.civ].name} ${CIVS[b.civ].kanji}`
       : `Строится (${Math.floor(b.buildProgress * 100)}%)`;
 
     const foodCeil = b.foodRemaining !== undefined ? Math.ceil(b.foodRemaining) : '';
@@ -2751,8 +2928,10 @@ export class HudController {
         this.cmdBuildBanner.hidden = false;
         this.cmdBuildBanner.textContent =
           activeBuildKind === 'wall'
-            ? 'Стена: тяните линию · Q / E — поворот · ПКМ/Esc — отмена'
-            : `Строим: ${BUILDINGS[activeBuildKind].name} (ПКМ/Esc — отмена)`;
+            ? 'Стена: тяните линию · Q / E / R — поворот · ПКМ/Esc — отмена'
+            : activeBuildKind === 'gate'
+              ? 'Ворота: Q / E / R — поворот · ЛКМ — поставить · ПКМ/Esc — отмена'
+              : `Строим: ${BUILDINGS[activeBuildKind].name} (ПКМ/Esc — отмена)`;
       } else {
         this.cmdBuildBanner.hidden = true;
       }
@@ -2789,55 +2968,81 @@ export class HudController {
 
     const list = this.buildPage === 'econ' ? ECON_BUILDINGS : MIL_BUILDINGS;
     const isTraining = this.currentMode === 'training';
-    for (let i = 0; i < list.length && i < 9; i++) {
+    const oniScore = Math.max(0, -(player.alignment ?? 0));
+    const hasDemonBarracks =
+      this.lastSnapshot !== null &&
+      this.lastSnapshot.buildings.some(
+        (bld) => bld.team === player.team && bld.hp > 0 && bld.kind === 'demon_barracks'
+      );
+    for (let i = 0; i < list.length && i < 10; i++) {
       const kind = list[i];
       if (!kind) continue;
       const bStats = BUILDINGS[kind];
       const effCost = this.getEffectiveBuildingCost(kind, player);
       const ageOk = isTraining || player.age >= bStats.ageReq;
       const resOk = isTraining || this.canAfford(player.resources, effCost);
+      const reqOni = bStats.requiredOniKarma ?? 0;
+      const oniOk = reqOni <= 0 || oniScore >= reqOni;
+      const covenantBlocked = kind === 'shrine' && hasDemonBarracks;
+
+      const reqText = covenantBlocked
+        ? '🔒 Недоступно при Казармах Демонов'
+        : !oniOk
+          ? `🔒 Они ≥ ${reqOni}`
+          : !ageOk
+            ? `Требуется: ${AGE_INFO[bStats.ageReq].roman} ${AGE_INFO[bStats.ageReq].name}`
+            : undefined;
+      const desc = !oniOk
+        ? `Открывается при карме Демона Они ${reqOni} на второй шкале (сейчас ${Math.round(oniScore)}/${reqOni}). ${bStats.description}`
+        : bStats.description;
 
       slots[i] = {
-        key: `build:${kind}:${player.age}:${resOk}:${isTraining}:${activeBuildKind === kind}`,
+        key: `build:${kind}:${player.age}:${resOk}:${oniOk ? 'ok' : Math.floor(oniScore)}:${covenantBlocked}:${isTraining}:${activeBuildKind === kind}`,
         title: bStats.name,
-        desc: bStats.description,
+        desc,
         hotkey: HOTKEYS[i] ?? '',
         iconPath: bStats.iconPath,
-        glyph: '⛩',
-        shortLabel: bStats.name.split(' ')[0] ?? bStats.name,
+        glyph: kind === 'demon_barracks' ? '👹' : kind === 'gate' ? '🏯' : '⛩',
+        shortLabel:
+          kind === 'demon_barracks'
+            ? 'Демоны'
+            : kind === 'gate'
+              ? 'Ворота'
+              : bStats.name.split(' ')[0] ?? bStats.name,
         costs: effCost,
-        reqText: ageOk
-          ? undefined
-          : `Требуется: ${AGE_INFO[bStats.ageReq].roman} ${AGE_INFO[bStats.ageReq].name}`,
+        reqText,
         statsText: `Прочность: ${bStats.hp} · Время: ${bStats.buildTime}с`,
-        disabled: !ageOk || !resOk,
-        locked: !ageOk,
+        disabled: covenantBlocked || !ageOk || !oniOk || !resOk,
+        locked: covenantBlocked || !ageOk || !oniOk,
         active: activeBuildKind === kind,
         onTrigger: () => this.callbacks.onBuildSelect(kind),
       };
     }
 
     if (activeBuildKind !== null) {
-      slots[9] = {
+      const cancelIdx = list.length > 9 ? 10 : 9;
+      slots[cancelIdx] = {
         key: 'cancel_build',
         title: 'Отменить строительство',
         desc: 'Снять чертёж постройки (также Esc или правый клик).',
-        hotkey: HOTKEYS[9],
+        hotkey: HOTKEYS[cancelIdx],
         glyph: '✖',
         shortLabel: 'Отмена',
         onTrigger: () => this.callbacks.onCancelBuild(),
       };
     }
 
-    slots[10] = {
-      key: 'stop_units',
-      title: 'Остановить',
-      desc: 'Отменить текущий приказ выбранных крестьян.',
-      hotkey: HOTKEYS[10],
-      glyph: '✋',
-      shortLabel: 'Стоп',
-      onTrigger: () => this.callbacks.onStopUnits(),
-    };
+    if (!slots[10]) {
+      slots[10] = {
+        key: 'stop_units',
+        title: 'Остановить',
+        desc: 'Отменить текущий приказ выбранных крестьян.',
+        hotkey: HOTKEYS[10],
+        glyph: '✋',
+        shortLabel: 'Стоп',
+        onTrigger: () => this.callbacks.onStopUnits(),
+      };
+    }
 
     const nextPage = this.buildPage === 'econ' ? 'mil' : 'econ';
     slots[11] = {
@@ -2845,7 +3050,7 @@ export class HudController {
       title: nextPage === 'mil' ? 'Военные и Дух' : 'Экономика',
       desc:
         nextPage === 'mil'
-          ? 'Додзё, стрельбище Кюдзё, конюшня Умая, башня Ягура, стена Исигаки, Замок Сёгуна и Святилище Дзиндзя.'
+          ? 'Додзё, стрельбище Кюдзё, конюшня Умая, башня Ягура, стена Исигаки, Замок Сёгуна, Святилище Дзиндзя, Алтарь Героев и Казармы Демонов.'
           : 'Вернуться к дому минка, рисовому амбару, лесопилке, руднику, рисовому полю, рынку, кузнице и усадьбе Ясики.',
       hotkey: HOTKEYS[11],
       glyph: nextPage === 'mil' ? '⚔' : '🌾',
@@ -3065,6 +3270,42 @@ export class HudController {
     return 'Боевые приказы';
   }
 
+  private buildDemolishSlot(b: BuildingEntity, player: PlayerState): CommandSlot {
+    const baseCost = this.getEffectiveBuildingCost(b.kind, player);
+    const refundWood = Math.floor(baseCost.wood * 0.5);
+    const refundFood = Math.floor(baseCost.food * 0.5);
+    const refundGold = Math.floor(baseCost.gold * 0.5);
+    const refundStone = Math.floor(baseCost.stone * 0.5);
+    const refundParts: string[] = [];
+    if (refundWood > 0) refundParts.push(`${refundWood} дерева`);
+    if (refundFood > 0) refundParts.push(`${refundFood} риса`);
+    if (refundGold > 0) refundParts.push(`${refundGold} золота`);
+    if (refundStone > 0) refundParts.push(`${refundStone} камня`);
+    const refundLine = refundParts.length > 0 ? refundParts.join(', ') : 'нет ресурсов';
+
+    const tcCount =
+      b.kind === 'town_center' && this.lastSnapshot
+        ? this.lastSnapshot.buildings.filter(
+            (x) => x.team === player.team && x.kind === 'town_center' && x.hp > 0
+          ).length
+        : 2;
+    const isLastTc = b.kind === 'town_center' && tcCount <= 1;
+
+    return {
+      key: `demolish:${b.id}:${isLastTc}:${b.queue.length}`,
+      title: 'Снести постройку [Del]',
+      desc: `Снести выбранную постройку со штрафом 50% (возврат: ${refundLine}${b.queue.length > 0 ? ' + 100% очереди' : ''}).`,
+      hotkey: 'Del',
+      glyph: '🏚',
+      shortLabel: 'Снести',
+      reqText: isLastTc ? 'Нельзя снести последнюю Главную усадьбу!' : undefined,
+      statsText: `Возврат (50%): ${refundLine}${b.queue.length > 0 ? ' · Очередь: 100%' : ''}`,
+      disabled: isLastTc,
+      isDanger: true,
+      onTrigger: () => this.callbacks.onDemolishBuilding?.(b.id),
+    };
+  }
+
   private fillBuildingCommandSlots(
     slots: (CommandSlot | null)[],
     b: BuildingEntity,
@@ -3073,6 +3314,7 @@ export class HudController {
     const bStats = BUILDINGS[b.kind];
 
     if (!b.isConstructed) {
+      slots[11] = this.buildDemolishSlot(b, player);
       return `${bStats.name} (строится)`;
     }
 
@@ -3141,6 +3383,13 @@ export class HudController {
           )
         : 0;
 
+    const bReqOni = bStats.requiredOniKarma ?? 0;
+    const oniScore = Math.max(0, -(player.alignment ?? 0));
+    const oniSealed = bReqOni > 0 && !isTraining && oniScore < bReqOni;
+    const hasDemonBarracks =
+      snap !== null &&
+      snap.buildings.some((bld) => bld.team === player.team && bld.hp > 0 && bld.kind === 'demon_barracks');
+
     for (const unitKind of bStats.trainableUnits) {
       if (cursor >= 12) break;
       const uStats = UNITS[unitKind];
@@ -3151,6 +3400,28 @@ export class HudController {
       const popOk = player.population + uStats.popCost <= player.popCap;
       const heroBlocked = Boolean(uStats.isAltarHero && hasAltarHero);
       const daimyoBlocked = unitKind === 'daimyo' && daimyoCount >= 3;
+      const isCovenantHeroLock =
+        hasDemonBarracks && (unitKind === 'hero_dzumamoto' || unitKind === 'hero_shiro');
+      const isCovenantMonkLock =
+        hasDemonBarracks && (unitKind === 'sohei' || unitKind === 'uesugi_yamabushi');
+      const covenantUnitBlocked = isCovenantHeroLock || isCovenantMonkLock;
+      const curUnitCount =
+        uStats.maxCount !== undefined && snap !== null
+          ? snap.units.filter(
+              (u) =>
+                u.hp > 0 &&
+                ((u.team === player.team && u.kind === unitKind) ||
+                  (unitKind === 'demon_akuryo' && u.possessedByTeam === player.team))
+            ).length +
+            snap.buildings.reduce(
+              (sum, bld) =>
+                bld.team === player.team && bld.hp > 0
+                  ? sum + bld.queue.filter((q) => q.kind === 'unit' && q.id === unitKind).length
+                  : sum,
+              0
+            )
+          : 0;
+      const maxCountBlocked = uStats.maxCount !== undefined && curUnitCount >= uStats.maxCount;
 
       let queueCount = 0;
       let activeProgress = 0;
@@ -3181,7 +3452,7 @@ export class HudController {
           : uStats.name;
 
       slots[cursor] = {
-        key: `train:${unitKind}:${ageOk}:${resOk}:${popOk}:${heroBlocked}:${queueCount}:${player.civ}`,
+        key: `train:${unitKind}:${ageOk}:${resOk}:${popOk}:${heroBlocked}:${daimyoBlocked}:${covenantUnitBlocked}:${maxCountBlocked}:${curUnitCount}:${oniSealed}:${queueCount}:${player.civ}`,
         title: titleText,
         desc: uStats.description,
         hotkey: HOTKEYS[cursor] ?? '',
@@ -3191,23 +3462,44 @@ export class HudController {
             ? '☀'
             : uStats.kind === 'hero_shiro'
               ? '🐉'
-              : uStats.isAltarHero
+              : uStats.isAltarHero || uStats.armorClasses.includes('demon')
                 ? '👹'
                 : '⛩',
-        shortLabel: unitKind === 'daimyo' ? `Даймё ${daimyoCount}/3` : uStats.name,
+        shortLabel:
+          unitKind === 'daimyo'
+            ? `Даймё ${daimyoCount}/3`
+            : uStats.maxCount !== undefined
+              ? `${uStats.name.split(' ').pop() ?? uStats.name} ${curUnitCount}/${uStats.maxCount}`
+              : uStats.name,
         costs: effCost,
-        reqText: heroBlocked
-          ? 'Герой уже призван (макс. 1 на клан)'
-          : daimyoBlocked
-            ? 'Достигнут лимит Даймё (макс. 3 на клан)'
-            : !ageOk
-              ? `Требуется: ${AGE_INFO[uStats.ageReq].roman} ${AGE_INFO[uStats.ageReq].name}`
-              : !popOk
-                ? 'Недостаточно жилья (постройте Дом минка)'
-                : undefined,
-        statsText: `HP ${uStats.hp} · Атака ${uStats.attack} · Броня ${uStats.meleeArmor}/${uStats.pierceArmor}${bonusSummary ? ` · ${bonusSummary}` : ''}`,
-        disabled: heroBlocked || daimyoBlocked || !ageOk || !resOk || !popOk,
-        locked: heroBlocked || daimyoBlocked || !ageOk,
+        reqText: oniSealed
+          ? `🔒 Запечатано: требуется карма Демона Они ≥ ${bReqOni}`
+          : isCovenantHeroLock
+            ? '🔒 Казарма Демонов: доступен только Онидзюцу'
+            : isCovenantMonkLock
+              ? '🔒 Недоступно при Казармах Демонов'
+              : heroBlocked
+                ? 'Герой уже призван (макс. 1 на клан)'
+                : daimyoBlocked
+                  ? 'Достигнут лимит Даймё (макс. 3 на клан)'
+                  : maxCountBlocked
+                    ? `Достигнут лимит (${curUnitCount}/${uStats.maxCount})`
+                    : !ageOk
+                      ? `Требуется: ${AGE_INFO[uStats.ageReq].roman} ${AGE_INFO[uStats.ageReq].name}`
+                      : !popOk
+                        ? 'Недостаточно жилья (постройте Дом минка)'
+                        : undefined,
+        statsText: `HP ${uStats.hp} · Атака ${uStats.attack} · Броня ${uStats.meleeArmor}/${uStats.pierceArmor}${uStats.maxCount !== undefined ? ` · Лимит: ${curUnitCount}/${uStats.maxCount}` : ''}${bonusSummary ? ` · ${bonusSummary}` : ''}`,
+        disabled:
+          oniSealed ||
+          covenantUnitBlocked ||
+          heroBlocked ||
+          daimyoBlocked ||
+          maxCountBlocked ||
+          !ageOk ||
+          !resOk ||
+          !popOk,
+        locked: oniSealed || covenantUnitBlocked || heroBlocked || daimyoBlocked || maxCountBlocked || !ageOk,
         isHeroFrame: Boolean(uStats.isAltarHero),
         queueCount: queueCount > 0 ? queueCount : undefined,
         progress: activeProgress,
@@ -3216,7 +3508,10 @@ export class HudController {
       cursor++;
     }
 
-    // 2. Researchable technologies
+    // 2. Researchable technologies (place hero_altar upgrades cleanly in row 2 below the 3 hero cards)
+    if (b.kind === 'hero_altar' && cursor < 4) {
+      cursor = 4;
+    }
     for (const techId of bStats.researchableTechs) {
       if (cursor >= 11) break;
       if (player.researchedTechs.includes(techId)) continue;
@@ -3297,18 +3592,82 @@ export class HudController {
       }
     }
 
-    // 4. Ungarrison button if garrisoned units present
+    // 4. Castle Gate manual Lock / Unlock & Wall -> Gate conversion
+    if (b.kind === 'gate') {
+      const locked = Boolean(b.gateLocked);
+      slots[0] = {
+        key: `gate_lock:${b.id}:${locked}`,
+        title: locked ? 'Открыть ворота' : 'Запереть ворота',
+        desc: locked
+          ? 'Снять засов: свои войска снова смогут свободно проходить через ворота, а враги будут остановлены.'
+          : 'Намертво запереть ворота: никто не сможет пройти, включая союзные войска.',
+        hotkey: HOTKEYS[0],
+        glyph: locked ? '🔓' : '🔒',
+        shortLabel: locked ? 'Открыть' : 'Запереть',
+        active: locked,
+        onTrigger: () => this.callbacks.onToggleGateLock?.(b.id),
+      };
+    } else if (b.kind === 'wall') {
+      const upgradeCost: Resources = { wood: 30, food: 0, gold: 0, stone: 30 };
+      const resOk = isTraining || this.canAfford(player.resources, upgradeCost);
+      slots[0] = {
+        key: `wall_to_gate:${b.id}:${resOk}`,
+        title: 'Перестроить в ворота',
+        desc: 'Превратить этот участок стены в Крепостные ворота, сохранив положение и поворот. Ворота автоматически открываются для своих войск.',
+        hotkey: HOTKEYS[0],
+        iconPath: BUILDINGS.gate.iconPath,
+        glyph: '🏯',
+        shortLabel: 'Ворота',
+        costs: upgradeCost,
+        statsText: `Прочность: ${BUILDINGS.gate.hp} · Броня: ${BUILDINGS.gate.meleeArmor}/${BUILDINGS.gate.pierceArmor}`,
+        disabled: !resOk,
+        onTrigger: () => this.callbacks.onConvertWallToGate?.(b.id),
+      };
+    }
+
+    // 4b. Pray to Goddess Kitsune at Hero Altar (slot 8, hotkey Z)
+    if (b.kind === 'hero_altar') {
+      const prayerCd = Math.ceil(Math.max(0, player.altarPrayerCooldown ?? 0));
+      const prayerCost: Resources = { wood: 0, food: 35, gold: 45, stone: 0 };
+      const prayerResOk = isTraining || this.canAfford(player.resources, prayerCost);
+      const prayerBlockedDemon = hasDemonBarracks;
+      slots[8] = {
+        key: `altar_pray:${b.id}:${prayerBlockedDemon}:${prayerCd}:${prayerResOk}`,
+        title: prayerCd > 0 ? `Молитва Богине Кицунэ (${prayerCd}с)` : 'Молитва Богине Кицунэ',
+        desc: 'Вознести молитву Богине Кицунэ у Алтаря Героев (+24 Кицунэ; +30 Кицунэ, если рядом в 8.5м стоит Сохэй или Ямабуси). Недоступно при наличии Казарм Демонов.',
+        hotkey: HOTKEYS[8],
+        iconPath: 'icons/yokai_kitsune.png',
+        glyph: '🙏',
+        shortLabel: prayerCd > 0 ? `Молитва (${prayerCd}с)` : 'Молитва',
+        costs: prayerCost,
+        reqText: prayerBlockedDemon
+          ? '🔒 Осквернено: Казарма Демонов блокирует молитвы Кицунэ'
+          : prayerCd > 0
+            ? `Перезарядка: ${prayerCd}с`
+            : undefined,
+        statsText: '+24 Кицунэ (+30 с монахом рядом) · КД 22с',
+        disabled: prayerBlockedDemon || prayerCd > 0 || !prayerResOk,
+        locked: prayerBlockedDemon,
+        isHeroFrame: !prayerBlockedDemon,
+        onTrigger: () => this.callbacks.onPrayAtAltar?.(b.id),
+      };
+    }
+
+    // 5. Ungarrison button if garrisoned units present
     if (bStats.garrisonCap > 0 && b.garrisonedUnitIds.length > 0) {
-      slots[11] = {
+      slots[10] = {
         key: `ungarrison:${b.id}:${b.garrisonedUnitIds.length}`,
         title: `Вывести гарнизон (${b.garrisonedUnitIds.length})`,
         desc: 'Выпустить всех укрытых крестьян и самураев наружу.',
-        hotkey: HOTKEYS[11],
+        hotkey: HOTKEYS[10],
         glyph: '🚪',
         shortLabel: `Вывод (${b.garrisonedUnitIds.length})`,
         onTrigger: () => this.callbacks.onUngarrison(b.id),
       };
     }
+
+    // 6. Demolish building (always slot 11, with 50% refund penalty)
+    slots[11] = this.buildDemolishSlot(b, player);
 
     return bStats.name;
   }
@@ -3347,6 +3706,8 @@ export class HudController {
 
       if (!slot) {
         btn.className = 'cmd-btn cmd-empty';
+        btn.style.borderColor = '';
+        btn.style.background = '';
         if (img) img.hidden = true;
         if (glyphWrap) glyphWrap.hidden = true;
         if (qBadge) qBadge.hidden = true;
@@ -3359,6 +3720,10 @@ export class HudController {
       btn.classList.toggle('is-locked', Boolean(slot.locked));
       btn.classList.toggle('is-active', Boolean(slot.active));
       btn.classList.toggle('is-hero', Boolean(slot.isHeroFrame));
+      btn.style.borderColor = slot.isDanger ? 'rgba(218, 68, 56, 0.88)' : '';
+      btn.style.background = slot.isDanger
+        ? 'linear-gradient(180deg, rgba(145, 32, 28, 0.36), rgba(62, 16, 16, 0.54))'
+        : '';
 
       if (hotkeyEl) {
         hotkeyEl.hidden = false;
@@ -3573,6 +3938,7 @@ export class HudController {
     if (unit.team !== player.team) return stats.attack;
 
     const mods = CIVS[player.civ].modifiers;
+    let atk = stats.attack;
     if (stats.damageType === 'melee') {
       let bonus = 0;
       if (player.researchedTechs.includes('tamahagane')) bonus += 2;
@@ -3582,9 +3948,8 @@ export class HudController {
       ) {
         bonus += 2;
       }
-      return stats.attack + bonus;
-    }
-    if (stats.damageType === 'pierce') {
+      atk = stats.attack + bonus;
+    } else if (stats.damageType === 'pierce') {
       let bonus = 0;
       if (unit.kind === 'yumi' && player.researchedTechs.includes('yumi_archery')) {
         bonus += 1;
@@ -3592,13 +3957,25 @@ export class HudController {
       if (unit.kind === 'shinobi' && player.researchedTechs.includes('ninja_arts')) {
         bonus += 4;
       }
-      return stats.attack + bonus;
-    }
-    if (stats.damageType === 'gunpowder' || stats.damageType === 'siege') {
+      atk = stats.attack + bonus;
+    } else if (stats.damageType === 'gunpowder' || stats.damageType === 'siege') {
       const techBonus = player.researchedTechs.includes('teppo_drills') ? 3 : 0;
-      return Math.round(stats.attack * mods.gunpowderAttackMultiplier) + techBonus;
+      atk = Math.round(stats.attack * mods.gunpowderAttackMultiplier) + techBonus;
     }
-    return stats.attack;
+
+    const isDemon = stats.armorClasses.includes('demon') || Boolean(unit.isDemonCopy);
+    const align = player.alignment ?? 0;
+    if (align >= 400 && !isDemon) {
+      atk = Math.round(atk * 1.20);
+    } else if (isDemon) {
+      const oniScore = Math.max(0, -align);
+      if (oniScore >= 400) {
+        atk = Math.round(atk * 1.35);
+      } else if (oniScore >= 200) {
+        atk = Math.round(atk * 1.15);
+      }
+    }
+    return atk;
   }
 
   private getUnitRangeBonus(kind: UnitKind, player: PlayerState): number {
@@ -3706,14 +4083,35 @@ export class HudController {
         this.callbacks.onMinimapJump(this.currentDialogTargetPos.x, this.currentDialogTargetPos.z);
       }
       if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
-      this.callbacks.onDismissQuestDialog?.();
+      if (this.currentPeasantQuestId !== null) {
+        const qid = this.currentPeasantQuestId;
+        this.currentPeasantQuestId = null;
+        this.callbacks.onDeclinePeasantQuest?.(qid);
+      } else {
+        this.callbacks.onDismissQuestDialog?.();
+      }
+    });
+
+    this.btnQuestDialogAccept?.addEventListener('click', () => {
+      this.sound?.unlock();
+      if (this.currentPeasantQuestId === null) return;
+      const qid = this.currentPeasantQuestId;
+      this.currentPeasantQuestId = null;
+      if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
+      this.callbacks.onAcceptPeasantQuest?.(qid);
     });
 
     this.btnQuestDialogOk?.addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
       if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
-      this.callbacks.onDismissQuestDialog?.();
+      if (this.currentPeasantQuestId !== null) {
+        const qid = this.currentPeasantQuestId;
+        this.currentPeasantQuestId = null;
+        this.callbacks.onDeclinePeasantQuest?.(qid);
+      } else {
+        this.callbacks.onDismissQuestDialog?.();
+      }
     });
   }
 
@@ -3732,9 +4130,19 @@ export class HudController {
     if (!this.questTrackerList || !this.questTracker) return;
     const sq = snapshot.samuraiQuest;
     const eq = snapshot.edoiaQuest;
-    if (!sq && !eq) return;
+    const activePeasantQuests = (snapshot.peasantQuests ?? []).filter((q) => q.status === 'active');
+    if (!sq && !eq && activePeasantQuests.length === 0) return;
 
-    const sig = `${sq?.phase ?? ''}|${sq?.banditsAlive ?? 0}|${eq?.phase ?? ''}|${eq?.shumonRemaining ?? 0}|${Math.floor(snapshot.elapsedSeconds / 60)}`;
+    const pqSig = activePeasantQuests
+      .map((q) => {
+        const alive = q.predatorAnimalIds.filter((id) =>
+          snapshot.animals.some((a) => a.id === id && !a.dead && a.hp > 0)
+        ).length;
+        return `${q.id}:${alive}`;
+      })
+      .join(',');
+
+    const sig = `${sq?.phase ?? ''}|${sq?.banditsAlive ?? 0}|${eq?.phase ?? ''}|${eq?.shumonRemaining ?? 0}|${pqSig}|${Math.floor(snapshot.elapsedSeconds / 60)}`;
     if (sig === this.lastQuestTrackerSig) return;
     this.lastQuestTrackerSig = sig;
 
@@ -3812,6 +4220,22 @@ export class HudController {
       });
       this.questTrackerList.appendChild(item);
     }
+
+    for (const pq of activePeasantQuests) {
+      const alivePreds = pq.predatorAnimalIds.filter((id) =>
+        snapshot.animals.some((a) => a.id === id && !a.dead && a.hp > 0)
+      ).length;
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'quest-item';
+      item.innerHTML = `<div class="quest-item-head"><span>🐾 ${pq.settlementName}</span><span class="quest-item-status">Хищники: ${alivePreds}</span></div><div class="quest-item-desc">${pq.title} · ${pq.rewardLabel}</div>`;
+      item.addEventListener('click', () => {
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        this.callbacks.onMinimapJump(pq.x, pq.z);
+      });
+      this.questTrackerList.appendChild(item);
+    }
   }
 
   private updateQuestDialog(snapshot: SimSnapshot): void {
@@ -3820,22 +4244,48 @@ export class HudController {
     if (!dlg) {
       if (this.lastDialogId !== null) {
         this.lastDialogId = null;
+        this.currentPeasantQuestId = null;
         this.questDialogOverlay.hidden = true;
       }
       return;
     }
-    if (dlg.id === this.lastDialogId) return;
+    if (dlg.id === this.lastDialogId) {
+      if (dlg.peasantQuestId !== undefined && this.btnQuestDialogAccept) {
+        this.btnQuestDialogAccept.disabled = dlg.canAccept === false;
+      }
+      return;
+    }
     this.lastDialogId = dlg.id;
     this.currentDialogTargetPos = dlg.targetPos ?? null;
+    this.currentPeasantQuestId = dlg.peasantQuestId ?? null;
 
     if (this.questDialogBadge) {
-      this.questDialogBadge.textContent = dlg.questKind === 'edoia' || dlg.questKind === 'sunmo' ? '孫' : '侍';
+      this.questDialogBadge.textContent =
+        dlg.questKind === 'edoia' || dlg.questKind === 'sunmo'
+          ? '孫'
+          : dlg.questKind === 'peasant'
+            ? '村'
+            : '侍';
     }
     if (this.questDialogSpeaker) this.questDialogSpeaker.textContent = dlg.speaker;
     if (this.questDialogTitle) this.questDialogTitle.textContent = dlg.title;
     if (this.questDialogBody) this.questDialogBody.textContent = dlg.text;
     if (this.btnQuestDialogFocus) {
       this.btnQuestDialogFocus.hidden = !dlg.targetPos;
+    }
+    if (this.btnQuestDialogAccept) {
+      if (dlg.peasantQuestId !== undefined) {
+        this.btnQuestDialogAccept.hidden = false;
+        this.btnQuestDialogAccept.textContent = dlg.acceptLabel ?? 'Помочь';
+        this.btnQuestDialogAccept.disabled = dlg.canAccept === false;
+      } else {
+        this.btnQuestDialogAccept.hidden = true;
+        this.btnQuestDialogAccept.disabled = false;
+      }
+    }
+    if (this.btnQuestDialogOk) {
+      this.btnQuestDialogOk.textContent =
+        dlg.peasantQuestId !== undefined ? (dlg.declineLabel ?? 'Позже') : 'Понятно · 承知';
     }
     this.questDialogOverlay.hidden = false;
   }

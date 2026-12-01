@@ -16,6 +16,7 @@ import type {
   GameMode,
   LavaFissureEntity,
   MythGuardianKind,
+  PeasantQuestState,
   PlayableTeamId,
   PlayerCount,
   PlayerState,
@@ -42,6 +43,7 @@ import type {
 import {
   isPlayableTeam,
   NEUTRAL_TEAM_EDOIA,
+  NEUTRAL_TEAM_PEASANTS,
   NEUTRAL_TEAM_QUEST,
   NEUTRAL_TEAM_SHUMON,
 } from '../data/types.ts';
@@ -276,6 +278,7 @@ export class GameSimulation implements SimCommandHost {
   private readonly nav: NavGrid;
   private readonly fog: FogOfWar;
   private readonly ais: StrategicAI[] = [];
+  private readonly humanTeams: Set<TeamId>;
   private readonly rng: () => number;
 
   private aiEnabled: boolean;
@@ -288,6 +291,9 @@ export class GameSimulation implements SimCommandHost {
   private gameSpeed = 1.0;
   private winner: TeamId | null = null;
   private navDirty = false;
+  private navRebuildCooldown = 0;
+  private pathsComputedThisTick = 0;
+  private readonly maxPathsPerTick = 8;
   private lastUnderAttackEventTime: Record<TeamId, number> = {
     0: -999,
     1: -999,
@@ -297,16 +303,20 @@ export class GameSimulation implements SimCommandHost {
     5: -999,
     6: -999,
     7: -999,
+    8: -999,
   };
   private marketTradesCount: Record<ResourceKind, number> = { wood: 0, food: 0, gold: 0, stone: 0 };
   private amaterasuBlessingTimer = 0;
   private questAccum = 0;
+  private shumonAiAccum = 0;
   private sunmoPeaceTimer = 0;
   private sunmoPeaceCasterTeam: TeamId | null = null;
   private activeDialog: QuestDialogPrompt | null = null;
   private dialogClearTimer = 0;
   private samuraiQuest!: SamuraiQuestState;
   private edoiaQuest!: EdoiaQuestState;
+  private peasantQuests: PeasantQuestState[] = [];
+  private peasantStuckMap = new Map<number, { x: number; z: number; timer: number }>();
 
   private players: Record<TeamId, PlayerState>;
   private units: UnitEntity[] = [];
@@ -319,6 +329,7 @@ export class GameSimulation implements SimCommandHost {
   private solarSuns: SolarSunEntity[] = [];
   private fallenUnits: Array<{ kind: UnitKind; team: TeamId }> = [];
   private events: SimEvent[] = [];
+  private covenantAlertedTeams = new Set<TeamId>();
 
   constructor(partialConfig: Partial<GameConfig> = {}) {
     const mode: GameMode = partialConfig.mode ?? 'skirmish';
@@ -357,6 +368,7 @@ export class GameSimulation implements SimCommandHost {
     ];
     const slotCivs: CivId[] = Array.from({ length: 5 }, (_, idx) => this.config.slotCivs?.[idx] ?? defaultCivCycle[idx] ?? 'oda');
     const humanSet = new Set<TeamId>(this.config.humanTeams && this.config.humanTeams.length > 0 ? this.config.humanTeams : [0]);
+    this.humanTeams = humanSet;
 
     this.rng = createMulberry32(this.config.seed ^ 0x9e3779b9);
     this.map = generateMap(this.config.seed, slotCivs[0], slotCivs[1], this.playerCount);
@@ -386,10 +398,12 @@ export class GameSimulation implements SimCommandHost {
     playerRecord[NEUTRAL_TEAM_EDOIA] = this.createPlayerState(NEUTRAL_TEAM_EDOIA, 'uesugi', 'Племя Эдуя');
     playerRecord[NEUTRAL_TEAM_SHUMON] = this.createPlayerState(NEUTRAL_TEAM_SHUMON, 'takeda', 'Кочевники Шумоны');
     playerRecord[NEUTRAL_TEAM_QUEST] = this.createPlayerState(NEUTRAL_TEAM_QUEST, 'tokugawa', 'Самурай усадьбы');
+    playerRecord[NEUTRAL_TEAM_PEASANTS] = this.createPlayerState(NEUTRAL_TEAM_PEASANTS, 'oda', 'Мирные жители');
     this.players = playerRecord;
 
     this.spawnInitialWorld();
     this.spawnQuestSettlements();
+    this.spawnPeasantSettlements();
     this.nav.rebuildObstacles(this.buildings, this.resources);
     for (const t of this.activeTeams) {
       this.recomputePopulation(t);
@@ -415,6 +429,7 @@ export class GameSimulation implements SimCommandHost {
       maxPopCap: this.config.populationLimit,
       researchedTechs: [],
       techsInProgress: [],
+      altarPrayerCooldown: 0,
       alignment: 0,
       kitsuneGrantedTiers: [],
       oniGrantedTiers: [],
@@ -724,6 +739,73 @@ export class GameSimulation implements SimCommandHost {
     }
   }
 
+  public hasDemonBarracks(team: TeamId): boolean {
+    return this.buildings.some((b) => b.team === team && b.hp > 0 && b.kind === 'demon_barracks');
+  }
+
+  private enforceDemonBarracksCovenant(team: TeamId): void {
+    // 1. Kill all sacred clergy of this clan (sohei, uesugi_yamabushi, hero_dzumamoto)
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (u.team !== team || u.hp <= 0) continue;
+      if (!UNITS[u.kind].armorClasses.includes('monk')) continue;
+      u.invulnerableTimer = 0;
+      u.fireImmune = false;
+      this.events.push({
+        type: 'hero_dragon_fireball',
+        team,
+        pos: { x: u.x, y: u.y + 0.6, z: u.z },
+        entityId: u.id,
+      });
+      this.applyDamageToUnit(u, u.maxHp + 99999, 'spirit', team, 0.35, false);
+    }
+
+    // 2. Purge any queued clergy / non-Onijutsu heroes from building production queues
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (b.team !== team || b.hp <= 0 || b.queue.length === 0) continue;
+      b.queue = b.queue.filter(
+        (q) =>
+          !(
+            q.kind === 'unit' &&
+            (q.id === 'sohei' ||
+              q.id === 'uesugi_yamabushi' ||
+              q.id === 'hero_dzumamoto' ||
+              q.id === 'hero_shiro')
+          )
+      );
+    }
+
+    // 3. Ignite all religious shrines (Святилище Дзиндзя) so they burn down to ashes (Hero Altar stays intact!)
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (b.team !== team || b.hp <= 0 || b.kind !== 'shrine') continue;
+      if (!b.demonBurning) {
+        b.demonBurning = true;
+        this.events.push({
+          type: 'hero_dragon_fireball',
+          team,
+          pos: { x: b.x, y: b.y + 1.5, z: b.z },
+          entityId: b.id,
+        });
+      }
+    }
+
+    // 4. Emit crimson covenant alert toast the first time the covenant ignites
+    if (!this.covenantAlertedTeams.has(team)) {
+      this.covenantAlertedTeams.add(team);
+      const bldg = this.buildings.find((b) => b.team === team && b.kind === 'demon_barracks' && b.hp > 0);
+      this.events.push({
+        type: 'karma_shift',
+        team,
+        pos: bldg ? { x: bldg.x, y: bldg.y + 1.5, z: bldg.z } : { x: 0, y: 1, z: 0 },
+        detail:
+          'oni_up:0:🔥 Тёмный обет! Постройка Казарм Демонов погубила всех священников и сожгла святилища — в Алтаре доступен только Онидзюцу!',
+      });
+    }
+    this.recomputePopulation(team);
+  }
+
   public hasActiveOrQueuedAltarHero(team: TeamId): boolean {
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i]!;
@@ -741,17 +823,26 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private countActiveOrQueuedDaimyo(team: TeamId): number {
+    return this.countTeamUnitKindWithQueue(team, 'daimyo');
+  }
+
+  private countTeamUnitKindWithQueue(team: TeamId, kind: UnitKind): number {
     let count = 0;
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i]!;
-      if (u.team === team && u.hp > 0 && u.kind === 'daimyo') count++;
+      if (u.hp <= 0) continue;
+      if (u.team === team && u.kind === kind) {
+        count++;
+      } else if (kind === 'demon_akuryo' && u.possessedByTeam === team) {
+        count++;
+      }
     }
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i]!;
       if (b.team !== team || b.hp <= 0) continue;
       for (let q = 0; q < b.queue.length; q++) {
         const item = b.queue[q]!;
-        if (item.kind === 'unit' && item.id === 'daimyo') count++;
+        if (item.kind === 'unit' && item.id === kind) count++;
       }
     }
     return count;
@@ -761,6 +852,10 @@ export class GameSimulation implements SimCommandHost {
    *  alert the victim & nearby idle military defenders to immediately counter-charge the attacker! */
   private triggerLongRangeCounterAggro(victim: UnitEntity, fromX: number, fromZ: number): void {
     if (victim.hp <= 0 || victim.garrisonedInId !== null) return;
+    if (victim.kind === 'peaceful_peasant' || victim.team === NEUTRAL_TEAM_PEASANTS) {
+      this.triggerPeasantPanic(victim.x, victim.z, fromX, fromZ, 12.0, 8.5);
+      return;
+    }
     if (victim.kind !== 'villager' && victim.stance !== 'stand_ground' && victim.order.kind === 'idle') {
       this.issueMove([victim.id], fromX, fromZ, true);
     }
@@ -775,12 +870,18 @@ export class GameSimulation implements SimCommandHost {
     attackerZ: number,
     radius: number,
   ): void {
+    if (team === NEUTRAL_TEAM_PEASANTS) {
+      this.triggerPeasantPanic(centerX, centerZ, attackerX, attackerZ, Math.max(radius, 14.0), 8.5);
+      return;
+    }
     const radSq = radius * radius;
     const responders: number[] = [];
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i]!;
       if (u.team !== team || u.hp <= 0 || u.garrisonedInId !== null) continue;
-      if (u.kind === 'villager' || u.stance === 'stand_ground' || u.order.kind !== 'idle') continue;
+      if (u.kind === 'villager' || u.kind === 'peaceful_peasant' || u.stance === 'stand_ground' || u.order.kind !== 'idle') {
+        continue;
+      }
       const dx = u.x - centerX;
       const dz = u.z - centerZ;
       if (dx * dx + dz * dz <= radSq) {
@@ -921,6 +1022,8 @@ export class GameSimulation implements SimCommandHost {
         entityId: unit.id,
         detail: stats.name,
       });
+    } else if (kind === 'demon_suuiba') {
+      unit.suuibaLeapCooldown = 0;
     }
     this.units.push(unit);
     return unit;
@@ -1043,12 +1146,17 @@ export class GameSimulation implements SimCommandHost {
       selected: false,
       controlGroup: null,
       foodRemaining: stats.isFarm ? this.computeFarmFoodAmount(team) : undefined,
+      gateLocked: kind === 'gate' ? false : undefined,
+      gateOpenProgress: kind === 'gate' ? 0 : undefined,
     };
 
     this.buildings.push(building);
     this.navDirty = false;
     this.nav.rebuildObstacles(this.buildings, this.resources);
     player.stats.buildingsBuilt++;
+    if (kind === 'demon_barracks') {
+      this.enforceDemonBarracksCovenant(team);
+    }
     this.recomputePopulation(team);
     this.fog.update(0, this.units, this.buildings, true);
 
@@ -1125,6 +1233,10 @@ export class GameSimulation implements SimCommandHost {
       UNITS[kind].isAltarHero &&
       this.units.some((u) => u.team === team && u.hp > 0 && u.kind === kind)
     ) {
+      return null;
+    }
+    const maxCount = UNITS[kind].maxCount;
+    if (maxCount !== undefined && this.countTeamUnitKindWithQueue(team, kind) >= maxCount) {
       return null;
     }
     const margin = 2.5;
@@ -1302,7 +1414,10 @@ export class GameSimulation implements SimCommandHost {
           type: 'karma_shift',
           team,
           pos: { x: basePos.x, y: this.map.sampleHeight(basePos.x, basePos.z) + 1.5, z: basePos.z },
-          detail: `oni_up:${tier}:Демон Они (${tier}/500) · Тёмный дар пробуждён!`,
+          detail:
+            tier === 200
+              ? 'oni_up:200:Демон Они (200/500) · Открыты Казармы Демонов (鬼兵舎)!'
+              : `oni_up:${tier}:Демон Они (${tier}/500) · Тёмный дар пробуждён!`,
         });
       } else if (oniScore < tier && has) {
         player.oniGrantedTiers = player.oniGrantedTiers.filter((t) => t !== tier);
@@ -1319,7 +1434,10 @@ export class GameSimulation implements SimCommandHost {
           type: 'karma_shift',
           team,
           pos: { x: basePos.x, y: this.map.sampleHeight(basePos.x, basePos.z) + 1.5, z: basePos.z },
-          detail: `oni_down:${tier}:Кара Они (<${tier}) · Тёмные дары отозваны!`,
+          detail:
+            tier === 200
+              ? 'oni_down:200:Кара Они (<200) · Казармы Демонов запечатаны!'
+              : `oni_down:${tier}:Кара Они (<${tier}) · Тёмные дары отозваны!`,
         });
       }
     }
@@ -1498,6 +1616,7 @@ export class GameSimulation implements SimCommandHost {
       solarSuns: this.solarSuns,
       samuraiQuest: this.samuraiQuest,
       edoiaQuest: this.edoiaQuest,
+      peasantQuests: this.peasantQuests,
       sunmoPeaceTimer: this.sunmoPeaceTimer,
       sunmoPeaceCasterTeam: this.sunmoPeaceCasterTeam,
       activeDialog: this.activeDialog,
@@ -1506,6 +1625,10 @@ export class GameSimulation implements SimCommandHost {
   }
 
   public dismissActiveDialog(): void {
+    if (this.activeDialog?.peasantQuestId !== undefined) {
+      const pq = this.peasantQuests.find((q) => q.id === this.activeDialog?.peasantQuestId);
+      if (pq) pq.declineCooldown = 20.0;
+    }
     this.activeDialog = null;
     this.dialogClearTimer = 0;
   }
@@ -1514,14 +1637,14 @@ export class GameSimulation implements SimCommandHost {
     if (a === b) return false;
     // Edoia Pacifist Tribe (team 5) is ALWAYS protected by the unbreakable Shield of Goddess Sunmo!
     if (a === NEUTRAL_TEAM_EDOIA || b === NEUTRAL_TEAM_EDOIA) return false;
-    // Quest Samurai & Wife (team 7) are friendly/neutral; only Bandits (team 6) can harm Wife during active rescue!
+    // Peaceful Valley Peasants (team 8) NEVER attack anyone!
+    if (a === NEUTRAL_TEAM_PEASANTS) return false;
+    // Playable clans & Shumon raiders CAN attack peaceful peasants & their homesteads when explicitly ordered (but quest units do not)
+    if (b === NEUTRAL_TEAM_PEASANTS) {
+      return a !== NEUTRAL_TEAM_QUEST;
+    }
+    // Quest Samurai & Wife (team 7) are strictly neutral & invulnerable; bandits guard nearby without EVER targeting her!
     if (a === NEUTRAL_TEAM_QUEST || b === NEUTRAL_TEAM_QUEST) {
-      if (
-        (a === NEUTRAL_TEAM_SHUMON && b === NEUTRAL_TEAM_QUEST) &&
-        (this.samuraiQuest?.phase === 'active' || this.samuraiQuest?.phase === 'rescued')
-      ) {
-        return true;
-      }
       return false;
     }
     return true;
@@ -1577,6 +1700,71 @@ export class GameSimulation implements SimCommandHost {
     return { ok: true };
   }
 
+  public prayAtAltar(team: TeamId, buildingId: number): boolean {
+    const b = this.buildings.find(
+      (x) => x.id === buildingId && x.team === team && x.kind === 'hero_altar' && x.isConstructed && x.hp > 0
+    );
+    if (!b) return false;
+    const player = this.players[team];
+    if (!player || player.defeated) return false;
+
+    if (this.hasDemonBarracks(team)) {
+      this.events.push({
+        type: 'karma_shift',
+        team,
+        pos: { x: b.x, y: b.y + 1.5, z: b.z },
+        entityId: b.id,
+        detail: 'prayer_blocked:0:Казарма Демонов осквернила земли — Богиня Кицунэ не принимает молитвы!',
+      });
+      return false;
+    }
+
+    if ((player.altarPrayerCooldown ?? 0) > 0.05) return false;
+
+    const cost: Resources = { wood: 0, food: 35, gold: 45, stone: 0 };
+    if (this.mode !== 'training') {
+      if (!this.canAfford(player.resources, cost)) return false;
+      this.deductResources(player.resources, cost);
+    }
+
+    player.altarPrayerCooldown = 22.0;
+
+    const hasNearbyMonk = this.units.some(
+      (u) =>
+        u.team === team &&
+        u.hp > 0 &&
+        u.garrisonedInId === null &&
+        (u.kind === 'sohei' || u.kind === 'uesugi_yamabushi') &&
+        Math.hypot(u.x - b.x, u.z - b.z) <= 8.5
+    );
+    const gain = hasNearbyMonk ? 30 : 24;
+
+    this.adjustAlignment(team, gain, `Молитва Богине Кицунэ на Алтаре (+${gain} Кицунэ)`);
+    this.events.push({
+      type: 'heal_pulse',
+      team,
+      pos: { x: b.x, y: b.y + 1.8, z: b.z },
+    });
+    this.events.push({
+      type: 'amaterasu_blessing',
+      team,
+      pos: { x: b.x, y: b.y + 1.5, z: b.z },
+      detail: `altar_prayer|${gain}`,
+    });
+    return true;
+  }
+
+  private getHeroCooldownMultiplier(team: TeamId): number {
+    const player = this.players[team];
+    if (!player) return 1;
+    let mult = 1;
+    for (const tid of player.researchedTechs) {
+      const m = TECHS[tid]?.effects.heroCooldownMultiplier;
+      if (m) mult *= m;
+    }
+    return mult;
+  }
+
   public castHeroSkill(
     team: TeamId,
     heroUnitId: number,
@@ -1614,6 +1802,7 @@ export class GameSimulation implements SimCommandHost {
 
     const enemyTeam: TeamId = team === 0 ? 1 : 0;
     const lvl = hero.heroLevel ?? 1;
+    const cdMult = this.getHeroCooldownMultiplier(team);
 
     // =========================================================================
     // HERO: DZUMAMOTO — MESSENGER OF THE SUN (Посланник Солнца)
@@ -1622,7 +1811,7 @@ export class GameSimulation implements SimCommandHost {
       // ── SKILL 1 [1]: ORBS OF HARMONY (Массовые сферы регенерации союзникам) ──
       if (slot === 0) {
         hero.heroMana = Math.max(0, mana - meta.manaCost);
-        hero.heroSkillCooldowns[0] = meta.cooldown;
+        hero.heroSkillCooldowns[0] = meta.cooldown * cdMult;
         this.cancelPendingAttack(hero);
         hero.vx = 0;
         hero.vz = 0;
@@ -1656,7 +1845,7 @@ export class GameSimulation implements SimCommandHost {
       // ── SKILL 2 [2]: SOLAR TRANSCENDENCE (Полная неуязвимость 5с в радиусе!) ──
       if (slot === 1) {
         hero.heroMana = Math.max(0, mana - meta.manaCost);
-        hero.heroSkillCooldowns[1] = meta.cooldown;
+        hero.heroSkillCooldowns[1] = meta.cooldown * cdMult;
         this.cancelPendingAttack(hero);
         hero.vx = 0;
         hero.vz = 0;
@@ -1715,7 +1904,7 @@ export class GameSimulation implements SimCommandHost {
 
         hero.rotation = Math.atan2(cx - hero.x, cz - hero.z);
         hero.heroMana = Math.max(0, mana - meta.manaCost);
-        hero.heroSkillCooldowns[2] = meta.cooldown;
+        hero.heroSkillCooldowns[2] = meta.cooldown * cdMult;
         this.cancelPendingAttack(hero);
         hero.vx = 0;
         hero.vz = 0;
@@ -1747,7 +1936,7 @@ export class GameSimulation implements SimCommandHost {
 
       // ── ULTIMATE [4]: SUMMON THE SUN (Призыв Солнца: испепелить 10 целей кроме командиров +40% atk/spd на 8с!) ──
       hero.heroMana = Math.max(0, mana - meta.manaCost);
-      hero.heroSkillCooldowns[3] = meta.cooldown;
+      hero.heroSkillCooldowns[3] = meta.cooldown * cdMult;
       this.cancelPendingAttack(hero);
       hero.vx = 0;
       hero.vz = 0;
@@ -1788,7 +1977,7 @@ export class GameSimulation implements SimCommandHost {
           return { ok: false, reason: 'Дракон Кансай сейчас летит отдельно от Широ!' };
         }
         hero.heroMana = Math.max(0, mana - meta.manaCost);
-        hero.heroSkillCooldowns[0] = meta.cooldown;
+        hero.heroSkillCooldowns[0] = meta.cooldown * cdMult;
         hero.flyingTimer = 6.5;
         hero.heroCastAnimState = 'CastSummon';
         hero.heroCastAnimTimer = 0.45;
@@ -1839,7 +2028,7 @@ export class GameSimulation implements SimCommandHost {
 
         origin.rotation = Math.atan2(tx - origin.x, tz - origin.z);
         hero.heroMana = Math.max(0, mana - meta.manaCost);
-        hero.heroSkillCooldowns[1] = meta.cooldown;
+        hero.heroSkillCooldowns[1] = meta.cooldown * cdMult;
         this.cancelPendingAttack(origin);
         origin.vx = 0;
         origin.vz = 0;
@@ -1905,7 +2094,7 @@ export class GameSimulation implements SimCommandHost {
 
         hero.rotation = Math.atan2(tx - hero.x, tz - hero.z);
         hero.heroMana = Math.max(0, mana - meta.manaCost);
-        hero.heroSkillCooldowns[2] = meta.cooldown;
+        hero.heroSkillCooldowns[2] = meta.cooldown * cdMult;
         this.cancelPendingAttack(hero);
         hero.vx = 0;
         hero.vz = 0;
@@ -1992,7 +2181,7 @@ export class GameSimulation implements SimCommandHost {
         return { ok: false, reason: 'Кансай уже в свободном полёте!' };
       }
       hero.heroMana = Math.max(0, mana - meta.manaCost);
-      hero.heroSkillCooldowns[3] = meta.cooldown;
+      hero.heroSkillCooldowns[3] = meta.cooldown * cdMult;
       this.cancelPendingAttack(hero);
 
       // If Shiro was flying over water/trees/walls, place dismounted Shiro safely on nearest walkable tile!
@@ -2081,7 +2270,7 @@ export class GameSimulation implements SimCommandHost {
 
       hero.rotation = Math.atan2(dirX, dirZ);
       hero.heroMana = Math.max(0, mana - meta.manaCost);
-      hero.heroSkillCooldowns[0] = meta.cooldown;
+      hero.heroSkillCooldowns[0] = meta.cooldown * cdMult;
       this.cancelPendingAttack(hero);
       hero.devourTargetUnitId = null;
       hero.vx = 0;
@@ -2124,7 +2313,7 @@ export class GameSimulation implements SimCommandHost {
     // ── SKILL 2 [2]: TERRACOTTA HORDE (Орда Терракоты — герой бьёт по земле, восстают 10 статуй и по очереди зажигают глаза!) ──
     if (slot === 1) {
       hero.heroMana = Math.max(0, mana - meta.manaCost);
-      hero.heroSkillCooldowns[1] = meta.cooldown;
+      hero.heroSkillCooldowns[1] = meta.cooldown * cdMult;
       this.cancelPendingAttack(hero);
       hero.devourTargetUnitId = null;
       hero.vx = 0;
@@ -2144,7 +2333,7 @@ export class GameSimulation implements SimCommandHost {
     // ── ULTIMATE [4]: DEMONIC LEGION (Воскрешает 10 случайных павших юнитов как красных рогатых демонов с аурой огня!) ──
     if (slot === 3) {
       hero.heroMana = Math.max(0, mana - meta.manaCost);
-      hero.heroSkillCooldowns[3] = meta.cooldown;
+      hero.heroSkillCooldowns[3] = meta.cooldown * cdMult;
       this.cancelPendingAttack(hero);
       hero.devourTargetUnitId = null;
       hero.vx = 0;
@@ -2261,7 +2450,7 @@ export class GameSimulation implements SimCommandHost {
     // Chase target until within bite reach!
     hero.devourTargetUnitId = victim.id;
     hero.order = { kind: 'attack_unit', targetId: victim.id };
-    hero.waypoints = this.findUnitPath(hero, victim.x, victim.z);
+    hero.waypoints = this.findUnitPath(hero, victim.x, victim.z, true);
     return { ok: true };
   }
 
@@ -2278,7 +2467,7 @@ export class GameSimulation implements SimCommandHost {
     }
 
     hero.heroMana = Math.max(0, (hero.heroMana ?? 0) - meta.manaCost);
-    hero.heroSkillCooldowns[2] = meta.cooldown;
+    hero.heroSkillCooldowns[2] = meta.cooldown * this.getHeroCooldownMultiplier(hero.team);
     hero.devourTargetUnitId = null;
     this.cancelPendingAttack(hero);
     this.cancelPendingAttack(victim);
@@ -2403,17 +2592,65 @@ export class GameSimulation implements SimCommandHost {
     return idleVills[(currentlySelected + 1) % idleVills.length]!;
   }
 
+  public isAirborneUnit(u: UnitEntity): boolean {
+    return (
+      (u.kind === 'hero_shiro' && (u.flyingTimer ?? 0) > 0 && (u.shiroDismountedTimer ?? 0) <= 0) ||
+      u.kind === 'kansai_dragon'
+    );
+  }
+
+  private isMeleeOnlyAttacker(kind: UnitKind): boolean {
+    const s = UNITS[kind];
+    return !s.projectileKind && s.range <= 3.6;
+  }
+
   private isUnitFlying(u: UnitEntity): boolean {
     return (u.flyingTimer ?? 0) > 0 || u.kind === 'kansai_dragon';
   }
 
-  private findUnitPath(u: UnitEntity, tx: number, tz: number): Vec2[] {
+  private findUnitPath(u: UnitEntity, tx: number, tz: number, urgent = false): Vec2[] {
     const cx = clamp(tx, -MAP_HALF + 2, MAP_HALF - 2);
     const cz = clamp(tz, -MAP_HALF + 2, MAP_HALF - 2);
     if (this.isUnitFlying(u)) {
       return [{ x: cx, z: cz }];
     }
-    return this.nav.findPath(u.x, u.z, cx, cz);
+    if (!urgent && this.pathsComputedThisTick >= this.maxPathsPerTick) {
+      return [{ x: cx, z: cz }];
+    }
+    this.pathsComputedThisTick++;
+    return this.nav.findPath(u.x, u.z, cx, cz, urgent ? 5000 : 2800);
+  }
+
+  private cloneSharedWaypointsForUnit(u: UnitEntity, sharedPath: Vec2[], tx: number, tz: number): Vec2[] {
+    const wps: Vec2[] =
+      sharedPath.length > 1
+        ? [...sharedPath.slice(0, -1).map((p) => ({ x: p.x, z: p.z })), { x: tx, z: tz }]
+        : [{ x: tx, z: tz }];
+    while (wps.length > 1 && Math.hypot(wps[0]!.x - u.x, wps[0]!.z - u.z) <= 2.2) {
+      wps.shift();
+    }
+    return wps;
+  }
+
+  private computeSharedTargetPath(units: UnitEntity[], tx: number, tz: number, urgent: boolean): Vec2[] | null {
+    if (units.length <= 3 || !units.some((u) => !this.isUnitFlying(u))) {
+      return null;
+    }
+    const clampedX = clamp(tx, -MAP_HALF + 2, MAP_HALF - 2);
+    const clampedZ = clamp(tz, -MAP_HALF + 2, MAP_HALF - 2);
+    if (!urgent && this.pathsComputedThisTick >= this.maxPathsPerTick) {
+      return [{ x: clampedX, z: clampedZ }];
+    }
+    let cx = 0;
+    let cz = 0;
+    for (let i = 0; i < units.length; i++) {
+      cx += units[i]!.x;
+      cz += units[i]!.z;
+    }
+    cx /= units.length;
+    cz /= units.length;
+    this.pathsComputedThisTick++;
+    return this.nav.findPath(cx, cz, clampedX, clampedZ, urgent ? 5000 : 2800);
   }
 
   private cancelPendingAttack(u: UnitEntity): void {
@@ -2448,6 +2685,12 @@ export class GameSimulation implements SimCommandHost {
 
     const formation = units[0]!.formation;
     const offsets = this.computeFormationOffsets(units.length, formation);
+    const hasGroundUnit = units.some((u) => !this.isUnitFlying(u));
+    let sharedPath: Vec2[] | null = null;
+    if (units.length > 3 && hasGroundUnit) {
+      this.pathsComputedThisTick++;
+      sharedPath = this.nav.findPath(cx, cz, clampedX, clampedZ, 5000);
+    }
 
     for (let i = 0; i < units.length; i++) {
       const u = units[i]!;
@@ -2461,7 +2704,13 @@ export class GameSimulation implements SimCommandHost {
         kind: attackMove ? 'attack_move' : 'move',
         targetPos: { x: tx, z: tz },
       };
-      u.waypoints = this.findUnitPath(u, tx, tz);
+      if (sharedPath !== null) {
+        u.waypoints = this.isUnitFlying(u)
+          ? [{ x: tx, z: tz }]
+          : this.cloneSharedWaypointsForUnit(u, sharedPath, tx, tz);
+      } else {
+        u.waypoints = this.findUnitPath(u, tx, tz, true);
+      }
     }
   }
 
@@ -2481,7 +2730,7 @@ export class GameSimulation implements SimCommandHost {
         patrolEnd: endPos,
         patrolForward: true,
       };
-      u.waypoints = this.findUnitPath(u, endPos.x, endPos.z);
+      u.waypoints = this.findUnitPath(u, endPos.x, endPos.z, this.humanTeams.has(u.team));
     }
   }
 
@@ -2518,6 +2767,9 @@ export class GameSimulation implements SimCommandHost {
     const node = this.resources.find((r) => r.id === resourceId && !r.depleted && r.amount > 0);
     if (!node) return;
     const units = this.getAliveUnitsByIds(unitIds).filter((u) => UNITS[u.kind].canGather);
+    if (units.length === 0) return;
+    const isHuman = units.some((u) => this.humanTeams.has(u.team));
+    const sharedPath = this.computeSharedTargetPath(units, node.x, node.z, isHuman);
     for (const u of units) {
       this.cancelPendingAttack(u);
       u.gatherTool = null;
@@ -2531,7 +2783,13 @@ export class GameSimulation implements SimCommandHost {
         targetId: node.id,
         targetPos: { x: node.x, z: node.z },
       };
-      u.waypoints = this.findUnitPath(u, node.x, node.z);
+      if (sharedPath !== null) {
+        u.waypoints = this.isUnitFlying(u)
+          ? [{ x: node.x, z: node.z }]
+          : this.cloneSharedWaypointsForUnit(u, sharedPath, node.x, node.z);
+      } else {
+        u.waypoints = this.findUnitPath(u, node.x, node.z, this.humanTeams.has(u.team));
+      }
     }
   }
 
@@ -2589,7 +2847,7 @@ export class GameSimulation implements SimCommandHost {
         u.carryKind = 'food';
         u.lastGatherNodeId = farm.id;
         u.order = { kind: 'build', targetId: farm.id, targetPos: { x: farm.x, z: farm.z } };
-        u.waypoints = this.findUnitPath(u, farm.x, farm.z);
+        u.waypoints = this.findUnitPath(u, farm.x, farm.z, this.humanTeams.has(u.team));
       }
       return;
     }
@@ -2638,7 +2896,7 @@ export class GameSimulation implements SimCommandHost {
       u.carryKind = 'food';
       u.lastGatherNodeId = targetFarm.id;
       u.order = { kind: 'gather', targetId: targetFarm.id, targetPos: { x: targetFarm.x, z: targetFarm.z } };
-      u.waypoints = this.findUnitPath(u, targetFarm.x, targetFarm.z);
+      u.waypoints = this.findUnitPath(u, targetFarm.x, targetFarm.z, this.humanTeams.has(u.team));
     }
   }
 
@@ -2653,6 +2911,8 @@ export class GameSimulation implements SimCommandHost {
     }
 
     const units = this.getAliveUnitsByIds(unitIds);
+    const isHuman = units.some((u) => this.humanTeams.has(u.team));
+    const sharedPath = this.computeSharedTargetPath(units, animal.x, animal.z, isHuman);
     for (const u of units) {
       this.cancelPendingAttack(u);
       u.gatherTool = null;
@@ -2668,7 +2928,13 @@ export class GameSimulation implements SimCommandHost {
         targetId: animal.id,
         targetPos: { x: animal.x, z: animal.z },
       };
-      u.waypoints = this.findUnitPath(u, animal.x, animal.z);
+      if (sharedPath !== null) {
+        u.waypoints = this.isUnitFlying(u)
+          ? [{ x: animal.x, z: animal.z }]
+          : this.cloneSharedWaypointsForUnit(u, sharedPath, animal.x, animal.z);
+      } else {
+        u.waypoints = this.findUnitPath(u, animal.x, animal.z, this.humanTeams.has(u.team));
+      }
     }
   }
 
@@ -2679,16 +2945,31 @@ export class GameSimulation implements SimCommandHost {
     if (target.team === NEUTRAL_TEAM_EDOIA) return;
     // Gift of Sunmo global 30s peace: nobody can attack units!
     if (this.sunmoPeaceTimer > 0) return;
-    const units = this.getAliveUnitsByIds(unitIds);
+    const targetIsAirborne = this.isAirborneUnit(target);
+    const units = this.getAliveUnitsByIds(unitIds).filter(
+      (u) =>
+        u.team !== NEUTRAL_TEAM_PEASANTS &&
+        u.kind !== 'peaceful_peasant' &&
+        this.areTeamsHostile(u.team, target.team) &&
+        !(targetIsAirborne && this.isMeleeOnlyAttacker(u.kind))
+    );
+    if (units.length === 0) return;
+    const isHuman = units.some((u) => this.humanTeams.has(u.team));
+    const sharedPath = this.computeSharedTargetPath(units, target.x, target.z, isHuman);
     for (const u of units) {
-      if (!this.areTeamsHostile(u.team, target.team)) continue;
       u.gatherTool = null;
       u.order = {
         kind: 'attack_unit',
         targetId: target.id,
         targetPos: { x: target.x, z: target.z },
       };
-      u.waypoints = this.findUnitPath(u, target.x, target.z);
+      if (sharedPath !== null) {
+        u.waypoints = this.isUnitFlying(u)
+          ? [{ x: target.x, z: target.z }]
+          : this.cloneSharedWaypointsForUnit(u, sharedPath, target.x, target.z);
+      } else {
+        u.waypoints = this.findUnitPath(u, target.x, target.z, this.humanTeams.has(u.team));
+      }
     }
   }
 
@@ -2697,16 +2978,29 @@ export class GameSimulation implements SimCommandHost {
     if (!target) return;
     if (target.team === NEUTRAL_TEAM_EDOIA) return;
     if (this.sunmoPeaceTimer > 0) return;
-    const units = this.getAliveUnitsByIds(unitIds);
+    const units = this.getAliveUnitsByIds(unitIds).filter(
+      (u) =>
+        u.team !== NEUTRAL_TEAM_PEASANTS &&
+        u.kind !== 'peaceful_peasant' &&
+        this.areTeamsHostile(u.team, target.team)
+    );
+    if (units.length === 0) return;
+    const isHuman = units.some((u) => this.humanTeams.has(u.team));
+    const sharedPath = this.computeSharedTargetPath(units, target.x, target.z, isHuman);
     for (const u of units) {
-      if (!this.areTeamsHostile(u.team, target.team)) continue;
       u.gatherTool = null;
       u.order = {
         kind: 'attack_building',
         targetId: target.id,
         targetPos: { x: target.x, z: target.z },
       };
-      u.waypoints = this.findUnitPath(u, target.x, target.z);
+      if (sharedPath !== null) {
+        u.waypoints = this.isUnitFlying(u)
+          ? [{ x: target.x, z: target.z }]
+          : this.cloneSharedWaypointsForUnit(u, sharedPath, target.x, target.z);
+      } else {
+        u.waypoints = this.findUnitPath(u, target.x, target.z, this.humanTeams.has(u.team));
+      }
     }
   }
 
@@ -2722,6 +3016,21 @@ export class GameSimulation implements SimCommandHost {
 
     if (!ignoreAgeReq && this.mode !== 'training' && player.age < stats.ageReq) {
       return { valid: false, reason: `Требуется эпоха ${stats.ageReq}` };
+    }
+
+    if (kind === 'shrine' && this.hasDemonBarracks(team)) {
+      return { valid: false, reason: 'Недоступно при Казармах Демонов' };
+    }
+
+    const reqOni = stats.requiredOniKarma ?? 0;
+    if (reqOni > 0 && !ignoreAgeReq) {
+      const oniScore = Math.max(0, -(player.alignment ?? 0));
+      if (oniScore < reqOni) {
+        return {
+          valid: false,
+          reason: `Требуется карма Демона Они ≥ ${reqOni} (сейчас ${Math.round(oniScore)})`,
+        };
+      }
     }
 
     const margin = stats.footprintRadius + 2.5;
@@ -2751,13 +3060,18 @@ export class GameSimulation implements SimCommandHost {
 
     for (const b of this.buildings) {
       if (b.hp <= 0) continue;
-      const wallToWall = stats.isWall && b.kind === 'wall';
-      const wallToDefense = stats.isWall && (b.kind === 'watch_tower' || b.kind === 'castle');
+      const newIsWallOrGate = kind === 'wall' || kind === 'gate';
+      const existingIsWallOrGate = b.kind === 'wall' || b.kind === 'gate';
+      const wallToWall = kind === 'wall' && b.kind === 'wall';
+      const wallGatePair = newIsWallOrGate && existingIsWallOrGate && !wallToWall;
+      const wallToDefense = newIsWallOrGate && (b.kind === 'watch_tower' || b.kind === 'castle');
       const minSep = wallToWall
-        ? 2.15
-        : wallToDefense
-          ? stats.footprintRadius + b.radius - 0.55
-          : stats.footprintRadius + b.radius + 0.6;
+        ? 2.05
+        : wallGatePair
+          ? 2.65
+          : wallToDefense
+            ? stats.footprintRadius + b.radius - 0.55
+            : stats.footprintRadius + b.radius + 0.6;
       if (Math.hypot(x - b.x, z - b.z) < minSep) {
         return { valid: false, reason: 'Blocked by existing building' };
       }
@@ -2823,11 +3137,16 @@ export class GameSimulation implements SimCommandHost {
       selected: false,
       controlGroup: null,
       foodRemaining: stats.isFarm ? this.computeFarmFoodAmount(team) : undefined,
+      gateLocked: kind === 'gate' ? false : undefined,
+      gateOpenProgress: kind === 'gate' ? 0 : undefined,
     };
 
     this.buildings.push(building);
     this.navDirty = true;
-    this.nav.rebuildObstacles(this.buildings, this.resources);
+    this.navRebuildCooldown = 0;
+    if (kind === 'demon_barracks') {
+      this.enforceDemonBarracksCovenant(team);
+    }
 
     for (const u of builders) {
       if (u.team !== team) continue;
@@ -2838,7 +3157,7 @@ export class GameSimulation implements SimCommandHost {
         targetId: building.id,
         targetPos: { x: building.x, z: building.z },
       };
-      u.waypoints = this.findUnitPath(u, building.x, building.z);
+      u.waypoints = this.findUnitPath(u, building.x, building.z, this.humanTeams.has(u.team));
     }
 
     return building;
@@ -2894,7 +3213,7 @@ export class GameSimulation implements SimCommandHost {
 
     if (created.length === 0) return [];
     this.navDirty = true;
-    this.nav.rebuildObstacles(this.buildings, this.resources);
+    this.navRebuildCooldown = 0;
 
     // Distribute builders across the start/middle of the wall line so construction is snappy & natural
     for (let i = 0; i < builders.length; i++) {
@@ -2908,7 +3227,7 @@ export class GameSimulation implements SimCommandHost {
         targetId: targetSeg.id,
         targetPos: { x: targetSeg.x, z: targetSeg.z },
       };
-      u.waypoints = this.findUnitPath(u, targetSeg.x, targetSeg.z);
+      u.waypoints = this.findUnitPath(u, targetSeg.x, targetSeg.z, this.humanTeams.has(u.team));
     }
 
     return created;
@@ -2926,7 +3245,7 @@ export class GameSimulation implements SimCommandHost {
         targetId: bldg.id,
         targetPos: { x: bldg.x, z: bldg.z },
       };
-      u.waypoints = this.findUnitPath(u, bldg.x, bldg.z);
+      u.waypoints = this.findUnitPath(u, bldg.x, bldg.z, this.humanTeams.has(u.team));
     }
   }
 
@@ -2945,7 +3264,7 @@ export class GameSimulation implements SimCommandHost {
         targetId: dropoff.id,
         targetPos: { x: dropoff.x, z: dropoff.z },
       };
-      u.waypoints = this.findUnitPath(u, dropoff.x, dropoff.z);
+      u.waypoints = this.findUnitPath(u, dropoff.x, dropoff.z, this.humanTeams.has(u.team));
     }
   }
 
@@ -2961,7 +3280,122 @@ export class GameSimulation implements SimCommandHost {
     });
     bldg.hp = 0;
     this.navDirty = true;
+    this.navRebuildCooldown = 0;
+    return true;
+  }
+
+  public demolishBuilding(team: TeamId, buildingId: number): boolean {
+    const idx = this.buildings.findIndex((x) => x.id === buildingId && x.team === team && x.hp > 0);
+    if (idx === -1) return false;
+
+    const b = this.buildings[idx]!;
+    if (b.kind === 'town_center') {
+      const tcCount = this.buildings.filter(
+        (x) => x.team === team && x.kind === 'town_center' && x.hp > 0
+      ).length;
+      if (tcCount <= 1) {
+        this.events.push({
+          type: 'building_destroyed',
+          team,
+          pos: { x: b.x, y: b.y, z: b.z },
+          entityId: b.id,
+          detail: 'blocked_last_tc',
+        });
+        return false;
+      }
+    }
+
+    if (b.garrisonedUnitIds.length > 0) {
+      this.issueUngarrison(b.id);
+    }
+    while (b.queue.length > 0) {
+      this.cancelQueueItem(b.id, 0);
+    }
+
+    const baseCost = this.getBuildingCost(team, b.kind);
+    const refundWood = Math.floor(baseCost.wood * 0.5);
+    const refundFood = Math.floor(baseCost.food * 0.5);
+    const refundGold = Math.floor(baseCost.gold * 0.5);
+    const refundStone = Math.floor(baseCost.stone * 0.5);
+    this.refundResources(this.players[team].resources, {
+      wood: refundWood,
+      food: refundFood,
+      gold: refundGold,
+      stone: refundStone,
+    });
+
+    const refundParts: string[] = [];
+    if (refundWood > 0) refundParts.push(`${refundWood} дерева`);
+    if (refundFood > 0) refundParts.push(`${refundFood} риса`);
+    if (refundGold > 0) refundParts.push(`${refundGold} золота`);
+    if (refundStone > 0) refundParts.push(`${refundStone} камня`);
+    const refundLine = refundParts.length > 0 ? refundParts.join(', ') : 'нет ресурсов';
+
+    b.hp = 0;
+    b.selected = false;
+    this.buildings.splice(idx, 1);
+    this.navDirty = false;
     this.nav.rebuildObstacles(this.buildings, this.resources);
+    this.recomputePopulation(team);
+    this.events.push({
+      type: 'building_destroyed',
+      team,
+      pos: { x: b.x, y: b.y, z: b.z },
+      entityId: b.id,
+      detail: `demolished|Возврат 50%: ${refundLine}`,
+    });
+    return true;
+  }
+
+  public toggleGateLock(team: TeamId, buildingId: number): boolean {
+    const b = this.buildings.find(
+      (x) => x.id === buildingId && x.team === team && x.kind === 'gate' && x.isConstructed && x.hp > 0
+    );
+    if (!b) return false;
+    b.gateLocked = !b.gateLocked;
+    if (b.gateLocked) {
+      b.gateOpenProgress = 0;
+    }
+    this.navDirty = true;
+    this.navRebuildCooldown = 0;
+    this.events.push({
+      type: 'build_hammer',
+      team,
+      pos: { x: b.x, y: b.y + 1.0, z: b.z },
+      entityId: b.id,
+      detail: b.gateLocked ? 'gate_locked' : 'gate_unlocked',
+    });
+    return true;
+  }
+
+  public convertWallToGate(team: TeamId, wallBuildingId: number): boolean {
+    const b = this.buildings.find(
+      (x) => x.id === wallBuildingId && x.team === team && x.kind === 'wall' && x.isConstructed && x.hp > 0
+    );
+    if (!b) return false;
+
+    const upgradeCost: Resources = { wood: 30, food: 0, gold: 0, stone: 30 };
+    const player = this.players[team];
+    if (this.mode !== 'training') {
+      if (!this.canAfford(player.resources, upgradeCost)) return false;
+      this.deductResources(player.resources, upgradeCost);
+    }
+
+    b.kind = 'gate';
+    b.maxHp = this.computeBuildingMaxHp(team, 'gate');
+    b.hp = b.maxHp;
+    b.radius = BUILDINGS.gate.footprintRadius;
+    b.gateLocked = false;
+    b.gateOpenProgress = 0;
+    this.navDirty = true;
+    this.navRebuildCooldown = 0;
+    this.events.push({
+      type: 'building_complete',
+      team,
+      pos: { x: b.x, y: b.y, z: b.z },
+      entityId: b.id,
+      detail: 'gate',
+    });
     return true;
   }
 
@@ -3038,7 +3472,8 @@ export class GameSimulation implements SimCommandHost {
             controlGroup: null,
           };
           this.buildings.push(b);
-          this.nav.rebuildObstacles(this.buildings, this.resources);
+          this.navDirty = true;
+          this.navRebuildCooldown = 0;
           constructionBuildingId = b.id;
 
           const v1 = this.spawnUnitEntity(0, 'villager', site.x + 2.4, site.z + 1.2, -2.0);
@@ -3134,6 +3569,8 @@ export class GameSimulation implements SimCommandHost {
     if (cap <= 0) return;
 
     const units = this.getAliveUnitsByIds(unitIds).filter((u) => u.team === bldg.team && u.kind !== 'ozutsu');
+    const isHuman = units.some((u) => this.humanTeams.has(u.team));
+    const sharedPath = this.computeSharedTargetPath(units, bldg.x, bldg.z, isHuman);
     for (const u of units) {
       this.cancelPendingAttack(u);
       u.gatherTool = null;
@@ -3142,7 +3579,13 @@ export class GameSimulation implements SimCommandHost {
         targetId: bldg.id,
         targetPos: { x: bldg.x, z: bldg.z },
       };
-      u.waypoints = this.findUnitPath(u, bldg.x, bldg.z);
+      if (sharedPath !== null) {
+        u.waypoints = this.isUnitFlying(u)
+          ? [{ x: bldg.x, z: bldg.z }]
+          : this.cloneSharedWaypointsForUnit(u, sharedPath, bldg.x, bldg.z);
+      } else {
+        u.waypoints = this.findUnitPath(u, bldg.x, bldg.z, this.humanTeams.has(u.team));
+      }
     }
   }
 
@@ -3190,10 +3633,26 @@ export class GameSimulation implements SimCommandHost {
     if (!bStats.trainableUnits.includes(unitKind)) return false;
 
     const player = this.players[bldg.team];
+    const reqOni = bStats.requiredOniKarma ?? 0;
+    if (reqOni > 0 && this.mode !== 'training' && Math.max(0, -(player.alignment ?? 0)) < reqOni) {
+      return false;
+    }
     const uStats = UNITS[unitKind];
     if (uStats.civOnly && uStats.civOnly !== player.civ) return false;
+    if (
+      this.hasDemonBarracks(bldg.team) &&
+      (unitKind === 'sohei' ||
+        unitKind === 'uesugi_yamabushi' ||
+        unitKind === 'hero_dzumamoto' ||
+        unitKind === 'hero_shiro')
+    ) {
+      return false;
+    }
     if (uStats.isAltarHero && this.hasActiveOrQueuedAltarHero(bldg.team)) return false;
     if (unitKind === 'daimyo' && this.countActiveOrQueuedDaimyo(bldg.team) >= 3) return false;
+    if (uStats.maxCount !== undefined && this.countTeamUnitKindWithQueue(bldg.team, unitKind) >= uStats.maxCount) {
+      return false;
+    }
     if (this.mode !== 'training' && player.age < uStats.ageReq) return false;
     if (bldg.queue.length >= 5) return false;
 
@@ -3337,10 +3796,10 @@ export class GameSimulation implements SimCommandHost {
   public step(dt: number): void {
     if (this.paused || this.winner !== null) return;
     const clampedDt = Math.max(0, Math.min(dt, 0.25)) * this.gameSpeed;
-    this.accumulator += clampedDt;
+    this.accumulator = Math.min(this.accumulator + clampedDt, FIXED_TIMESTEP * 2.5);
 
     let substeps = 0;
-    while (this.accumulator + 1e-6 >= FIXED_TIMESTEP && substeps < 12) {
+    while (this.accumulator + 1e-6 >= FIXED_TIMESTEP && substeps < 3) {
       this.stepFixed(FIXED_TIMESTEP);
       this.accumulator = Math.max(0, this.accumulator - FIXED_TIMESTEP);
       substeps++;
@@ -3350,10 +3809,13 @@ export class GameSimulation implements SimCommandHost {
   private stepFixed(dt: number): void {
     this.tick++;
     this.elapsedSeconds += dt;
+    this.pathsComputedThisTick = 0;
+    this.navRebuildCooldown = Math.max(0, this.navRebuildCooldown - dt);
 
-    if (this.navDirty) {
+    if (this.navDirty && this.navRebuildCooldown <= 0) {
       this.nav.rebuildObstacles(this.buildings, this.resources);
       this.navDirty = false;
+      this.navRebuildCooldown = 0.15;
     }
 
     // 1. Update Strategic AIs (supports 2, 3, 4, or 5 players!)
@@ -3377,6 +3839,7 @@ export class GameSimulation implements SimCommandHost {
       }
     }
     this.updateQuests(dt);
+    this.tickShumonRaiderAI(dt);
 
     // 2. Update Spirit regeneration, Brush cooldowns & active buffs
     this.updateSpiritAndBuffs(dt);
@@ -3429,6 +3892,9 @@ export class GameSimulation implements SimCommandHost {
       if (player.sunmoGiftCooldown && player.sunmoGiftCooldown > 0) {
         player.sunmoGiftCooldown = Math.max(0, player.sunmoGiftCooldown - dt);
       }
+      if (player.altarPrayerCooldown && player.altarPrayerCooldown > 0) {
+        player.altarPrayerCooldown = Math.max(0, player.altarPrayerCooldown - dt);
+      }
 
       if (this.mode === 'training' && team === 0) {
         player.spirit = player.maxSpirit;
@@ -3467,7 +3933,67 @@ export class GameSimulation implements SimCommandHost {
   private updateBuildings(dt: number): void {
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i]!;
-      if (b.hp <= 0 || !b.isConstructed) continue;
+      if (b.hp <= 0) continue;
+
+      if (b.demonBurning) {
+        const burnDmg = Math.max(180, b.maxHp * 0.48) * dt;
+        b.hp = Math.max(0, b.hp - burnDmg);
+        if (this.tick % 6 === 0) {
+          this.events.push({
+            type: 'hero_dragon_fireball',
+            team: b.team,
+            pos: {
+              x: b.x + (this.rng() - 0.5) * b.radius,
+              y: b.y + 1.2 + this.rng() * 1.4,
+              z: b.z + (this.rng() - 0.5) * b.radius,
+            },
+            entityId: b.id,
+          });
+        }
+        if (b.hp <= 0) {
+          b.hp = 0;
+          b.selected = false;
+          this.events.push({
+            type: 'building_destroyed',
+            team: b.team,
+            pos: { x: b.x, y: b.y, z: b.z },
+            entityId: b.id,
+            detail: b.kind,
+          });
+          this.recomputePopulation(b.team);
+          continue;
+        }
+      }
+
+      if (!b.isConstructed) continue;
+
+      // Smoothly open/close Castle Gates for allied units unless locked or an enemy is right at the threshold
+      if (b.kind === 'gate') {
+        let shouldOpen = false;
+        if (!b.gateLocked) {
+          let allyNear = false;
+          let enemyNear = false;
+          for (let ui = 0; ui < this.units.length; ui++) {
+            const u = this.units[ui]!;
+            if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+            const d = Math.hypot(u.x - b.x, u.z - b.z);
+            if (u.team === b.team && d <= 5.2) {
+              allyNear = true;
+            } else if (this.areTeamsHostile(u.team, b.team) && d <= 3.6) {
+              enemyNear = true;
+              break;
+            }
+          }
+          shouldOpen = allyNear && !enemyNear;
+        }
+        const curOpen = b.gateOpenProgress ?? 0;
+        const targetOpen = shouldOpen ? 1 : 0;
+        const step = dt * 3.8;
+        b.gateOpenProgress =
+          curOpen < targetOpen
+            ? Math.min(1, curOpen + step)
+            : Math.max(0, curOpen - step);
+      }
 
       const stats = BUILDINGS[b.kind];
       const player = this.players[b.team];
@@ -3672,6 +4198,13 @@ export class GameSimulation implements SimCommandHost {
         this.adjustAlignment(bldg.team, 50, 'Призыв Дзумамото (+50 Кицунэ)');
       } else if (unitKind === 'hero_onijutsu') {
         this.adjustAlignment(bldg.team, -55, 'Призыв Демона Онидзюцу (+55 Они)');
+      } else if (
+        unitKind === 'demon_akuryo' ||
+        unitKind === 'demon_jorogumo' ||
+        unitKind === 'demon_ondeko' ||
+        unitKind === 'demon_suuiba'
+      ) {
+        this.adjustAlignment(bldg.team, -6, 'Призыв демона (+6 Они)');
       }
     }
 
@@ -3706,6 +4239,7 @@ export class GameSimulation implements SimCommandHost {
       if (u.kind === 'samurai' && effects.samuraiHpBonus) deltaHp += effects.samuraiHpBonus;
       if (u.kind === 'sohei' && effects.soheiHpBonus) deltaHp += effects.soheiHpBonus;
       if (u.kind === 'daimyo' && effects.daimyoHpBonus) deltaHp += effects.daimyoHpBonus;
+      if (UNITS[u.kind].isAltarHero && effects.heroHpBonus) deltaHp += effects.heroHpBonus;
       if (effects.infantryHpBonus && UNITS[u.kind].armorClasses.includes('infantry')) {
         deltaHp += effects.infantryHpBonus;
       }
@@ -3969,6 +4503,72 @@ export class GameSimulation implements SimCommandHost {
       if (u.stunTimer && u.stunTimer > 0) {
         u.stunTimer = Math.max(0, u.stunTimer - dt);
       }
+      if (u.poisonTimer && u.poisonTimer > 0) {
+        if ((u.invulnerableTimer ?? 0) > 0) {
+          u.poisonTimer = 0;
+        } else {
+          u.poisonTimer = Math.max(0, u.poisonTimer - dt);
+          u.poisonTickTimer = (u.poisonTickTimer ?? 0.5) - dt;
+          if (u.poisonTickTimer <= 0) {
+            u.poisonTickTimer = 1.0;
+            const oppTeam: TeamId = u.team === 0 ? 1 : 0;
+            const srcTeam = u.poisonSourceTeam ?? oppTeam;
+            this.applyDamageToUnit(u, Math.max(1, Math.round(u.poisonDps ?? 7)), 'spirit', srcTeam, 0.16, false);
+            this.events.push({
+              type: 'demon_poison_tick',
+              team: srcTeam,
+              pos: { x: u.x, y: u.y + 0.85, z: u.z },
+              entityId: u.id,
+            });
+            if (u.hp <= 0) {
+              continue;
+            }
+          }
+        }
+      }
+      if (u.hurtTimer && u.hurtTimer > 0) {
+        u.hurtTimer = Math.max(0, u.hurtTimer - dt);
+      }
+      if (u.possessedByTeam !== undefined && u.hp > 0) {
+        u.possessedTimer = (u.possessedTimer ?? 15.0) - dt;
+        if (u.possessedTimer <= 0) {
+          const spiritTeam = u.possessedByTeam;
+          const spiritHp = Math.min(UNITS.demon_akuryo.hp, Math.max(85, u.possessedSpiritHp ?? UNITS.demon_akuryo.hp));
+          const origTeam = u.possessedOriginalTeam ?? u.team;
+          u.team = origTeam;
+          u.possessedByTeam = undefined;
+          u.possessedOriginalTeam = undefined;
+          u.possessedSpiritHp = undefined;
+          u.possessedTimer = undefined;
+          u.selected = false;
+          this.cancelPendingAttack(u);
+          u.order = { kind: 'idle' };
+          u.waypoints = [];
+          const candX = clamp(u.x + 1.15, -MAP_HALF + 2, MAP_HALF - 2);
+          const candZ = clamp(u.z + 0.55, -MAP_HALF + 2, MAP_HALF - 2);
+          const canSpawnBeside = this.nav.isWorldWalkable(candX, candZ);
+          const emerged = this.spawnUnitEntity(
+            spiritTeam,
+            'demon_akuryo',
+            canSpawnBeside ? candX : u.x,
+            canSpawnBeside ? candZ : u.z,
+            u.rotation
+          );
+          emerged.hp = spiritHp;
+          emerged.possessionUsed = true;
+          emerged.stance = 'aggressive';
+          this.recomputePopulation(spiritTeam);
+          if (origTeam !== spiritTeam) {
+            this.recomputePopulation(origTeam);
+          }
+          this.events.push({
+            type: 'demon_possess_emerge',
+            team: spiritTeam,
+            pos: { x: emerged.x, y: emerged.y + 0.9, z: emerged.z },
+            entityId: emerged.id,
+          });
+        }
+      }
       if (u.grappledByAnimalId != null) {
         const grappler = this.animals.find(
           (a) => a.id === u.grappledByAnimalId && !a.dead && a.hp > 0 && a.grappleTargetId === u.id
@@ -4014,6 +4614,23 @@ export class GameSimulation implements SimCommandHost {
         u.animState = 'Idle';
         u.y = this.map.sampleHeight(u.x, u.z);
         continue;
+      }
+
+      // Ondeko Cursed Dance Trance: victim is frozen in place and dances helplessly!
+      if ((u.danceTranceTimer ?? 0) > 0) {
+        u.danceTranceTimer = Math.max(0, (u.danceTranceTimer ?? 0) - dt);
+        if (u.danceTranceTimer <= 0) {
+          u.danceDrainedById = undefined;
+        } else {
+          this.cancelPendingAttack(u);
+          u.vx = 0;
+          u.vz = 0;
+          u.chargeTimer = 0;
+          u.isCharged = false;
+          u.animState = 'Idle';
+          u.y = this.map.sampleHeight(u.x, u.z);
+          continue;
+        }
       }
 
       // Cinematic Rising-From-The-Ground Lifecycle (Terracotta Horde [2] AND Demonic Legion [4]!):
@@ -4216,6 +4833,12 @@ export class GameSimulation implements SimCommandHost {
       if (stats.isAltarHero && u.heroLevel && u.heroLevel > 1) {
         regenRate += (u.heroLevel - 1) * 0.55;
       }
+      if (stats.isAltarHero) {
+        for (const tid of uPlayer.researchedTechs) {
+          const hb = TECHS[tid]?.effects.heroRegenBonus;
+          if (hb) regenRate += hb;
+        }
+      }
       if (regenRate > 0 && u.hp < u.maxHp) {
         u.hp = Math.min(u.maxHp, u.hp + regenRate * dt);
       }
@@ -4319,6 +4942,25 @@ export class GameSimulation implements SimCommandHost {
         }
       }
 
+      // Demon Barracks Unique Demon Mechanics: Jorogumo morph/eat, Ondeko dance-drain/spin, Suuiba backline leap!
+      if (u.kind === 'demon_jorogumo') {
+        this.updateJorogumoState(u, dt);
+        if ((u.jorogumoEatTimer ?? 0) > 0) {
+          this.cancelPendingAttack(u);
+          u.vx = 0;
+          u.vz = 0;
+          u.animState = 'Eat';
+          u.y = this.map.sampleHeight(u.x, u.z);
+          continue;
+        }
+      } else if (u.kind === 'demon_ondeko') {
+        this.updateOndekoState(u, dt);
+      } else if (u.kind === 'demon_suuiba') {
+        if (this.updateSuuibaLeap(u, dt)) {
+          continue;
+        }
+      }
+
       u.attackCooldown = Math.max(0, u.attackCooldown - dt);
 
       if (u.pendingAttackTimer !== undefined) {
@@ -4368,6 +5010,504 @@ export class GameSimulation implements SimCommandHost {
 
       u.y = this.map.sampleHeight(u.x, u.z);
     }
+
+    // Solid building push-out (circular) + solid OBB push-out against walls & enemy/locked gates
+    const solidBuildings: BuildingEntity[] = [];
+    const wallOrGateList: BuildingEntity[] = [];
+    for (let bi = 0; bi < this.buildings.length; bi++) {
+      const b = this.buildings[bi]!;
+      if (b.hp <= 0) continue;
+      if (b.kind === 'wall' || b.kind === 'gate') {
+        wallOrGateList.push(b);
+      } else if (!BUILDINGS[b.kind].isFarm) {
+        solidBuildings.push(b);
+      }
+    }
+
+    if (solidBuildings.length > 0 || wallOrGateList.length > 0) {
+      for (let i = 0; i < this.units.length; i++) {
+        const u = this.units[i]!;
+        if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+        if (
+          this.isUnitFlying(u) ||
+          (u.suuibaLeapTimer ?? 0) > 0 ||
+          u.devouredByHeroId != null
+        ) {
+          continue;
+        }
+        let pushed = false;
+
+        for (let pass = 0; pass < 2; pass++) {
+          let passPushed = false;
+          for (let bi = 0; bi < solidBuildings.length; bi++) {
+            const b = solidBuildings[bi]!;
+            const minDist = b.radius + u.radius;
+            const dx = u.x - b.x;
+            const dz = u.z - b.z;
+            if (Math.abs(dx) >= minDist || Math.abs(dz) >= minDist) continue;
+            const dist = Math.hypot(dx, dz);
+            if (dist < minDist) {
+              const targetDist = minDist + 0.12;
+              let nx: number;
+              let nz: number;
+              if (dist < 0.01) {
+                const ang = u.id * 1.618;
+                nx = Math.cos(ang);
+                nz = Math.sin(ang);
+              } else {
+                nx = dx / dist;
+                nz = dz / dist;
+              }
+              u.x = clamp(b.x + nx * targetDist, -MAP_HALF + 2, MAP_HALF - 2);
+              u.z = clamp(b.z + nz * targetDist, -MAP_HALF + 2, MAP_HALF - 2);
+              pushed = true;
+              passPushed = true;
+            }
+          }
+          if (!passPushed) break;
+        }
+
+        for (let wi = 0; wi < wallOrGateList.length; wi++) {
+          const b = wallOrGateList[wi]!;
+          if (b.kind === 'gate' && b.team === u.team && !b.gateLocked) continue;
+
+          const dirX = Math.cos(b.rotation);
+          const dirZ = -Math.sin(b.rotation);
+          const perpX = -dirZ;
+          const perpZ = dirX;
+          const halfLen = b.kind === 'gate' ? 2.45 : 1.78;
+          const halfThick = 0.92 + u.radius;
+
+          const rx = u.x - b.x;
+          const rz = u.z - b.z;
+          const along = rx * dirX + rz * dirZ;
+          const across = rx * perpX + rz * perpZ;
+
+          if (Math.abs(along) < halfLen && Math.abs(across) < halfThick) {
+            const penAlong = halfLen - Math.abs(along);
+            const penAcross = halfThick - Math.abs(across);
+            if (penAcross <= penAlong) {
+              const sign = across >= 0 ? 1 : -1;
+              const push = penAcross + 0.02;
+              u.x += perpX * sign * push;
+              u.z += perpZ * sign * push;
+            } else {
+              const sign = along >= 0 ? 1 : -1;
+              const push = penAlong + 0.02;
+              u.x += dirX * sign * push;
+              u.z += dirZ * sign * push;
+            }
+            u.x = clamp(u.x, -MAP_HALF + 2, MAP_HALF - 2);
+            u.z = clamp(u.z, -MAP_HALF + 2, MAP_HALF - 2);
+            pushed = true;
+
+            if (
+              u.order.kind === 'attack_move' &&
+              b.team !== u.team &&
+              this.areTeamsHostile(u.team, b.team) &&
+              this.sunmoPeaceTimer <= 0 &&
+              UNITS[u.kind].attack > 0 &&
+              u.kind !== 'villager' &&
+              u.kind !== 'peaceful_peasant'
+            ) {
+              u.order = { kind: 'attack_building', targetId: b.id, targetPos: { x: b.x, z: b.z } };
+              u.waypoints = [];
+            }
+          }
+        }
+        if (pushed) {
+          u.y = this.map.sampleHeight(u.x, u.z);
+        }
+      }
+    }
+
+    // Anti-stuck guard for peaceful_peasant: cancel stuck move order after <0.25m progress over 1.5s and pick a fresh clear yard waypoint
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (
+        u.kind !== 'peaceful_peasant' ||
+        u.hp <= 0 ||
+        u.garrisonedInId !== null ||
+        u.order.kind !== 'move' ||
+        (u.stunTimer ?? 0) > 0 ||
+        (u.danceTranceTimer ?? 0) > 0 ||
+        u.devouredByHeroId != null
+      ) {
+        this.peasantStuckMap.delete(u.id);
+        continue;
+      }
+      const tracker = this.peasantStuckMap.get(u.id);
+      if (!tracker) {
+        this.peasantStuckMap.set(u.id, { x: u.x, z: u.z, timer: 0 });
+        continue;
+      }
+      if (Math.hypot(u.x - tracker.x, u.z - tracker.z) >= 0.25) {
+        tracker.x = u.x;
+        tracker.z = u.z;
+        tracker.timer = 0;
+      } else {
+        tracker.timer += dt;
+        if (tracker.timer >= 1.5) {
+          this.peasantStuckMap.delete(u.id);
+          u.order = { kind: 'idle' };
+          u.waypoints = [];
+          u.vx = 0;
+          u.vz = 0;
+          u.gatherTool = null;
+          u.animState = 'Idle';
+          if ((u.hurtTimer ?? 0) > 0) {
+            const home = u.homePos ?? { x: u.x, z: u.z };
+            this.fleePeacefulPeasant(u, home.x, home.z);
+          } else {
+            this.assignPeacefulPeasantYardWaypoint(u);
+          }
+        }
+      }
+    }
+  }
+
+  private updateJorogumoState(u: UnitEntity, dt: number): void {
+    if ((u.jorogumoMorphTimer ?? 0) > 0) {
+      u.jorogumoMorphTimer = Math.max(0, (u.jorogumoMorphTimer ?? 0) - dt);
+    }
+    if ((u.jorogumoEatTimer ?? 0) > 0) {
+      u.jorogumoEatTimer = Math.max(0, (u.jorogumoEatTimer ?? 0) - dt);
+      u.jorogumoMutated = true;
+      u.hp = Math.min(u.maxHp, u.hp + 28 * dt);
+      u.jorogumoEatVfxTick = (u.jorogumoEatVfxTick ?? 0.55) - dt;
+      if (u.jorogumoEatVfxTick <= 0) {
+        u.jorogumoEatVfxTick = 0.55;
+        this.events.push({
+          type: 'demon_jorogumo_eat',
+          team: u.team,
+          pos: { x: u.x, y: u.y + 0.6, z: u.z },
+          entityId: u.id,
+          detail: 'tick',
+        });
+      }
+      return;
+    }
+    if ((u.jorogumoCombatCooldown ?? 0) > 0) {
+      u.jorogumoCombatCooldown = Math.max(0, (u.jorogumoCombatCooldown ?? 0) - dt);
+    }
+
+    let enemyNear =
+      this.findNearestHostileUnit(u.x, u.z, u.team, 9.8, 0, false) !== null ||
+      this.findNearestHostileBuilding(u.x, u.z, u.team, 9.8) !== null;
+    if (!enemyNear && u.order.kind === 'attack_unit' && u.order.targetId !== undefined) {
+      const t = this.units.find((x) => x.id === u.order.targetId && x.hp > 0);
+      if (t && !this.isAirborneUnit(t) && Math.hypot(t.x - u.x, t.z - u.z) <= 10.5) enemyNear = true;
+    } else if (!enemyNear && u.order.kind === 'attack_building' && u.order.targetId !== undefined) {
+      const b = this.buildings.find((x) => x.id === u.order.targetId && x.hp > 0);
+      if (b && Math.hypot(b.x - u.x, b.z - u.z) <= 10.5) enemyNear = true;
+    }
+
+    if (enemyNear) {
+      u.jorogumoCombatCooldown = 6.0;
+      if (!u.jorogumoMutated) {
+        u.jorogumoMutated = true;
+        u.jorogumoMorphTimer = 0.72;
+        this.events.push({
+          type: 'demon_jorogumo_morph',
+          team: u.team,
+          pos: { x: u.x, y: u.y + 0.8, z: u.z },
+          entityId: u.id,
+        });
+      }
+    } else if ((u.jorogumoCombatCooldown ?? 0) <= 0) {
+      u.jorogumoMutated = false;
+    }
+  }
+
+  private updateOndekoState(u: UnitEntity, dt: number): void {
+    const oniScore = Math.max(0, -(this.players[u.team]?.alignment ?? 0));
+    const oniDamageMult = oniScore >= 400 ? 1.35 : oniScore >= 200 ? 1.15 : 1.0;
+
+    // 1. Validate existing dancing victims (release if dead, garrisoned, or >8.5m away)
+    const activeDancers: UnitEntity[] = [];
+    for (let i = 0; i < this.units.length; i++) {
+      const v = this.units[i]!;
+      if (v.danceDrainedById !== u.id) continue;
+      if (v.hp <= 0 || v.garrisonedInId !== null || Math.hypot(v.x - u.x, v.z - u.z) > 8.5) {
+        v.danceDrainedById = undefined;
+        v.danceTranceTimer = 0;
+      } else {
+        activeDancers.push(v);
+      }
+    }
+
+    // 2. Auto-grab up to 3 hostile enemy units within 7.4m (unless manually fleeing)
+    if (activeDancers.length < 3 && u.order.kind !== 'move' && this.sunmoPeaceTimer <= 0) {
+      const candidates: Array<{ unit: UnitEntity; dist: number }> = [];
+      for (let i = 0; i < this.units.length; i++) {
+        const v = this.units[i]!;
+        if (
+          v.hp <= 0 ||
+          v.garrisonedInId !== null ||
+          !this.areTeamsHostile(u.team, v.team) ||
+          v.team === NEUTRAL_TEAM_EDOIA ||
+          v.team === NEUTRAL_TEAM_QUEST ||
+          v.team === NEUTRAL_TEAM_PEASANTS ||
+          v.kind === 'quest_wife' ||
+          v.kind === 'kansai_dragon' ||
+          this.isAirborneUnit(v) ||
+          v.devouredByHeroId != null ||
+          (v.invulnerableTimer ?? 0) > 0 ||
+          (v.stealthTimer ?? 0) > 0 ||
+          (v.danceDrainedById !== undefined && v.danceDrainedById !== u.id) ||
+          v.danceDrainedById === u.id
+        ) {
+          continue;
+        }
+        const d = Math.hypot(v.x - u.x, v.z - u.z);
+        if (d <= 7.4) {
+          candidates.push({ unit: v, dist: d });
+        }
+      }
+      candidates.sort((a, b) => a.dist - b.dist);
+      for (let k = 0; k < candidates.length && activeDancers.length < 3; k++) {
+        const picked = candidates[k]!.unit;
+        picked.danceDrainedById = u.id;
+        picked.danceTranceTimer = 0.6;
+        activeDancers.push(picked);
+      }
+    }
+
+    // 3. Refresh trance & drain souls on 0.25s cadence (12 * oniDamageMult DPS, 40% healed back to Ondeko)
+    for (let k = 0; k < activeDancers.length; k++) {
+      const v = activeDancers[k]!;
+      v.danceTranceTimer = 0.6;
+      v.danceDrainedById = u.id;
+    }
+    if (activeDancers.length > 0) {
+      u.ondekoDrainTick = (u.ondekoDrainTick ?? 0.25) - dt;
+      if (u.ondekoDrainTick <= 0) {
+        u.ondekoDrainTick = 0.25;
+        const drainDmg = Math.max(1, Math.round(12 * 0.25 * oniDamageMult));
+        let totalDrained = 0;
+        for (let k = 0; k < activeDancers.length; k++) {
+          const v = activeDancers[k]!;
+          if (v.hp <= 0) continue;
+          const prevHp = v.hp;
+          this.applyDamageToUnit(v, drainDmg, 'spirit', u.team, 0.14, false);
+          totalDrained += Math.max(0, prevHp - v.hp);
+        }
+        if (totalDrained > 0 && u.hp > 0) {
+          u.hp = Math.min(u.maxHp, u.hp + totalDrained * 0.4);
+        }
+      }
+      u.ondekoDanceVfxTick = (u.ondekoDanceVfxTick ?? 0.45) - dt;
+      if (u.ondekoDanceVfxTick <= 0) {
+        u.ondekoDanceVfxTick = 0.45;
+        for (let k = 0; k < activeDancers.length; k++) {
+          const v = activeDancers[k]!;
+          if (v.hp <= 0) continue;
+          this.events.push({
+            type: 'demon_ondeko_dance',
+            team: u.team,
+            pos: { x: v.x, y: v.y + 0.9, z: v.z },
+            entityId: u.id,
+            detail: `${u.x.toFixed(2)},${(u.y + 1.25).toFixed(2)},${u.z.toFixed(2)}`,
+          });
+        }
+      }
+    }
+
+    // 4. Parallel Spinning Weak AoE Strike while draining OR near enemies (<= 3.2m)
+    const hasCloseEnemy =
+      this.sunmoPeaceTimer <= 0 &&
+      this.units.some(
+        (v) =>
+          v.hp > 0 &&
+          v.garrisonedInId === null &&
+          this.areTeamsHostile(u.team, v.team) &&
+          v.team !== NEUTRAL_TEAM_EDOIA &&
+          v.team !== NEUTRAL_TEAM_PEASANTS &&
+          Math.hypot(v.x - u.x, v.z - u.z) <= 3.2
+      );
+    if (activeDancers.length > 0 || hasCloseEnemy) {
+      u.ondekoSpinning = true;
+      u.ondekoSpinTick = (u.ondekoSpinTick ?? 0.25) - dt;
+      if (u.ondekoSpinTick <= 0) {
+        u.ondekoSpinTick = 0.85;
+        const spinDmg = Math.max(1, Math.round(8 * oniDamageMult));
+        if (this.sunmoPeaceTimer <= 0) {
+          for (let i = 0; i < this.units.length; i++) {
+            const enemy = this.units[i]!;
+            if (
+              enemy.hp <= 0 ||
+              enemy.garrisonedInId !== null ||
+              !this.areTeamsHostile(u.team, enemy.team) ||
+              enemy.team === NEUTRAL_TEAM_EDOIA ||
+              enemy.team === NEUTRAL_TEAM_PEASANTS ||
+              this.isAirborneUnit(enemy)
+            ) {
+              continue;
+            }
+            if (Math.hypot(enemy.x - u.x, enemy.z - u.z) <= 2.85 + enemy.radius * 0.4) {
+              this.applyDamageToUnit(enemy, spinDmg, 'spirit', u.team, 0.16, false);
+            }
+          }
+        }
+        this.events.push({
+          type: 'demon_ondeko_spin',
+          team: u.team,
+          pos: { x: u.x, y: u.y + 0.8, z: u.z },
+          entityId: u.id,
+        });
+      }
+    } else {
+      u.ondekoSpinning = false;
+    }
+  }
+
+  private updateSuuibaLeap(u: UnitEntity, dt: number): boolean {
+    u.suuibaLeapCooldown = Math.max(0, (u.suuibaLeapCooldown ?? 0) - dt);
+
+    if ((u.suuibaLeapTimer ?? 0) > 0) {
+      const dur = Math.max(0.2, u.suuibaLeapDuration ?? 0.58);
+      u.suuibaLeapTimer = Math.max(0, (u.suuibaLeapTimer ?? 0) - dt);
+      const p = clamp(1 - u.suuibaLeapTimer / dur, 0, 1);
+      const sx = u.suuibaLeapStartX ?? u.x;
+      const sz = u.suuibaLeapStartZ ?? u.z;
+      const ex = u.suuibaLeapEndX ?? u.x;
+      const ez = u.suuibaLeapEndZ ?? u.z;
+      u.x = sx + (ex - sx) * p;
+      u.z = sz + (ez - sz) * p;
+      const groundH = this.map.sampleHeight(u.x, u.z);
+      u.y = groundH + Math.sin(p * Math.PI) * 4.4;
+      u.vx = 0;
+      u.vz = 0;
+      u.animState = 'Leap';
+      this.cancelPendingAttack(u);
+
+      if (u.suuibaLeapTimer <= 0) {
+        u.x = ex;
+        u.z = ez;
+        u.y = this.map.sampleHeight(ex, ez);
+        u.animState = 'Attack';
+        u.attackCooldown = 0.35;
+        if (this.sunmoPeaceTimer <= 0) {
+          let totalDealt = 0;
+          for (let i = 0; i < this.units.length; i++) {
+            const enemy = this.units[i]!;
+            if (
+              enemy.hp <= 0 ||
+              enemy.garrisonedInId !== null ||
+              !this.areTeamsHostile(u.team, enemy.team) ||
+              enemy.team === NEUTRAL_TEAM_EDOIA ||
+              enemy.team === NEUTRAL_TEAM_PEASANTS ||
+              this.isAirborneUnit(enemy)
+            ) {
+              continue;
+            }
+            if (Math.hypot(enemy.x - u.x, enemy.z - u.z) <= 3.5 + enemy.radius * 0.4) {
+              const out = this.computeUnitAttackOutput(u, enemy);
+              const slamDmg = Math.max(1, Math.round(out.damage * 1.25));
+              const prevHp = enemy.hp;
+              this.applyDamageToUnit(enemy, slamDmg, 'melee', u.team, 0.28, false);
+              this.applyKnockback(enemy, u.x, u.z, 3.6);
+              totalDealt += Math.max(0, prevHp - enemy.hp);
+            }
+          }
+          if (totalDealt > 0) {
+            u.hp = Math.min(u.maxHp, u.hp + Math.round(totalDealt * 0.55));
+          }
+        }
+        this.events.push({
+          type: 'demon_suuiba_blood_nova',
+          team: u.team,
+          pos: { x: u.x, y: u.y + 0.9, z: u.z },
+          entityId: u.id,
+          detail: `${u.x.toFixed(2)},${(u.y + 1.0).toFixed(2)},${u.z.toFixed(2)}`,
+        });
+      }
+      return true;
+    }
+
+    if (
+      u.suuibaLeapCooldown <= 0 &&
+      this.sunmoPeaceTimer <= 0 &&
+      u.order.kind !== 'move' &&
+      u.stance !== 'stand_ground'
+    ) {
+      let bestPriority: UnitEntity | null = null;
+      let bestPriorityDist = Infinity;
+      let orderedTarget: UnitEntity | null = null;
+      const orderedDistMin = 4.5;
+      const orderedDistMax = 12.5;
+
+      for (let i = 0; i < this.units.length; i++) {
+        const e = this.units[i]!;
+        if (
+          e.hp <= 0 ||
+          e.garrisonedInId !== null ||
+          !this.areTeamsHostile(u.team, e.team) ||
+          e.team === NEUTRAL_TEAM_EDOIA ||
+          e.team === NEUTRAL_TEAM_PEASANTS ||
+          e.kind === 'quest_wife' ||
+          e.kind === 'kansai_dragon' ||
+          this.isAirborneUnit(e) ||
+          e.devouredByHeroId != null ||
+          (e.invulnerableTimer ?? 0) > 0 ||
+          (e.stealthTimer ?? 0) > 0
+        ) {
+          continue;
+        }
+        const d = Math.hypot(e.x - u.x, e.z - u.z);
+        if (d < 4.5 || d > 13.5) continue;
+        const classes = UNITS[e.kind].armorClasses;
+        const isBackline =
+          classes.includes('archer') ||
+          classes.includes('siege') ||
+          classes.includes('gunpowder') ||
+          e.kind === 'ozutsu' ||
+          e.kind === 'yumi' ||
+          e.kind === 'teppo';
+        if (isBackline && d < bestPriorityDist) {
+          bestPriorityDist = d;
+          bestPriority = e;
+        }
+        if (u.order.kind === 'attack_unit' && u.order.targetId === e.id && d >= orderedDistMin && d <= orderedDistMax) {
+          orderedTarget = e;
+        }
+      }
+
+      const prey = bestPriority ?? orderedTarget;
+      if (prey) {
+        let landX = clamp(prey.x, -MAP_HALF + 2, MAP_HALF - 2);
+        let landZ = clamp(prey.z, -MAP_HALF + 2, MAP_HALF - 2);
+        if (!this.nav.isWorldWalkable(landX, landZ)) {
+          const cell = this.map.worldToCell(landX, landZ);
+          const safe = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 5);
+          if (safe) {
+            const w = this.map.cellToWorld(safe.cx, safe.cz);
+            landX = w.x;
+            landZ = w.z;
+          }
+        }
+        u.suuibaLeapCooldown = 6.5;
+        u.suuibaLeapDuration = 0.58;
+        u.suuibaLeapTimer = 0.58;
+        u.suuibaLeapStartX = u.x;
+        u.suuibaLeapStartZ = u.z;
+        u.suuibaLeapEndX = landX;
+        u.suuibaLeapEndZ = landZ;
+        u.rotation = Math.atan2(landX - u.x, landZ - u.z);
+        u.animState = 'Leap';
+        this.cancelPendingAttack(u);
+        this.events.push({
+          type: 'demon_suuiba_leap',
+          team: u.team,
+          pos: { x: u.x, y: u.y + 0.5, z: u.z },
+          entityId: u.id,
+          detail: `${landX.toFixed(2)},${landZ.toFixed(2)}`,
+        });
+        return true;
+      }
+    }
+
+    return false;
   }
 
   private tickUnitIdle(u: UnitEntity, dt: number): void {
@@ -4384,6 +5524,10 @@ export class GameSimulation implements SimCommandHost {
     }
 
     const stats = UNITS[u.kind];
+    if (u.kind === 'peaceful_peasant' || u.team === NEUTRAL_TEAM_PEASANTS) {
+      this.tickPeacefulPeasant(u, dt);
+      return;
+    }
     if (
       u.kind === 'edoia_villager' ||
       u.kind === 'quest_wife' ||
@@ -4405,7 +5549,14 @@ export class GameSimulation implements SimCommandHost {
           ? Math.max(7.5, this.getEffectiveUnitRange(u) + 2.5)
           : Math.max(stats.los * 0.75, this.getEffectiveUnitRange(u) + 4.5);
 
-    const targetUnit = this.findNearestHostileUnit(u.x, u.z, u.team, aggroRange, 0);
+    const targetUnit = this.findNearestHostileUnit(
+      u.x,
+      u.z,
+      u.team,
+      aggroRange,
+      0,
+      !this.isMeleeOnlyAttacker(u.kind)
+    );
     if (targetUnit) {
       if (u.stance === 'stand_ground') {
         this.performUnitAttackOnUnit(u, targetUnit);
@@ -4445,9 +5596,23 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private tickUnitMove(u: UnitEntity, dt: number, attackMove: boolean): void {
-    if (attackMove && u.kind !== 'villager' && this.sunmoPeaceTimer <= 0 && u.team !== NEUTRAL_TEAM_EDOIA) {
+    if (
+      attackMove &&
+      u.kind !== 'villager' &&
+      u.kind !== 'peaceful_peasant' &&
+      this.sunmoPeaceTimer <= 0 &&
+      u.team !== NEUTRAL_TEAM_EDOIA &&
+      u.team !== NEUTRAL_TEAM_PEASANTS
+    ) {
       const scanRange = Math.max(UNITS[u.kind].los * 0.75, this.getEffectiveUnitRange(u) + 4);
-      const enemy = this.findNearestHostileUnit(u.x, u.z, u.team, scanRange, 0);
+      const enemy = this.findNearestHostileUnit(
+        u.x,
+        u.z,
+        u.team,
+        scanRange,
+        0,
+        !this.isMeleeOnlyAttacker(u.kind)
+      );
       if (enemy) {
         const dist = Math.hypot(enemy.x - u.x, enemy.z - u.z);
         if (dist <= this.getEffectiveUnitRange(u) + enemy.radius + u.radius) {
@@ -4471,7 +5636,8 @@ export class GameSimulation implements SimCommandHost {
       }
     }
 
-    const done = this.followWaypoints(u, dt, attackMove);
+    const isFleeing = u.kind === 'peaceful_peasant' && (u.hurtTimer ?? 0) > 0;
+    const done = this.followWaypoints(u, dt, attackMove || isFleeing);
     if (done) {
       u.order = { kind: 'idle' };
       u.vx = 0;
@@ -4484,9 +5650,22 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private tickUnitPatrol(u: UnitEntity, dt: number): void {
-    if (u.kind !== 'villager' && this.sunmoPeaceTimer <= 0 && u.team !== NEUTRAL_TEAM_EDOIA) {
+    if (
+      u.kind !== 'villager' &&
+      u.kind !== 'peaceful_peasant' &&
+      this.sunmoPeaceTimer <= 0 &&
+      u.team !== NEUTRAL_TEAM_EDOIA &&
+      u.team !== NEUTRAL_TEAM_PEASANTS
+    ) {
       const scanRange = Math.max(10, this.getEffectiveUnitRange(u) + 3);
-      const enemy = this.findNearestHostileUnit(u.x, u.z, u.team, scanRange, 0);
+      const enemy = this.findNearestHostileUnit(
+        u.x,
+        u.z,
+        u.team,
+        scanRange,
+        0,
+        !this.isMeleeOnlyAttacker(u.kind)
+      );
       if (enemy) {
         const dist = Math.hypot(enemy.x - u.x, enemy.z - u.z);
         if (dist <= this.getEffectiveUnitRange(u) + enemy.radius + u.radius) {
@@ -4903,6 +6082,9 @@ export class GameSimulation implements SimCommandHost {
         bldg.buildProgress = 1;
         bldg.isConstructed = true;
         bldg.hp = Math.max(bldg.hp, Math.round(bldg.maxHp));
+        if (bldg.kind === 'gate') {
+          this.navDirty = true;
+        }
         player.stats.buildingsBuilt++;
         this.recomputePopulation(bldg.team);
         this.events.push({
@@ -4915,6 +6097,9 @@ export class GameSimulation implements SimCommandHost {
 
         if (bldg.kind === 'shrine' && isPlayableTeam(bldg.team)) {
           this.adjustAlignment(bldg.team, 35, 'Построено Святилище Дзиндзя (+35 Кицунэ)');
+        } else if (bldg.kind === 'demon_barracks' && isPlayableTeam(bldg.team)) {
+          this.adjustAlignment(bldg.team, -20, 'Постройка Казарм Демонов (+20 Они)');
+          this.enforceDemonBarracksCovenant(bldg.team);
         }
         if (bldg.kind === 'farm') {
           if (!this.getAssignedFarmWorker(bldg.id, u.id)) {
@@ -4985,12 +6170,103 @@ export class GameSimulation implements SimCommandHost {
       u.animState = 'Idle';
       return;
     }
+    if (this.isAirborneUnit(target) && this.isMeleeOnlyAttacker(u.kind)) {
+      this.cancelPendingAttack(u);
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
 
-    const effRange = this.getEffectiveUnitRange(u) + target.radius + u.radius;
-    const minRange = UNITS[u.kind].minRange;
     const dist = Math.hypot(target.x - u.x, target.z - u.z);
+    const canPossess =
+      u.kind === 'demon_akuryo' &&
+      !u.possessionUsed &&
+      target.hp > 0 &&
+      target.team !== u.team &&
+      this.areTeamsHostile(u.team, target.team) &&
+      this.sunmoPeaceTimer <= 0 &&
+      target.team !== NEUTRAL_TEAM_EDOIA &&
+      target.team !== NEUTRAL_TEAM_QUEST &&
+      target.possessedByTeam === undefined &&
+      target.kind !== 'demon_akuryo' &&
+      target.kind !== 'kansai_dragon' &&
+      !this.isAirborneUnit(target) &&
+      target.devouredByHeroId == null &&
+      (target.invulnerableTimer ?? 0) <= 0;
 
-    if (dist > effRange) {
+    if (canPossess && dist <= Math.max(2.4, u.radius + target.radius + 1.15)) {
+      const origTeam = target.team;
+      const spiritTeam = u.team;
+      const spiritHp = Math.max(85, u.hp);
+      target.possessedOriginalTeam = origTeam;
+      target.possessedByTeam = spiritTeam;
+      target.possessedSpiritHp = spiritHp;
+      target.possessedTimer = 15.0;
+      target.team = spiritTeam;
+      target.selected = false;
+      this.cancelPendingAttack(target);
+
+      // Immediately force possessed host to attack its nearest former ally!
+      let nearestFormerAlly: UnitEntity | null = null;
+      let nearestAllyDist = Infinity;
+      for (let ai = 0; ai < this.units.length; ai++) {
+        const ally = this.units[ai]!;
+        if (ally.id === target.id || ally.team !== origTeam || ally.hp <= 0 || ally.garrisonedInId !== null) {
+          continue;
+        }
+        const ad = Math.hypot(ally.x - target.x, ally.z - target.z);
+        if (ad < nearestAllyDist) {
+          nearestAllyDist = ad;
+          nearestFormerAlly = ally;
+        }
+      }
+      if (nearestFormerAlly) {
+        target.stance = 'aggressive';
+        target.order = {
+          kind: 'attack_unit',
+          targetId: nearestFormerAlly.id,
+          targetPos: { x: nearestFormerAlly.x, z: nearestFormerAlly.z },
+        };
+        target.waypoints = this.findUnitPath(target, nearestFormerAlly.x, nearestFormerAlly.z);
+      } else {
+        target.stance = 'aggressive';
+        target.order = { kind: 'idle' };
+        target.waypoints = [];
+      }
+
+      this.cancelPendingAttack(u);
+      u.hp = 0;
+      u.selected = false;
+      u.vx = 0;
+      u.vz = 0;
+      u.order = { kind: 'idle' };
+      u.deathTimer = DEATH_DESPAWN_SECONDS + 1;
+      this.recomputePopulation(origTeam);
+      this.recomputePopulation(spiritTeam);
+
+      this.events.push({
+        type: 'demon_possess',
+        team: spiritTeam,
+        pos: { x: target.x, y: target.y + 0.9, z: target.z },
+        entityId: target.id,
+      });
+      return;
+    }
+
+    const effRange = canPossess
+      ? Math.min(this.getEffectiveUnitRange(u) + target.radius + u.radius, Math.max(2.35, u.radius + target.radius + 1.05))
+      : this.getEffectiveUnitRange(u) + target.radius + u.radius;
+    const minRange = UNITS[u.kind].minRange;
+    const isMelee = !UNITS[u.kind].projectileKind;
+
+    // Commit to an already-started swing unless target moved well outside lunge range,
+    // and keep closing distance on melee targets while attackCooldown ticks down!
+    const holdRange = u.pendingAttackTimer !== undefined ? effRange + (isMelee ? 1.15 : 0.65) : effRange;
+    const shouldCloseIn =
+      dist > holdRange ||
+      (isMelee && u.stance !== 'stand_ground' && u.attackCooldown > 0 && u.pendingAttackTimer === undefined && dist > effRange * 0.55);
+
+    if (shouldCloseIn) {
       if (u.stance === 'stand_ground') {
         this.cancelPendingAttack(u);
         u.order = { kind: 'idle' };
@@ -5331,6 +6607,7 @@ export class GameSimulation implements SimCommandHost {
     if (targetType === 'unit') {
       const target = this.units.find((t) => t.id === targetId && t.hp > 0 && t.garrisonedInId === null);
       if (!target) return;
+      if (this.isAirborneUnit(target) && this.isMeleeOnlyAttacker(u.kind)) return;
       const out = this.computeUnitAttackOutput(u, target);
       let damage = out.damage;
       const bonusVsBuilding = out.bonusVsBuilding;
@@ -5458,7 +6735,13 @@ export class GameSimulation implements SimCommandHost {
           const splashDmg = Math.max(1, Math.round(chargeDamage * (isAkazonae ? 0.45 : 0.35)));
           for (let j = 0; j < this.units.length; j++) {
             const other = this.units[j]!;
-            if (other.team === u.team || other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) {
+            if (
+              other.team === u.team ||
+              other.id === target.id ||
+              other.hp <= 0 ||
+              other.garrisonedInId !== null ||
+              this.isAirborneUnit(other)
+            ) {
               continue;
             }
             if (Math.hypot(other.x - target.x, other.z - target.z) <= splashRad) {
@@ -5491,7 +6774,13 @@ export class GameSimulation implements SimCommandHost {
           this.applyKnockback(target, u.x, u.z, isFireSlam ? 6.8 : 3.2);
           for (let j = 0; j < this.units.length; j++) {
             const other = this.units[j]!;
-            if (other.team === u.team || other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) {
+            if (
+              other.team === u.team ||
+              other.id === target.id ||
+              other.hp <= 0 ||
+              other.garrisonedInId !== null ||
+              this.isAirborneUnit(other)
+            ) {
               continue;
             }
             if (Math.hypot(other.x - target.x, other.z - target.z) <= cleaveRad) {
@@ -5520,7 +6809,13 @@ export class GameSimulation implements SimCommandHost {
             const cleaveTargets: Array<{ unit: UnitEntity; dist: number }> = [];
             for (let j = 0; j < this.units.length; j++) {
               const other = this.units[j]!;
-              if (other.team === u.team || other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) {
+              if (
+                other.team === u.team ||
+                other.id === target.id ||
+                other.hp <= 0 ||
+                other.garrisonedInId !== null ||
+                this.isAirborneUnit(other)
+              ) {
                 continue;
               }
               const d = Math.hypot(other.x - target.x, other.z - target.z);
@@ -5544,6 +6839,98 @@ export class GameSimulation implements SimCommandHost {
               detail: String(target.id),
             });
           }
+        } else if (u.kind === 'demon_jorogumo') {
+          // Jorogumo 5-Target Simultaneous Impale + Venom Poison!
+          handledSpecial = true;
+          const extras: Array<{ unit: UnitEntity; dist: number }> = [];
+          for (let j = 0; j < this.units.length; j++) {
+            const other = this.units[j]!;
+            if (
+              other.id === target.id ||
+              other.hp <= 0 ||
+              other.garrisonedInId !== null ||
+              !this.areTeamsHostile(u.team, other.team) ||
+              other.team === NEUTRAL_TEAM_EDOIA ||
+              other.team === NEUTRAL_TEAM_PEASANTS ||
+              this.isAirborneUnit(other)
+            ) {
+              continue;
+            }
+            const d = Math.hypot(other.x - u.x, other.z - u.z);
+            if (d <= 3.6 + other.radius * 0.35) {
+              extras.push({ unit: other, dist: d });
+            }
+          }
+          extras.sort((a, b) => a.dist - b.dist);
+          const impaledTargets: UnitEntity[] = [target];
+          for (let k = 0; k < Math.min(4, extras.length); k++) {
+            impaledTargets.push(extras[k]!.unit);
+          }
+
+          for (let k = 0; k < impaledTargets.length; k++) {
+            const imp = impaledTargets[k]!;
+            const impDmg =
+              k === 0
+                ? damage
+                : Math.max(1, Math.round(this.computeUnitAttackOutput(u, imp).damage * 0.8));
+            this.applyDamageToUnit(imp, impDmg, stats.damageType, u.team, 0.28);
+            if (imp.hp > 0 && (imp.invulnerableTimer ?? 0) <= 0) {
+              imp.poisonTimer = 6.0;
+              imp.poisonDps = 7;
+              imp.poisonSourceTeam = u.team;
+              imp.poisonTickTimer = Math.min(imp.poisonTickTimer ?? 0.5, 0.5);
+            }
+          }
+
+          const coordList = impaledTargets
+            .map((t) => `${t.x.toFixed(2)},${(t.y + 0.9).toFixed(2)},${t.z.toFixed(2)}`)
+            .join(';');
+          this.events.push({
+            type: 'demon_jorogumo_impale',
+            team: u.team,
+            pos: { x: target.x, y: target.y + 0.9, z: target.z },
+            entityId: u.id,
+            detail: coordList,
+          });
+        } else if (u.kind === 'demon_suuiba') {
+          // Suuiba AoE Blood Cleave (2.9m, 75% splash) + 55% Total Damage Blood-Drain Heal!
+          handledSpecial = true;
+          let totalDealt = 0;
+          const prevPrimaryHp = target.hp;
+          this.applyDamageToUnit(target, damage, stats.damageType, u.team, 0.28);
+          totalDealt += Math.max(0, prevPrimaryHp - target.hp);
+
+          for (let j = 0; j < this.units.length; j++) {
+            const other = this.units[j]!;
+            if (
+              other.id === target.id ||
+              other.hp <= 0 ||
+              other.garrisonedInId !== null ||
+              !this.areTeamsHostile(u.team, other.team) ||
+              other.team === NEUTRAL_TEAM_EDOIA ||
+              other.team === NEUTRAL_TEAM_PEASANTS ||
+              this.isAirborneUnit(other)
+            ) {
+              continue;
+            }
+            if (Math.hypot(other.x - target.x, other.z - target.z) <= 2.9 + other.radius * 0.35) {
+              const cleaveDmg = Math.max(1, Math.round(this.computeUnitAttackOutput(u, other).damage * 0.75));
+              const prevOtherHp = other.hp;
+              this.applyDamageToUnit(other, cleaveDmg, stats.damageType, u.team, 0.24);
+              totalDealt += Math.max(0, prevOtherHp - other.hp);
+            }
+          }
+
+          if (totalDealt > 0) {
+            u.hp = Math.min(u.maxHp, u.hp + Math.round(totalDealt * 0.55));
+          }
+          this.events.push({
+            type: 'demon_suuiba_blood_nova',
+            team: u.team,
+            pos: { x: target.x, y: target.y + 0.9, z: target.z },
+            entityId: u.id,
+            detail: `${u.x.toFixed(2)},${(u.y + 1.0).toFixed(2)},${u.z.toFixed(2)}`,
+          });
         }
 
         if (!handledSpecial) {
@@ -6257,6 +7644,80 @@ export class GameSimulation implements SimCommandHost {
         continue;
       }
 
+      // Hostile wild predators (e.g. Peasant Hunt Quest wolves/foxes)
+      if (a.isHostile && !a.isSacred && !a.isMythic) {
+        a.hitFlashTimer = Math.max(0, (a.hitFlashTimer ?? 0) - dt);
+        let target: UnitEntity | null =
+          a.targetUnitId !== null
+            ? (this.units.find(
+                (u) =>
+                  u.id === a.targetUnitId &&
+                  u.hp > 0 &&
+                  u.garrisonedInId === null &&
+                  u.team !== NEUTRAL_TEAM_PEASANTS &&
+                  u.team !== NEUTRAL_TEAM_EDOIA &&
+                  u.team !== NEUTRAL_TEAM_QUEST &&
+                  (u.stealthTimer ?? 0) <= 0
+              ) ?? null)
+            : null;
+        if (target && Math.hypot(target.x - a.homePos.x, target.z - a.homePos.z) > 20) {
+          target = null;
+          a.targetUnitId = null;
+        }
+        if (!target) {
+          let bestDist = 11.5;
+          for (let j = 0; j < this.units.length; j++) {
+            const u = this.units[j]!;
+            if (
+              u.hp <= 0 ||
+              u.garrisonedInId !== null ||
+              u.team === NEUTRAL_TEAM_PEASANTS ||
+              u.team === NEUTRAL_TEAM_EDOIA ||
+              u.team === NEUTRAL_TEAM_QUEST ||
+              (u.stealthTimer ?? 0) > 0
+            ) {
+              continue;
+            }
+            const d = Math.hypot(u.x - a.x, u.z - a.z);
+            if (d < bestDist) {
+              bestDist = d;
+              target = u;
+            }
+          }
+          if (target) a.targetUnitId = target.id;
+        }
+        if (target) {
+          const atkRange = (a.attackRange ?? 1.55) + a.radius + target.radius;
+          const distT = Math.hypot(target.x - a.x, target.z - a.z);
+          if (distT > atkRange) {
+            this.moveAnimalToward(a, target.x, target.z, 5.2, dt, 'Run');
+          } else {
+            a.vx = 0;
+            a.vz = 0;
+            a.rotation = lerpAngle(a.rotation, Math.atan2(target.x - a.x, target.z - a.z), Math.min(1, dt * 12));
+            a.animState = 'Attack';
+            if (a.attackCooldown <= 0 && this.sunmoPeaceTimer <= 0) {
+              a.attackCooldown = 1.15;
+              this.applyDamageToUnit(target, a.attackDamage ?? 10, 'melee', NEUTRAL_TEAM_SHUMON);
+              this.events.push({
+                type: 'melee_hit',
+                team: NEUTRAL_TEAM_SHUMON,
+                pos: { x: target.x, y: target.y + 0.7, z: target.z },
+                entityId: target.id,
+              });
+            }
+          }
+        } else if (Math.hypot(a.x - a.homePos.x, a.z - a.homePos.z) > 6.5) {
+          this.moveAnimalToward(a, a.homePos.x, a.homePos.z, 3.2, dt, 'Walk');
+        } else {
+          a.vx = 0;
+          a.vz = 0;
+          a.animState = 'Idle';
+        }
+        a.y = this.map.sampleHeight(a.x, a.z);
+        continue;
+      }
+
       // Nara Deer & Kitsune Foxes bolt away gently when units approach within 7m
       if (a.kind === 'deer' || a.kind === 'fox') {
         let nearestThreat: UnitEntity | null = null;
@@ -6320,7 +7781,16 @@ export class GameSimulation implements SimCommandHost {
 
   private applyDamageToAnimal(animal: AnimalEntity, damage: number, attacker: UnitEntity | null): void {
     if (animal.dead || animal.isSacred) return;
-    animal.hp -= damage;
+    let effectiveDamage = damage;
+    if (
+      attacker &&
+      UNITS[attacker.kind].armorClasses.includes('monk') &&
+      (animal.kind === 'oni' || animal.kind === 'tengu' || animal.kind === 'kitsune' || animal.kind === 'kappa')
+    ) {
+      const antiDemonBonus = UNITS[attacker.kind].bonusVs.demon ?? 0;
+      effectiveDamage = Math.round((effectiveDamage + antiDemonBonus) * 1.45);
+    }
+    animal.hp -= effectiveDamage;
     animal.hitFlashTimer = 0.18;
 
     if (animal.isMythic && attacker && animal.hp > 0) {
@@ -6334,7 +7804,9 @@ export class GameSimulation implements SimCommandHost {
           }
         }
       }
-    } else if ((animal.kind === 'deer' || animal.kind === 'fox') && animal.hp > 0 && attacker) {
+    } else if (animal.isHostile && attacker && animal.hp > 0) {
+      animal.targetUnitId = attacker.id;
+    } else if ((animal.kind === 'deer' || animal.kind === 'fox') && !animal.isHostile && animal.hp > 0 && attacker) {
       const dx = animal.x - attacker.x;
       const dz = animal.z - attacker.z;
       const len = Math.hypot(dx, dz) || 1;
@@ -6683,6 +8155,7 @@ export class GameSimulation implements SimCommandHost {
       if (kind === 'samurai' && ef.samuraiHpBonus) bonus += ef.samuraiHpBonus;
       if (kind === 'sohei' && ef.soheiHpBonus) bonus += ef.soheiHpBonus;
       if (kind === 'daimyo' && ef.daimyoHpBonus) bonus += ef.daimyoHpBonus;
+      if (stats.isAltarHero && ef.heroHpBonus) bonus += ef.heroHpBonus;
       if (ef.infantryHpBonus && stats.armorClasses.includes('infantry')) bonus += ef.infantryHpBonus;
     }
     return Math.round(base * mult + bonus);
@@ -6735,6 +8208,7 @@ export class GameSimulation implements SimCommandHost {
       if (u.kind === 'shinobi' && ef.shinobiMoveMultiplier) speed *= ef.shinobiMoveMultiplier;
       if (u.kind === 'ozutsu' && ef.siegeMoveMultiplier) speed *= ef.siegeMoveMultiplier;
       if (u.kind !== 'villager' && ef.allCombatMoveMultiplier) speed *= ef.allCombatMoveMultiplier;
+      if (UNITS[u.kind].isAltarHero && ef.heroMoveMultiplier) speed *= ef.heroMoveMultiplier;
     }
     if (u.buffTimer && u.buffTimer > 0) {
       speed *= 1.3;
@@ -6749,6 +8223,12 @@ export class GameSimulation implements SimCommandHost {
     }
     if (u.slowTimer && u.slowTimer > 0) {
       speed *= 0.55;
+    }
+    if (u.kind === 'demon_jorogumo' && u.jorogumoMutated) {
+      speed *= 1.12;
+    }
+    if (u.kind === 'peaceful_peasant' && (u.hurtTimer ?? 0) > 0) {
+      speed = Math.min(speed, 2.65);
     }
 
     return speed;
@@ -6920,6 +8400,10 @@ export class GameSimulation implements SimCommandHost {
     return false;
   }
 
+  private isDemonUnit(unit: UnitEntity): boolean {
+    return UNITS[unit.kind].armorClasses.includes('demon') || Boolean(unit.isDemonCopy);
+  }
+
   private computeUnitAttackOutput(
     attacker: UnitEntity,
     target: UnitEntity | null
@@ -6961,6 +8445,7 @@ export class GameSimulation implements SimCommandHost {
       if (attacker.kind === 'shinobi' && ef.shinobiAttackBonus) atk += ef.shinobiAttackBonus;
       if (stats.armorClasses.includes('gunpowder') && ef.gunpowderAttackBonus) atk += ef.gunpowderAttackBonus;
       if (attacker.kind === 'ozutsu' && ef.siegeAttackBonus) atk += ef.siegeAttackBonus;
+      if (stats.isAltarHero && ef.heroAttackMultiplier) atk = Math.round(atk * ef.heroAttackMultiplier);
     }
 
     if (this.hasDaimyoAura(attacker)) {
@@ -6969,11 +8454,17 @@ export class GameSimulation implements SimCommandHost {
     if (attacker.solarBuffTimer && attacker.solarBuffTimer > 0) {
       atk = Math.round(atk * 1.4); // Dzumamoto Solar Zenith +40% damage!
     }
-    // Karma Tier 400 damage bonuses: Kitsune +20%, Oni +30%
-    if ((player.alignment ?? 0) >= 400) {
+    // Kitsune Tier 400 (+20% for non-demons) & Oni Karma (strictly Demons ONLY: +15% at >=200, +35% at >=400!)
+    const isDemon = this.isDemonUnit(attacker);
+    if ((player.alignment ?? 0) >= 400 && !isDemon) {
       atk = Math.round(atk * 1.20);
-    } else if ((player.alignment ?? 0) <= -400) {
-      atk = Math.round(atk * 1.30);
+    } else if (isDemon) {
+      const oniScore = Math.max(0, -(player.alignment ?? 0));
+      if (oniScore >= 400) {
+        atk = Math.round(atk * 1.35);
+      } else if (oniScore >= 200) {
+        atk = Math.round(atk * 1.15);
+      }
     }
     if (attacker.curseTimer && attacker.curseTimer > 0) {
       atk = Math.max(1, Math.round(atk * 0.62)); // Dzumamoto Eclipse Curse -38% damage!
@@ -6991,8 +8482,13 @@ export class GameSimulation implements SimCommandHost {
       }
     }
 
+    let totalDmg = atk + bonus;
+    if (target && stats.armorClasses.includes('monk') && this.isDemonUnit(target)) {
+      totalDmg = Math.round(totalDmg * 1.45);
+    }
+
     return {
-      damage: atk + bonus,
+      damage: totalDmg,
       bonusVsBuilding,
     };
   }
@@ -7006,8 +8502,8 @@ export class GameSimulation implements SimCommandHost {
     isFire = false
   ): void {
     if (target.hp <= 0) return;
-    // Shield of Goddess Sunmo (Edoia Pacifists) & Active Gift of Sunmo (30s Global Peace): ZERO damage!
-    if (target.team === NEUTRAL_TEAM_EDOIA || this.sunmoPeaceTimer > 0) return;
+    // Shield of Goddess Sunmo (Edoia Pacifists), Quest NPCs (Samurai & Wife), & Active Gift of Sunmo: ZERO damage!
+    if (target.team === NEUTRAL_TEAM_EDOIA || target.team === NEUTRAL_TEAM_QUEST || this.sunmoPeaceTimer > 0) return;
     // Shumon Nomads steal gold & food when raiding villagers!
     if (attackerTeam === NEUTRAL_TEAM_SHUMON && target.kind === 'villager' && isPlayableTeam(target.team)) {
       const victimPlayer = this.players[target.team];
@@ -7045,6 +8541,10 @@ export class GameSimulation implements SimCommandHost {
         meleeArmor += ef.allCombatArmorBonus[0];
         pierceArmor += ef.allCombatArmorBonus[1];
       }
+      if (stats.isAltarHero && ef.heroArmorBonus) {
+        meleeArmor += ef.heroArmorBonus[0];
+        pierceArmor += ef.heroArmorBonus[1];
+      }
     }
 
     // Tokugawa Hatamoto protective aura: nearby allies take 20% reduced damage!
@@ -7076,11 +8576,40 @@ export class GameSimulation implements SimCommandHost {
     target.hp = Math.max(0, target.hp - finalDmg);
     target.hitFlashTimer = Math.max(target.hitFlashTimer, flashDuration);
 
+    if (target.team === NEUTRAL_TEAM_PEASANTS && target.hp > 0) {
+      const atkUnit = this.units.find((u) => u.team === attackerTeam && u.hp > 0 && Math.hypot(u.x - target.x, u.z - target.z) < 30);
+      const fromX = atkUnit ? atkUnit.x : target.x + (this.rng() - 0.5) * 4;
+      const fromZ = atkUnit ? atkUnit.z : target.z + (this.rng() - 0.5) * 4;
+      this.triggerPeasantPanic(target.x, target.z, fromX, fromZ, 12.0, 8.5);
+      if (isPlayableTeam(attackerTeam)) {
+        this.failPeasantQuestForEntity(target.id, 'unit');
+      }
+    }
+
     this.maybeEmitUnderAttack(target.team, target.x, target.y, target.z, target.id);
 
     if (target.hp <= 0) {
-      // Slaughtering enemy villagers raises Demon Oni karma (+18 Oni)
-      if (target.kind === 'villager' && isPlayableTeam(attackerTeam) && attackerTeam !== target.team) {
+      const creditTeam = target.possessedOriginalTeam ?? target.team;
+      const creditPlayer = this.players[creditTeam] ?? targetPlayer;
+
+      // Slaughtering enemy villagers raises Demon Oni karma (+18 Oni); killing peaceful valley peasants raises Oni (+14 Oni / -14 Kitsune) & grants modest plunder!
+      if (target.kind === 'peaceful_peasant' && target.team === NEUTRAL_TEAM_PEASANTS) {
+        this.triggerPeasantPanic(target.x, target.z, target.x, target.z, 14.0, 9.0);
+        if (isPlayableTeam(attackerTeam)) {
+          this.failPeasantQuestForEntity(target.id, 'unit');
+          this.adjustAlignment(attackerTeam, -14, 'Убийство мирного жителя (+14 Они / -14 Кицунэ)');
+          const atkPl = this.players[attackerTeam];
+          atkPl.resources.food += 20;
+          atkPl.resources.gold += 12;
+          this.events.push({
+            type: 'peasant_plunder',
+            team: attackerTeam,
+            pos: { x: target.x, y: target.y + 1.1, z: target.z },
+            entityId: target.id,
+            detail: 'Убит мирный житель: +20 еды, +12 золота · +14 Они / -14 Кицунэ',
+          });
+        }
+      } else if (target.kind === 'villager' && isPlayableTeam(attackerTeam) && attackerTeam !== creditTeam) {
         this.adjustAlignment(attackerTeam, -18, 'Убийство крестьянина (+18 Они)');
       }
       this.cancelPendingAttack(target);
@@ -7094,10 +8623,100 @@ export class GameSimulation implements SimCommandHost {
       target.chargeTimer = 0;
       target.isCharged = false;
       target.selected = false;
+
+      // 1. Demon Akuryo Emergence: possessed host dies -> possessing spirit bursts free once!
+      if (target.possessedByTeam !== undefined) {
+        const spiritTeam = target.possessedByTeam;
+        const spiritHp = Math.min(UNITS.demon_akuryo.hp, Math.max(85, target.possessedSpiritHp ?? UNITS.demon_akuryo.hp));
+        target.possessedByTeam = undefined;
+        target.possessedSpiritHp = undefined;
+        const emerged = this.spawnUnitEntity(spiritTeam, 'demon_akuryo', target.x, target.z, target.rotation);
+        emerged.hp = spiritHp;
+        emerged.possessionUsed = true;
+        emerged.stance = 'aggressive';
+        this.recomputePopulation(spiritTeam);
+        if (creditTeam !== spiritTeam) {
+          this.recomputePopulation(creditTeam);
+        }
+        this.events.push({
+          type: 'demon_possess_emerge',
+          team: spiritTeam,
+          pos: { x: emerged.x, y: emerged.y + 0.9, z: emerged.z },
+          entityId: emerged.id,
+        });
+      }
+
+      // 2. Demon Ondeko Death Release: free all entranced dancing victims!
+      if (target.kind === 'demon_ondeko') {
+        for (let vi = 0; vi < this.units.length; vi++) {
+          const v = this.units[vi]!;
+          if (v.danceDrainedById === target.id) {
+            v.danceDrainedById = undefined;
+            v.danceTranceTimer = 0;
+          }
+        }
+      }
+
+      // 3. Demon Jorogumo Corpse Eat: nearest living hostile demon_jorogumo within 6.5m devours fallen mortal corpse!
+      if (!this.isDemonUnit(target)) {
+        let bestJoro: UnitEntity | null = null;
+        let bestJoroDist = 6.5;
+        for (let ji = 0; ji < this.units.length; ji++) {
+          const joro = this.units[ji]!;
+          if (
+            joro.kind !== 'demon_jorogumo' ||
+            joro.hp <= 0 ||
+            joro.garrisonedInId !== null ||
+            (joro.jorogumoEatTimer ?? 0) > 0 ||
+            !this.areTeamsHostile(joro.team, target.team)
+          ) {
+            continue;
+          }
+          const jd = Math.hypot(joro.x - target.x, joro.z - target.z);
+          if (jd <= bestJoroDist) {
+            bestJoroDist = jd;
+            bestJoro = joro;
+          }
+        }
+        if (bestJoro) {
+          const dxC = target.x - bestJoro.x;
+          const dzC = target.z - bestJoro.z;
+          const distC = Math.hypot(dxC, dzC);
+          if (distC > 0.1) {
+            const step = Math.min(1.2, Math.max(0, distC - 0.55));
+            if (step > 0.05) {
+              const nx = clamp(bestJoro.x + (dxC / distC) * step, -MAP_HALF + 2, MAP_HALF - 2);
+              const nz = clamp(bestJoro.z + (dzC / distC) * step, -MAP_HALF + 2, MAP_HALF - 2);
+              if (this.nav.isWorldWalkable(nx, nz)) {
+                bestJoro.x = nx;
+                bestJoro.z = nz;
+                bestJoro.y = this.map.sampleHeight(nx, nz);
+              }
+            }
+          }
+          bestJoro.rotation = Math.atan2(target.x - bestJoro.x, target.z - bestJoro.z);
+          this.cancelPendingAttack(bestJoro);
+          bestJoro.vx = 0;
+          bestJoro.vz = 0;
+          bestJoro.order = { kind: 'idle' };
+          bestJoro.waypoints = [];
+          bestJoro.jorogumoMutated = true;
+          bestJoro.jorogumoEatTimer = 2.1;
+          bestJoro.jorogumoCombatCooldown = 7.0;
+          bestJoro.animState = 'Eat';
+          this.events.push({
+            type: 'demon_jorogumo_eat',
+            team: bestJoro.team,
+            pos: { x: bestJoro.x, y: bestJoro.y + 0.6, z: bestJoro.z },
+            entityId: bestJoro.id,
+          });
+        }
+      }
+
       if (stats.isAltarHero) {
-        targetPlayer.heroSavedKind = target.kind;
-        targetPlayer.heroSavedLevel = target.heroLevel ?? 1;
-        targetPlayer.heroSavedXp = target.heroXp ?? 0;
+        creditPlayer.heroSavedKind = target.kind;
+        creditPlayer.heroSavedLevel = target.heroLevel ?? 1;
+        creditPlayer.heroSavedXp = target.heroXp ?? 0;
         // Fate-link: if Dragon Rider Shiro dies while separated, Dragon Kansai dies with him!
         if (target.kind === 'hero_shiro') {
           for (let di = 0; di < this.units.length; di++) {
@@ -7136,13 +8755,13 @@ export class GameSimulation implements SimCommandHost {
         }
       } else if (target.kind !== 'daimyo' && target.kind !== 'terracotta_warrior' && !target.isDemonCopy) {
         // Record fallen regular warriors (both enemy & ally) for Demon Onijutsu's Ultimate [4]!
-        this.fallenUnits.push({ kind: target.kind, team: target.team });
+        this.fallenUnits.push({ kind: target.kind, team: creditTeam });
         if (this.fallenUnits.length > 64) {
           this.fallenUnits.shift();
         }
       }
-      targetPlayer.stats.unitsLost++;
-      if (attackerTeam !== target.team) {
+      creditPlayer.stats.unitsLost++;
+      if (attackerTeam !== creditTeam) {
         const atkPlayer = this.players[attackerTeam];
         atkPlayer.stats.enemiesKilled++;
         const atkMods = CIVS[atkPlayer.civ].modifiers;
@@ -7157,7 +8776,7 @@ export class GameSimulation implements SimCommandHost {
       }
       this.events.push({
         type: 'unit_died',
-        team: target.team,
+        team: creditTeam,
         pos: { x: target.x, y: target.y, z: target.z },
         entityId: target.id,
       });
@@ -7201,7 +8820,7 @@ export class GameSimulation implements SimCommandHost {
     attackerTeam: TeamId
   ): void {
     if (target.hp <= 0) return;
-    if (target.team === NEUTRAL_TEAM_EDOIA || this.sunmoPeaceTimer > 0) return;
+    if (target.team === NEUTRAL_TEAM_EDOIA || target.team === NEUTRAL_TEAM_QUEST || this.sunmoPeaceTimer > 0) return;
     if (
       attackerTeam === NEUTRAL_TEAM_SHUMON &&
       isPlayableTeam(target.team) &&
@@ -7244,6 +8863,13 @@ export class GameSimulation implements SimCommandHost {
     const finalDmg = Math.max(1, rawDamage - armor);
     target.hp = Math.max(0, target.hp - finalDmg);
 
+    if (target.team === NEUTRAL_TEAM_PEASANTS && target.hp > 0) {
+      this.triggerPeasantPanic(target.x, target.z, target.x, target.z, 14.0, 8.5);
+      if (isPlayableTeam(attackerTeam)) {
+        this.failPeasantQuestForEntity(target.id, 'building');
+      }
+    }
+
     this.maybeEmitUnderAttack(target.team, target.x, target.y, target.z, target.id);
 
     if (target.hp <= 0) {
@@ -7251,6 +8877,52 @@ export class GameSimulation implements SimCommandHost {
       target.selected = false;
       if (attackerTeam !== target.team) {
         this.players[attackerTeam].stats.buildingsRazed++;
+      }
+      if (target.team === NEUTRAL_TEAM_PEASANTS) {
+        this.triggerPeasantPanic(target.x, target.z, target.x, target.z, 18.0, 11.0);
+        if (isPlayableTeam(attackerTeam)) {
+          this.failPeasantQuestForEntity(target.id, 'building');
+          let oniGain = 14;
+          let woodGain = 35;
+          let foodGain = 30;
+          let goldGain = 0;
+          if (target.kind === 'house') {
+            oniGain = 18;
+            woodGain = 45;
+            foodGain = 0;
+            goldGain = 30;
+          } else if (target.kind === 'farm') {
+            oniGain = 10;
+            woodGain = 0;
+            foodGain = 45;
+            goldGain = 0;
+          } else if (target.kind === 'mill') {
+            oniGain = 15;
+            woodGain = 40;
+            foodGain = 55;
+            goldGain = 0;
+          }
+          this.adjustAlignment(
+            attackerTeam,
+            -oniGain,
+            `Разграбление постройки хутора (+${oniGain} Они / -${oniGain} Кицунэ)`
+          );
+          const atkPl = this.players[attackerTeam];
+          atkPl.resources.wood += woodGain;
+          atkPl.resources.food += foodGain;
+          atkPl.resources.gold += goldGain;
+          const lootParts: string[] = [];
+          if (woodGain > 0) lootParts.push(`+${woodGain} дерева`);
+          if (foodGain > 0) lootParts.push(`+${foodGain} еды`);
+          if (goldGain > 0) lootParts.push(`+${goldGain} золота`);
+          this.events.push({
+            type: 'peasant_plunder',
+            team: attackerTeam,
+            pos: { x: target.x, y: target.y + 1.4, z: target.z },
+            entityId: target.id,
+            detail: `Усадьба разграблена! ${lootParts.join(', ')} · +${oniGain} Они / -${oniGain} Кицунэ`,
+          });
+        }
       }
       this.events.push({
         type: 'building_destroyed',
@@ -7481,13 +9153,21 @@ export class GameSimulation implements SimCommandHost {
     z: number,
     myTeam: TeamId,
     maxRange: number,
-    minRange: number
+    minRange: number,
+    canHitAir = true
   ): UnitEntity | null {
     let best: UnitEntity | null = null;
     let bestDist = Infinity;
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i]!;
-      if (!this.areTeamsHostile(myTeam, u.team) || u.hp <= 0 || u.garrisonedInId !== null || (u.stealthTimer ?? 0) > 0) {
+      if (
+        u.team === NEUTRAL_TEAM_PEASANTS ||
+        !this.areTeamsHostile(myTeam, u.team) ||
+        u.hp <= 0 ||
+        u.garrisonedInId !== null ||
+        (u.stealthTimer ?? 0) > 0 ||
+        (!canHitAir && this.isAirborneUnit(u))
+      ) {
         continue;
       }
       const d = Math.hypot(u.x - x, u.z - z);
@@ -7509,7 +9189,7 @@ export class GameSimulation implements SimCommandHost {
     let bestDist = Infinity;
     for (let i = 0; i < this.buildings.length; i++) {
       const b = this.buildings[i]!;
-      if (!this.areTeamsHostile(myTeam, b.team) || b.hp <= 0) continue;
+      if (b.team === NEUTRAL_TEAM_PEASANTS || !this.areTeamsHostile(myTeam, b.team) || b.hp <= 0) continue;
       const d = Math.hypot(b.x - x, b.z - z);
       if (d <= maxRange + b.radius && d < bestDist) {
         bestDist = d;
@@ -7633,6 +9313,435 @@ export class GameSimulation implements SimCommandHost {
       shumonRemaining: shumonBldgs.length + shumonUnitIds.length,
       nextRaidTime: 600.0, // Autonomous Shumon Nomad Raids begin after minute 10 (600s)!
     };
+  }
+
+  private spawnPeasantSettlements(): void {
+    this.peasantQuests = [];
+    const settlements = this.map.peasantSettlements ?? [];
+    for (let si = 0; si < settlements.length; si++) {
+      const ps = settlements[si]!;
+      const buildingIds: number[] = [];
+      const peasantUnitIds: number[] = [];
+
+      for (const bSpec of ps.buildings) {
+        const stats = BUILDINGS[bSpec.kind];
+        const maxHp = bSpec.kind === 'house' ? 260 : bSpec.kind === 'farm' ? 180 : 320;
+        const b: BuildingEntity = {
+          id: this.nextId++,
+          kind: bSpec.kind,
+          team: NEUTRAL_TEAM_PEASANTS,
+          civ: this.players[NEUTRAL_TEAM_PEASANTS].civ,
+          x: bSpec.x,
+          y: this.map.sampleHeight(bSpec.x, bSpec.z),
+          z: bSpec.z,
+          rotation: bSpec.rotation,
+          hp: maxHp,
+          maxHp,
+          radius: stats.footprintRadius,
+          isConstructed: true,
+          buildProgress: 1,
+          queue: [],
+          rallyPoint: null,
+          garrisonedUnitIds: [],
+          attackCooldown: 0,
+          targetEntityId: null,
+          selected: false,
+          controlGroup: null,
+          foodRemaining: bSpec.kind === 'farm' ? 350 : undefined,
+        };
+        this.buildings.push(b);
+        buildingIds.push(b.id);
+      }
+
+      const pRadius = UNITS.peaceful_peasant.radius;
+      const minBuildingPad = pRadius + 1.35;
+      const farmSpecs = ps.buildings.filter((b) => b.kind === 'farm');
+      const houseSpec = ps.buildings.find((b) => b.kind === 'house');
+      let yardAngle = 0;
+      if (farmSpecs.length > 0) {
+        let sumFx = 0;
+        let sumFz = 0;
+        for (const f of farmSpecs) {
+          sumFx += f.x;
+          sumFz += f.z;
+        }
+        yardAngle = Math.atan2(
+          sumFz / farmSpecs.length - ps.center.z,
+          sumFx / farmSpecs.length - ps.center.x
+        );
+      } else if (houseSpec) {
+        yardAngle = Math.atan2(Math.cos(houseSpec.rotation), Math.sin(houseSpec.rotation));
+      }
+
+      const chosenSpawns: Vec2[] = [];
+      const radialOrder = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6];
+      const count = ps.peasantSpawns.length;
+      for (let pi = 0; pi < count; pi++) {
+        const pSpec = ps.peasantSpawns[pi]!;
+        let spawnX = pSpec.x;
+        let spawnZ = pSpec.z;
+        const specOk =
+          this.isClearOfSolidBuildings(pSpec.x, pSpec.z, minBuildingPad) &&
+          this.nav.isWorldWalkable(pSpec.x, pSpec.z) &&
+          !this.map.isWater(pSpec.x, pSpec.z) &&
+          chosenSpawns.every((s) => Math.hypot(pSpec.x - s.x, pSpec.z - s.z) >= 0.9);
+
+        if (!specOk) {
+          let foundSpot = false;
+          const baseAng = yardAngle + (pi - (count - 1) * 0.5) * 0.45;
+          for (const minPeerDist of [1.0, 0.0]) {
+            if (foundSpot) break;
+            for (const rad of [4.3, 5.2, 6.2, 7.4]) {
+              if (foundSpot) break;
+              for (const step of radialOrder) {
+                const ang = baseAng + (step / 12) * Math.PI * 2;
+                const cx = clamp(ps.center.x + Math.cos(ang) * rad, -MAP_HALF + 6, MAP_HALF - 6);
+                const cz = clamp(ps.center.z + Math.sin(ang) * rad, -MAP_HALF + 6, MAP_HALF - 6);
+                if (
+                  this.isClearOfSolidBuildings(cx, cz, minBuildingPad) &&
+                  this.nav.isWorldWalkable(cx, cz) &&
+                  !this.map.isWater(cx, cz) &&
+                  chosenSpawns.every((s) => Math.hypot(cx - s.x, cz - s.z) >= minPeerDist)
+                ) {
+                  spawnX = cx;
+                  spawnZ = cz;
+                  foundSpot = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (!foundSpot) {
+            const fallbackX = clamp(ps.center.x + Math.cos(yardAngle) * 5.2, -MAP_HALF + 6, MAP_HALF - 6);
+            const fallbackZ = clamp(ps.center.z + Math.sin(yardAngle) * 5.2, -MAP_HALF + 6, MAP_HALF - 6);
+            const cell = this.map.worldToCell(fallbackX, fallbackZ);
+            const safeCell = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 12);
+            if (safeCell) {
+              const w = this.map.cellToWorld(safeCell.cx, safeCell.cz);
+              if (this.isClearOfSolidBuildings(w.x, w.z, minBuildingPad)) {
+                spawnX = w.x;
+                spawnZ = w.z;
+              }
+            }
+          }
+        }
+
+        chosenSpawns.push({ x: spawnX, z: spawnZ });
+        const peasant = this.spawnUnitEntity(
+          NEUTRAL_TEAM_PEASANTS,
+          'peaceful_peasant',
+          spawnX,
+          spawnZ,
+          pSpec.rotation
+        );
+        peasant.stance = 'defensive';
+        peasant.homePos = { x: spawnX, z: spawnZ };
+        peasant.hurtTimer = 0;
+        peasant.gatherTimer = this.rng() * 4.5;
+        peasantUnitIds.push(peasant.id);
+      }
+
+      const tplIdx = si % 6;
+      let quest: PeasantQuestState;
+      if (tplIdx === 0) {
+        quest = {
+          id: this.nextId++,
+          settlementName: ps.name,
+          x: ps.center.x,
+          z: ps.center.z,
+          kind: 'donate',
+          status: 'available',
+          requestWood: 110,
+          rewardKind: 'join_villagers',
+          rewardLabel: 'Жители и постройки хутора перейдут под ваше знамя',
+          title: 'Кровля хутора прохудилась',
+          description:
+            'Зима не за горами, господин! Помогите нам брёвнами (110 дерева) починить крыши — и весь наш хутор с землёй перейдёт под ваше покровительство!',
+          peasantUnitIds,
+          buildingIds,
+          predatorAnimalIds: [],
+        };
+      } else if (tplIdx === 1) {
+        quest = {
+          id: this.nextId++,
+          settlementName: ps.name,
+          x: ps.center.x,
+          z: ps.center.z,
+          kind: 'hunt',
+          status: 'available',
+          rewardKind: 'gift_army',
+          rewardLabel: '2 всадника и 2 асигару вступят в вашу армию',
+          title: 'Охота на хищников у хутора',
+          description:
+            'Свирепая стая из 3 хищников рыщет неподалёку и рвёт скот! Перебейте зверей — и наши молодые воины принесут присягу вашему клану!',
+          peasantUnitIds,
+          buildingIds,
+          predatorAnimalIds: [],
+        };
+      } else if (tplIdx === 2) {
+        quest = {
+          id: this.nextId++,
+          settlementName: ps.name,
+          x: ps.center.x,
+          z: ps.center.z,
+          kind: 'donate',
+          status: 'available',
+          requestFood: 100,
+          rewardKind: 'gift_army',
+          rewardLabel: '2 самурая и 3 лучника юми присоединятся к вам',
+          title: 'Голодная зима на подворье',
+          description:
+            'Неурожай опустошил наши амбары. Поделитесь провизией (100 риса) — и закалённые бойцы нашей общины вступят в ваше войско!',
+          peasantUnitIds,
+          buildingIds,
+          predatorAnimalIds: [],
+        };
+      } else if (tplIdx === 3) {
+        quest = {
+          id: this.nextId++,
+          settlementName: ps.name,
+          x: ps.center.x,
+          z: ps.center.z,
+          kind: 'hunt',
+          status: 'available',
+          rewardKind: 'join_villagers',
+          rewardLabel: 'Жители и постройки хутора станут вашими',
+          title: 'Защита крестьянского двора',
+          description:
+            'Хищники окружили наши пашни! Прогоните и перебейте 3 зверей рядом с хутором — и мы отдадим наши поля и рабочие руки вашему клану!',
+          peasantUnitIds,
+          buildingIds,
+          predatorAnimalIds: [],
+        };
+      } else if (tplIdx === 4) {
+        quest = {
+          id: this.nextId++,
+          settlementName: ps.name,
+          x: ps.center.x,
+          z: ps.center.z,
+          kind: 'donate',
+          status: 'available',
+          requestStone: 80,
+          rewardKind: 'gift_resources',
+          rewardLabel: '+220 золота и +160 риса из семейного тайника',
+          title: 'Укрепление каменного колодца',
+          description:
+            'Старый колодец обваливается. Помогите нам камнем (80 камня) — в благодарность мы откроем фамильный ларец с золотом и припасами!',
+          peasantUnitIds,
+          buildingIds,
+          predatorAnimalIds: [],
+        };
+      } else {
+        quest = {
+          id: this.nextId++,
+          settlementName: ps.name,
+          x: ps.center.x,
+          z: ps.center.z,
+          kind: 'hunt',
+          status: 'available',
+          rewardKind: 'gift_resources',
+          rewardLabel: '+240 золота и +120 камня',
+          title: 'Звери у старой тропы',
+          description:
+            'Дикие звери отрезали дорогу к лесу. Очистите окрестности от 3 хищников — и хутор щедро одарит вас кобанами и отборным камнем!',
+          peasantUnitIds,
+          buildingIds,
+          predatorAnimalIds: [],
+        };
+      }
+      this.peasantQuests.push(quest);
+    }
+  }
+
+  private triggerPeasantPanic(
+    centerX: number,
+    centerZ: number,
+    threatX: number,
+    threatZ: number,
+    radius: number,
+    duration = 8.5
+  ): void {
+    const radSq = radius * radius;
+    for (let i = 0; i < this.units.length; i++) {
+      const p = this.units[i]!;
+      if (p.team !== NEUTRAL_TEAM_PEASANTS || p.hp <= 0 || p.garrisonedInId !== null) continue;
+      const dx = p.x - centerX;
+      const dz = p.z - centerZ;
+      if (dx * dx + dz * dz <= radSq) {
+        const wasFleeing = (p.hurtTimer ?? 0) > 1.5;
+        p.hurtTimer = Math.max(p.hurtTimer ?? 0, duration);
+        if (!wasFleeing || p.order.kind === 'idle') {
+          this.fleePeacefulPeasant(p, threatX, threatZ);
+        }
+      }
+    }
+  }
+
+  private isClearOfSolidBuildings(x: number, z: number, minPad: number): boolean {
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (b.hp <= 0 || BUILDINGS[b.kind].isFarm) continue;
+      if (Math.hypot(x - b.x, z - b.z) < b.radius + minPad) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private isValidPeasantTarget(tx: number, tz: number): boolean {
+    return (
+      this.nav.isWorldWalkable(tx, tz) &&
+      !this.map.isWater(tx, tz) &&
+      this.isClearOfSolidBuildings(tx, tz, 1.65)
+    );
+  }
+
+  private pickClearPeasantTarget(anchorX: number, anchorZ: number, minRad: number, maxRad: number): Vec2 | null {
+    const baseAng = this.rng() * Math.PI * 2;
+    for (let k = 0; k < 8; k++) {
+      const ang = baseAng + (k / 8) * Math.PI * 2;
+      const rad = minRad + this.rng() * Math.max(0.1, maxRad - minRad);
+      const tx = clamp(anchorX + Math.cos(ang) * rad, -MAP_HALF + 6, MAP_HALF - 6);
+      const tz = clamp(anchorZ + Math.sin(ang) * rad, -MAP_HALF + 6, MAP_HALF - 6);
+      if (this.isValidPeasantTarget(tx, tz)) {
+        return { x: tx, z: tz };
+      }
+    }
+    return null;
+  }
+
+  private assignPeacefulPeasantYardWaypoint(u: UnitEntity): boolean {
+    const home = u.homePos ?? { x: u.x, z: u.z };
+    const dest =
+      this.pickClearPeasantTarget(home.x, home.z, 2.5, 6.5) ??
+      (this.isValidPeasantTarget(home.x, home.z) ? { x: home.x, z: home.z } : null);
+    if (!dest) return false;
+    u.gatherTool = null;
+    u.order = { kind: 'move', targetPos: dest };
+    u.waypoints = this.findUnitPath(u, dest.x, dest.z);
+    return true;
+  }
+
+  private fleePeacefulPeasant(u: UnitEntity, threatX: number, threatZ: number): void {
+    let dx = u.x - threatX;
+    let dz = u.z - threatZ;
+    let len = Math.hypot(dx, dz);
+    if (len < 0.25) {
+      const a = ((u.id * 1.7 + this.rng() * 1.4) % (Math.PI * 2));
+      dx = Math.cos(a);
+      dz = Math.sin(a);
+      len = 1;
+    }
+    const baseAngle = Math.atan2(dz / len, dx / len);
+    const fleeDist = 14.5 + this.rng() * 3.5;
+
+    for (const angOff of [0, 0.55, -0.55, 1.15, -1.15, Math.PI * 0.5, -Math.PI * 0.5, Math.PI]) {
+      const ang = baseAngle + angOff;
+      const candX = clamp(u.x + Math.cos(ang) * fleeDist, -MAP_HALF + 6, MAP_HALF - 6);
+      const candZ = clamp(u.z + Math.sin(ang) * fleeDist, -MAP_HALF + 6, MAP_HALF - 6);
+      if (this.isValidPeasantTarget(candX, candZ)) {
+        u.gatherTool = null;
+        u.order = { kind: 'move', targetPos: { x: candX, z: candZ } };
+        u.waypoints = this.findUnitPath(u, candX, candZ);
+        return;
+      }
+    }
+    const { cx, cz } = this.map.worldToCell(
+      clamp(u.x + (dx / len) * fleeDist, -MAP_HALF + 6, MAP_HALF - 6),
+      clamp(u.z + (dz / len) * fleeDist, -MAP_HALF + 6, MAP_HALF - 6)
+    );
+    const safeCell = this.nav.findNearestWalkableCell(cx, cz, 12);
+    if (safeCell) {
+      const wp = this.map.cellToWorld(safeCell.cx, safeCell.cz);
+      if (this.isValidPeasantTarget(wp.x, wp.z)) {
+        u.gatherTool = null;
+        u.order = { kind: 'move', targetPos: { x: wp.x, z: wp.z } };
+        u.waypoints = this.findUnitPath(u, wp.x, wp.z);
+        return;
+      }
+    }
+    const localEscape = this.pickClearPeasantTarget(u.x, u.z, 2.5, 6.5);
+    if (localEscape) {
+      u.gatherTool = null;
+      u.order = { kind: 'move', targetPos: localEscape };
+      u.waypoints = this.findUnitPath(u, localEscape.x, localEscape.z);
+    }
+  }
+
+  private tickPeacefulPeasant(u: UnitEntity, dt: number): void {
+    const home = u.homePos ?? { x: u.x, z: u.z };
+
+    // 1. Panic check: recently hurt OR nearby hostile attacker threatening this peasant or their homestead within 10m
+    let dangerThreat: UnitEntity | null = null;
+    const scanR = (u.hurtTimer ?? 0) > 0 ? 15.0 : 10.0;
+    let bestD = scanR;
+    for (let i = 0; i < this.units.length; i++) {
+      const other = this.units[i]!;
+      if (other.team === NEUTRAL_TEAM_PEASANTS || other.team === NEUTRAL_TEAM_EDOIA || other.hp <= 0 || other.garrisonedInId !== null) {
+        continue;
+      }
+      if (UNITS[other.kind].attack <= 0) continue;
+      const d = Math.hypot(other.x - u.x, other.z - u.z);
+      if (d > bestD) continue;
+      const attackingPeasants =
+        (other.pendingAttackTimer !== undefined || other.attackCooldown > 0) &&
+        ((other.order.kind === 'attack_unit' && this.units.some((t) => t.id === other.order.targetId && t.team === NEUTRAL_TEAM_PEASANTS)) ||
+          (other.order.kind === 'attack_building' && this.buildings.some((b) => b.id === other.order.targetId && b.team === NEUTRAL_TEAM_PEASANTS)));
+      if ((u.hurtTimer ?? 0) > 0 || attackingPeasants) {
+        bestD = d;
+        dangerThreat = other;
+      }
+    }
+
+    if ((u.hurtTimer ?? 0) > 0 || dangerThreat) {
+      if (dangerThreat) {
+        u.hurtTimer = Math.max(u.hurtTimer ?? 0, 4.0);
+        this.fleePeacefulPeasant(u, dangerThreat.x, dangerThreat.z);
+      } else {
+        this.fleePeacefulPeasant(u, home.x, home.z);
+      }
+      return;
+    }
+
+    // 2. Cautiously return home if displaced far from homestead/cottage
+    const distHome = Math.hypot(u.x - home.x, u.z - home.z);
+    if (distHome > 10.5) {
+      this.assignPeacefulPeasantYardWaypoint(u);
+      return;
+    }
+
+    // 3. Calm homestead life: tend nearby home farm or gently stroll within ~7m of home
+    let homeFarm: BuildingEntity | null = null;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (b.team === NEUTRAL_TEAM_PEASANTS && b.kind === 'farm' && b.hp > 0 && Math.hypot(b.x - home.x, b.z - home.z) <= 13.5) {
+        if (!homeFarm || Math.hypot(b.x - u.x, b.z - u.z) < Math.hypot(homeFarm.x - u.x, homeFarm.z - u.z)) {
+          homeFarm = b;
+        }
+      }
+    }
+
+    u.gatherTimer += dt;
+    if (homeFarm && Math.hypot(homeFarm.x - u.x, homeFarm.z - u.z) <= 2.35 && u.gatherTimer < 6.5) {
+      u.animState = 'Farm';
+      u.gatherTool = 'hoe';
+      u.rotation = lerpAngle(u.rotation, Math.atan2(homeFarm.x - u.x, homeFarm.z - u.z), Math.min(1, dt * 6));
+      return;
+    }
+
+    if (u.gatherTimer >= 4.2 && this.rng() < dt * 0.45) {
+      u.gatherTimer = 0;
+      u.gatherTool = null;
+      if (homeFarm && this.rng() < 0.65) {
+        const farmSpot = this.pickClearPeasantTarget(homeFarm.x, homeFarm.z, 1.0, 1.8);
+        if (farmSpot) {
+          u.order = { kind: 'move', targetPos: farmSpot };
+          u.waypoints = this.findUnitPath(u, farmSpot.x, farmSpot.z);
+          return;
+        }
+      }
+      this.assignPeacefulPeasantYardWaypoint(u);
+    }
   }
 
   private updateQuests(dt: number): void {
@@ -7929,6 +10038,10 @@ export class GameSimulation implements SimCommandHost {
           const sz = clamp(eq.shumonCenter.z + Math.sin(ang) * 6.5, -MAP_HALF + 4, MAP_HALF - 4);
           const raider = this.spawnUnitEntity(NEUTRAL_TEAM_SHUMON, 'shumon_rider', sx, sz, Math.atan2(targetBase.x - sx, targetBase.z - sz));
           raider.stance = 'aggressive';
+          raider.shumonRaidTeam = victimTeam;
+          raider.shumonStuckTimer = 0;
+          raider.shumonLastX = raider.x;
+          raider.shumonLastZ = raider.z;
           raidIds.push(raider.id);
         }
         this.issueMove(raidIds, targetBase.x, targetBase.z, true);
@@ -7938,6 +10051,478 @@ export class GameSimulation implements SimCommandHost {
           pos: { x: targetBase.x, y: this.map.sampleHeight(targetBase.x, targetBase.z) + 1.0, z: targetBase.z },
           detail: `${victimTeam}`,
         });
+      }
+    }
+
+    // --- QUEST 3: INTERACTIVE PEASANT HOMESTEAD QUESTS ---
+    this.tickPeasantQuests();
+  }
+
+  private failPeasantQuestForEntity(entityId: number, kind: 'unit' | 'building'): void {
+    for (let i = 0; i < this.peasantQuests.length; i++) {
+      const q = this.peasantQuests[i]!;
+      if (q.status !== 'available' && q.status !== 'active') continue;
+      const matches = kind === 'unit' ? q.peasantUnitIds.includes(entityId) : q.buildingIds.includes(entityId);
+      if (matches) {
+        q.status = 'failed';
+        if (this.activeDialog?.peasantQuestId === q.id) {
+          this.activeDialog = null;
+          this.dialogClearTimer = 0;
+        }
+      }
+    }
+  }
+
+  private tickPeasantQuests(): void {
+    const humanTeams: TeamId[] =
+      this.config.humanTeams && this.config.humanTeams.length > 0
+        ? this.config.humanTeams
+        : [this.config.localTeam ?? 0];
+
+    for (let i = 0; i < this.peasantQuests.length; i++) {
+      const q = this.peasantQuests[i]!;
+      if (q.declineCooldown && q.declineCooldown > 0) {
+        q.declineCooldown = Math.max(0, q.declineCooldown - 0.25);
+      }
+      if (q.status === 'completed' || q.status === 'failed') continue;
+
+      const anyAlivePeasant = q.peasantUnitIds.some((uid) =>
+        this.units.some((u) => u.id === uid && u.hp > 0)
+      );
+      if (!anyAlivePeasant) {
+        q.status = 'failed';
+        if (this.activeDialog?.peasantQuestId === q.id) {
+          this.activeDialog = null;
+          this.dialogClearTimer = 0;
+        }
+        continue;
+      }
+
+      if (q.status === 'active' && q.kind === 'hunt') {
+        const alivePredators = q.predatorAnimalIds.filter((aid) =>
+          this.animals.some((a) => a.id === aid && !a.dead && a.hp > 0)
+        ).length;
+        if (alivePredators === 0 && q.predatorAnimalIds.length > 0) {
+          const winTeam = q.acceptedByTeam ?? (this.config.localTeam ?? 0);
+          q.status = 'completed';
+          this.grantPeasantQuestReward(q, winTeam, 38);
+          this.activeDialog = {
+            id: this.nextDialogId++,
+            speaker: `Старейшина (${q.settlementName})`,
+            title: `Задание выполнено! · ${q.settlementName}`,
+            text: `Хищники перебиты! Наш хутор снова в безопасности.\n\nНаграда: ${q.rewardLabel} (+38 Кицунэ).`,
+            questKind: 'peasant',
+            targetPos: { x: q.x, z: q.z },
+          };
+          this.dialogClearTimer = 11.0;
+          this.events.push({
+            type: 'quest_completed',
+            team: winTeam,
+            pos: { x: q.x, y: this.map.sampleHeight(q.x, q.z) + 1.2, z: q.z },
+            detail: `${q.settlementName}: ${q.rewardLabel} (+38 Кицунэ)`,
+          });
+        }
+        continue;
+      }
+
+      if (q.status === 'available' && !this.activeDialog && (q.declineCooldown ?? 0) <= 0) {
+        const visitor = this.units.find(
+          (u) =>
+            humanTeams.includes(u.team) &&
+            u.hp > 0 &&
+            u.garrisonedInId === null &&
+            u.order.kind !== 'attack_unit' &&
+            u.order.kind !== 'attack_building' &&
+            Math.hypot(u.x - q.x, u.z - q.z) <= 8.5
+        );
+        if (visitor) {
+          const player = this.players[visitor.team];
+          const canAccept =
+            q.kind === 'hunt' ||
+            this.mode === 'training' ||
+            this.canAfford(player.resources, {
+              wood: q.requestWood ?? 0,
+              food: q.requestFood ?? 0,
+              gold: 0,
+              stone: q.requestStone ?? 0,
+            });
+          let acceptLabel = 'Принять задание';
+          if (q.kind === 'donate') {
+            if (q.requestWood) acceptLabel = `Помочь (отдать ${q.requestWood} дерева)`;
+            else if (q.requestFood) acceptLabel = `Помочь (отдать ${q.requestFood} риса)`;
+            else if (q.requestStone) acceptLabel = `Помочь (отдать ${q.requestStone} камня)`;
+          }
+          this.activeDialog = {
+            id: this.nextDialogId++,
+            speaker: `Старейшина (${q.settlementName})`,
+            title: q.title,
+            text: `${q.description}\n\nНаграда: ${q.rewardLabel} (+${q.kind === 'donate' ? 28 : 38} Кицунэ).`,
+            questKind: 'peasant',
+            targetPos: { x: q.x, z: q.z },
+            peasantQuestId: q.id,
+            acceptLabel,
+            canAccept,
+            declineLabel: 'Позже',
+          };
+          this.dialogClearTimer = 0;
+        }
+      }
+    }
+  }
+
+  public acceptPeasantQuest(team: TeamId, questId: number): boolean {
+    const q = this.peasantQuests.find((x) => x.id === questId);
+    if (!q || q.status !== 'available') return false;
+
+    const player = this.players[team];
+    if (!player) return false;
+
+    if (q.kind === 'donate') {
+      const cost: Resources = {
+        wood: q.requestWood ?? 0,
+        food: q.requestFood ?? 0,
+        gold: 0,
+        stone: q.requestStone ?? 0,
+      };
+      if (this.mode !== 'training') {
+        if (!this.canAfford(player.resources, cost)) return false;
+        this.deductResources(player.resources, cost);
+      }
+      q.status = 'completed';
+      q.acceptedByTeam = team;
+      this.grantPeasantQuestReward(q, team, 28);
+      if (this.activeDialog?.peasantQuestId === q.id) {
+        this.activeDialog = null;
+        this.dialogClearTimer = 0;
+      }
+      this.events.push({
+        type: 'quest_completed',
+        team,
+        pos: { x: q.x, y: this.map.sampleHeight(q.x, q.z) + 1.2, z: q.z },
+        detail: `${q.settlementName}: ${q.rewardLabel} (+28 Кицунэ)`,
+      });
+      return true;
+    }
+
+    // Hunt quest: spawn 3 hostile wolves/predators ~13-15m from settlement
+    q.status = 'active';
+    q.acceptedByTeam = team;
+    q.predatorAnimalIds = [];
+    const baseAngle = this.rng() * Math.PI * 2;
+    for (let k = 0; k < 3; k++) {
+      const ang = baseAngle + (k - 1) * 0.48;
+      const dist = 13.0 + (k % 2) * 1.8;
+      let px = clamp(q.x + Math.cos(ang) * dist, -MAP_HALF + 6, MAP_HALF - 6);
+      let pz = clamp(q.z + Math.sin(ang) * dist, -MAP_HALF + 6, MAP_HALF - 6);
+      if (!this.nav.isWorldWalkable(px, pz)) {
+        const cell = this.map.worldToCell(px, pz);
+        const safe = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 10);
+        if (safe) {
+          const w = this.map.cellToWorld(safe.cx, safe.cz);
+          px = w.x;
+          pz = w.z;
+        }
+      }
+      const pred: AnimalEntity = {
+        id: this.nextId++,
+        kind: 'fox',
+        team: null,
+        x: px,
+        y: this.map.sampleHeight(px, pz),
+        z: pz,
+        vx: 0,
+        vz: 0,
+        rotation: Math.atan2(q.x - px, q.z - pz),
+        hp: 80,
+        maxHp: 80,
+        foodRemaining: 140,
+        radius: 0.65,
+        isHostile: true,
+        isSacred: false,
+        isMythic: false,
+        attackDamage: 10,
+        attackRange: 1.55,
+        hitFlashTimer: 0,
+        animState: 'Idle',
+        attackCooldown: 0,
+        homePos: { x: px, z: pz },
+        targetPos: null,
+        targetUnitId: null,
+        dead: false,
+      };
+      this.animals.push(pred);
+      q.predatorAnimalIds.push(pred.id);
+      this.fog.revealAreaForTeam(team, px, pz, 8);
+    }
+
+    if (this.activeDialog?.peasantQuestId === q.id) {
+      this.activeDialog = null;
+      this.dialogClearTimer = 0;
+    }
+    this.events.push({
+      type: 'quest_updated',
+      team,
+      pos: { x: q.x, y: this.map.sampleHeight(q.x, q.z) + 1.0, z: q.z },
+      detail: `${q.title}: уничтожьте 3 хищников рядом с хутором «${q.settlementName}»`,
+    });
+    return true;
+  }
+
+  public declinePeasantQuest(questId: number): void {
+    const q = this.peasantQuests.find((x) => x.id === questId);
+    if (q) {
+      q.declineCooldown = 20.0;
+    }
+    if (this.activeDialog?.peasantQuestId === questId) {
+      this.activeDialog = null;
+      this.dialogClearTimer = 0;
+    }
+  }
+
+  private grantPeasantQuestReward(q: PeasantQuestState, team: TeamId, kitsuneKarma: number): void {
+    const player = this.players[team];
+    if (!player) return;
+
+    if (q.rewardKind === 'join_villagers') {
+      for (const uid of q.peasantUnitIds) {
+        const u = this.units.find((x) => x.id === uid && x.hp > 0);
+        if (!u) continue;
+        u.kind = 'villager';
+        u.team = team;
+        u.civ = player.civ;
+        u.stance = 'defensive';
+        u.homePos = undefined;
+        u.hurtTimer = 0;
+        u.order = { kind: 'idle' };
+        u.waypoints = [];
+        u.maxHp = this.computeUnitMaxHp(team, 'villager');
+        u.hp = u.maxHp;
+      }
+      for (const bid of q.buildingIds) {
+        const b = this.buildings.find((x) => x.id === bid && x.hp > 0);
+        if (!b) continue;
+        b.team = team;
+        b.civ = player.civ;
+      }
+      this.recomputePopulation(team);
+      this.navDirty = true;
+    } else if (q.rewardKind === 'gift_army') {
+      const roster: UnitKind[] =
+        q.kind === 'donate'
+          ? ['samurai', 'samurai', 'yumi', 'yumi', 'yumi']
+          : ['cavalry', 'cavalry', 'ashigaru', 'ashigaru'];
+      for (let idx = 0; idx < roster.length; idx++) {
+        const kind = roster[idx]!;
+        const ang = (idx / roster.length) * Math.PI * 2;
+        let sx = clamp(q.x + Math.cos(ang) * 3.4, -MAP_HALF + 4, MAP_HALF - 4);
+        let sz = clamp(q.z + Math.sin(ang) * 3.4, -MAP_HALF + 4, MAP_HALF - 4);
+        if (!this.nav.isWorldWalkable(sx, sz)) {
+          const cell = this.map.worldToCell(sx, sz);
+          const safe = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 8);
+          if (safe) {
+            const w = this.map.cellToWorld(safe.cx, safe.cz);
+            sx = w.x;
+            sz = w.z;
+          }
+        }
+        const unit = this.spawnUnitEntity(team, kind, sx, sz, ang);
+        unit.stance = 'aggressive';
+      }
+      this.recomputePopulation(team);
+    } else if (q.rewardKind === 'gift_resources') {
+      if (q.kind === 'donate') {
+        player.resources.gold += 220;
+        player.resources.food += 160;
+      } else {
+        player.resources.gold += 240;
+        player.resources.stone += 120;
+      }
+    }
+
+    this.adjustAlignment(team, kitsuneKarma, `Помощь хутору «${q.settlementName}» (+${kitsuneKarma} Кицунэ)`);
+  }
+
+  private tickShumonRaiderAI(dt: number): void {
+    this.shumonAiAccum += dt;
+    if (this.shumonAiAccum < 0.75) return;
+    const aiDt = this.shumonAiAccum;
+    this.shumonAiAccum = 0;
+
+    if (this.sunmoPeaceTimer > 0) return;
+
+    const shumonCenter = this.edoiaQuest?.shumonCenter;
+
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (u.team !== NEUTRAL_TEAM_SHUMON || u.hp <= 0 || u.garrisonedInId !== null) continue;
+      if (u.kind !== 'shumon_rider' && u.shumonRaidTeam === undefined) continue;
+
+      const distFromCamp = shumonCenter ? Math.hypot(u.x - shumonCenter.x, u.z - shumonCenter.z) : 999;
+      const isRaider =
+        u.shumonRaidTeam !== undefined || (u.kind === 'shumon_rider' && u.order.kind === 'idle' && distFromCamp > 22);
+
+      if (isRaider) {
+        if (u.shumonLastX === undefined || u.shumonLastZ === undefined) {
+          u.shumonLastX = u.x;
+          u.shumonLastZ = u.z;
+          u.shumonStuckTimer = 0;
+        } else {
+          const moved = Math.hypot(u.x - u.shumonLastX, u.z - u.shumonLastZ);
+          const activelySwinging =
+            (u.order.kind === 'attack_unit' || u.order.kind === 'attack_building') &&
+            (u.pendingAttackTimer !== undefined || u.attackCooldown > 0.05);
+          if (moved < 0.65 && !activelySwinging) {
+            u.shumonStuckTimer = (u.shumonStuckTimer ?? 0) + aiDt;
+          } else {
+            u.shumonStuckTimer = 0;
+            u.shumonLastX = u.x;
+            u.shumonLastZ = u.z;
+          }
+        }
+
+        const stuckTime = u.shumonStuckTimer ?? 0;
+        if (u.order.kind !== 'idle' && stuckTime < 1.8) {
+          continue;
+        }
+
+        let victimTeam = u.shumonRaidTeam;
+        if (victimTeam === undefined || !isPlayableTeam(victimTeam) || this.players[victimTeam]?.defeated) {
+          victimTeam = this.activeTeams.find((t) => !this.players[t].defeated) ?? 0;
+          u.shumonRaidTeam = victimTeam;
+        }
+
+        // 1. Smash blocking gate, wall, or watch_tower within 9.5m
+        let blockingBldg: BuildingEntity | null = null;
+        let bestBlockScore = Infinity;
+        for (let bi = 0; bi < this.buildings.length; bi++) {
+          const b = this.buildings[bi]!;
+          if (
+            b.hp <= 0 ||
+            !this.areTeamsHostile(u.team, b.team) ||
+            (b.kind !== 'gate' && b.kind !== 'wall' && b.kind !== 'watch_tower')
+          ) {
+            continue;
+          }
+          const d = Math.hypot(b.x - u.x, b.z - u.z);
+          if (d <= 9.5 + b.radius) {
+            const score = d - (b.kind === 'gate' ? 2.5 : b.kind === 'wall' ? 1.5 : 0);
+            if (score < bestBlockScore) {
+              bestBlockScore = score;
+              blockingBldg = b;
+            }
+          }
+        }
+        if (blockingBldg && (stuckTime >= 1.5 || u.order.kind === 'idle')) {
+          u.shumonStuckTimer = 0;
+          u.order = {
+            kind: 'attack_building',
+            targetId: blockingBldg.id,
+            targetPos: { x: blockingBldg.x, z: blockingBldg.z },
+          };
+          u.waypoints = this.findUnitPath(u, blockingBldg.x, blockingBldg.z);
+          continue;
+        }
+
+        // 2. Nearest hostile unit within 16m (prioritizing villagers, excluding neutrals)
+        let bestUnit: UnitEntity | null = null;
+        let bestUnitScore = Infinity;
+        for (let ui = 0; ui < this.units.length; ui++) {
+          const t = this.units[ui]!;
+          if (
+            t.hp <= 0 ||
+            t.garrisonedInId !== null ||
+            t.team === NEUTRAL_TEAM_EDOIA ||
+            t.team === NEUTRAL_TEAM_QUEST ||
+            t.team === NEUTRAL_TEAM_PEASANTS ||
+            !this.areTeamsHostile(u.team, t.team) ||
+            (t.stealthTimer ?? 0) > 0
+          ) {
+            continue;
+          }
+          const d = Math.hypot(t.x - u.x, t.z - u.z);
+          if (d <= 16.0 + t.radius) {
+            const score = d - (t.kind === 'villager' ? 4.0 : 0);
+            if (score < bestUnitScore) {
+              bestUnitScore = score;
+              bestUnit = t;
+            }
+          }
+        }
+        if (bestUnit) {
+          u.shumonStuckTimer = 0;
+          u.order = {
+            kind: 'attack_unit',
+            targetId: bestUnit.id,
+            targetPos: { x: bestUnit.x, z: bestUnit.z },
+          };
+          u.waypoints = this.findUnitPath(u, bestUnit.x, bestUnit.z);
+          continue;
+        }
+
+        // 3. Nearest hostile building of victimTeam (prioritizing outer eco buildings, then gates/walls/TC)
+        let bestTargetBldg: BuildingEntity | null = null;
+        let bestTargetScore = Infinity;
+        for (let bi = 0; bi < this.buildings.length; bi++) {
+          const b = this.buildings[bi]!;
+          if (b.hp <= 0 || b.team !== victimTeam || !this.areTeamsHostile(u.team, b.team)) continue;
+          const d = Math.hypot(b.x - u.x, b.z - u.z);
+          const isOuter =
+            b.kind === 'farm' ||
+            b.kind === 'mill' ||
+            b.kind === 'house' ||
+            b.kind === 'lumber_camp' ||
+            b.kind === 'mining_camp';
+          const isGateWall = b.kind === 'gate' || b.kind === 'wall';
+          const isTc = b.kind === 'town_center';
+          const score = d - (isOuter ? 8 : isGateWall ? 3 : isTc ? 1 : -2);
+          if (score < bestTargetScore) {
+            bestTargetScore = score;
+            bestTargetBldg = b;
+          }
+        }
+        if (bestTargetBldg) {
+          u.shumonStuckTimer = 0;
+          u.order = {
+            kind: 'attack_building',
+            targetId: bestTargetBldg.id,
+            targetPos: { x: bestTargetBldg.x, z: bestTargetBldg.z },
+          };
+          u.waypoints = this.findUnitPath(u, bestTargetBldg.x, bestTargetBldg.z);
+        }
+      } else if (shumonCenter) {
+        // Camp-guard Shumon unit: engage intruders within 13m of camp, return if lured > 24m away without target
+        let intruder: UnitEntity | null = null;
+        let bestDist = 13.0;
+        for (let ui = 0; ui < this.units.length; ui++) {
+          const t = this.units[ui]!;
+          if (
+            t.hp <= 0 ||
+            t.garrisonedInId !== null ||
+            t.team === NEUTRAL_TEAM_EDOIA ||
+            t.team === NEUTRAL_TEAM_QUEST ||
+            t.team === NEUTRAL_TEAM_PEASANTS ||
+            !this.areTeamsHostile(u.team, t.team) ||
+            (t.stealthTimer ?? 0) > 0
+          ) {
+            continue;
+          }
+          const dCamp = Math.hypot(t.x - shumonCenter.x, t.z - shumonCenter.z);
+          if (dCamp <= bestDist) {
+            bestDist = dCamp;
+            intruder = t;
+          }
+        }
+        if (intruder && u.order.kind === 'idle') {
+          u.order = {
+            kind: 'attack_unit',
+            targetId: intruder.id,
+            targetPos: { x: intruder.x, z: intruder.z },
+          };
+          u.waypoints = this.findUnitPath(u, intruder.x, intruder.z);
+        } else if (distFromCamp > 24 && u.order.kind === 'idle') {
+          u.order = { kind: 'move', targetPos: { x: shumonCenter.x, z: shumonCenter.z } };
+          u.waypoints = this.findUnitPath(u, shumonCenter.x, shumonCenter.z);
+        }
       }
     }
   }

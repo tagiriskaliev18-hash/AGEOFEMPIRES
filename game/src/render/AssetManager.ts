@@ -29,6 +29,7 @@ export interface StaticSubmesh {
 export interface OkamiMaterialOptions {
   playerColor?: THREE.Color;
   isCanopy?: boolean;
+  isBuilding?: boolean;
   swayWind?: boolean;
   canopyGlowColor?: THREE.Color;
   canopyGlowStrength?: number;
@@ -214,7 +215,7 @@ export class AssetManager {
       url = `./assets/${path}`;
     }
     if (url.toLowerCase().endsWith('.glb') && !url.includes('?')) {
-      return `${url}?v=okami7`;
+      return `${url}?v=okami9`;
     }
     return url;
   }
@@ -324,7 +325,7 @@ export class AssetManager {
     const mapKey = isFoliage && map ? map.uuid : 'nomap';
     const cacheKey = `${thickness.toFixed(2)}_${isFoliage ? 1 : 0}_${mapKey}_${swayWind ? 1 : 0}`;
     return this.buildOutlineMaterial(cacheKey, {
-      color: 0x0e0b10,
+      color: 0x1b151e,
       thickness,
       isFoliage,
       map,
@@ -440,7 +441,10 @@ export class AssetManager {
         viewNorm = normalize( normalMatrix * viewNorm );
 
         float camDist = max( 8.0, -mvPosition.z );
-        float pxScale = clamp( camDist * 0.00172, 0.018, 0.098 ) * uOutlineScale${breathExpr};
+        float distThickness = camDist <= 55.0
+          ? camDist * 0.00142
+          : 55.0 * 0.00142 + ( camDist - 55.0 ) * 0.00102;
+        float pxScale = clamp( distThickness, 0.015, 0.145 ) * uOutlineScale${breathExpr};
         // Smooth, expressive calligraphic fude brush-pressure taper (low-frequency = zero jagged shimmer!)
         float brushPressure = clamp(
           0.74 + 0.34 * sin( wp.x * 0.95 + wp.y * 1.45 + wp.z * 0.85 ) * cos( wp.y * 1.10 - wp.x * 0.72 ),
@@ -474,7 +478,7 @@ export class AssetManager {
       }
     };
 
-    mat.customProgramCacheKey = () => `manga-outline-v2-${cacheKey}`;
+    mat.customProgramCacheKey = () => `manga-outline-v4-${cacheKey}`;
     this.outlineMaterialCache.set(cacheKey, mat);
     return mat;
   }
@@ -496,11 +500,20 @@ export class AssetManager {
       const geo = mesh.geometry;
       if (!geo || !geo.attributes?.position) continue;
       const triCount = geo.index ? geo.index.count / 3 : geo.attributes.position.count / 3;
-      // Skip tiny meshes AND ultra-high-poly sculpted meshes (>10k tris already get crisp shader sumi-e ink rims for 0 extra tris!)
-      if (triCount < 55 || triCount > 10000) continue;
+      // Skip microscopic submeshes (studs, eyeballs, tassels) AND ultra-high-poly sculpted meshes (>24k tris)
+      if (triCount < 160 || triCount > 24000) continue;
 
       const firstMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
       const stdMat = firstMat instanceof THREE.MeshStandardMaterial ? firstMat : null;
+      if (
+        firstMat &&
+        (firstMat.alphaTest > 0 ||
+          firstMat.transparent ||
+          firstMat.side === THREE.DoubleSide ||
+          (stdMat !== null && (stdMat.alphaTest > 0 || stdMat.transparent || stdMat.side === THREE.DoubleSide)))
+      ) {
+        continue;
+      }
       const isFoliage =
         isFoliageModel &&
         Boolean(
@@ -571,6 +584,7 @@ export class AssetManager {
     if (!(mat instanceof THREE.MeshStandardMaterial)) return;
 
     const isCanopy = opts.isCanopy ?? false;
+    const isBuilding = opts.isBuilding ?? false;
     const swayWind = opts.swayWind ?? false;
     const usePlayerColor = Boolean(opts.playerColor && !mat.transparent && mat.alphaTest === 0 && mat.map);
     const playerColor = opts.playerColor ?? new THREE.Color(0xffffff);
@@ -579,9 +593,10 @@ export class AssetManager {
     const sunRimStrength = opts.sunRimStrength ?? (isCanopy ? 0.20 : 0.30);
     const inkStrength = opts.inkStrength ?? (isCanopy ? 0.32 : 0.92);
 
-    // Keep userData metadata so getTeamMaterial can preserve canopy/options safely
+    // Keep userData metadata so getTeamMaterial can preserve canopy/building/options safely
     mat.userData.okamiOptions = {
       isCanopy,
+      isBuilding,
       swayWind,
       canopyGlowColor,
       canopyGlowStrength,
@@ -590,7 +605,7 @@ export class AssetManager {
     };
 
     mat.onBeforeCompile = (shader) => {
-      let vertHeader = 'varying vec3 vOkamiWorldPos;\n';
+      let vertHeader = 'varying vec3 vOkamiWorldPos;\nvarying vec3 vOkamiWorldNormal;\n';
       if (swayWind) {
         shader.uniforms.uTime = this.sharedTime;
         vertHeader += 'uniform float uTime;\n';
@@ -619,18 +634,23 @@ export class AssetManager {
         `#include <project_vertex>
         {
           vec4 oWp = vec4( transformed, 1.0 );
+          vec3 oWn = objectNormal;
           #ifdef USE_BATCHING
             oWp = batchingMatrix * oWp;
+            oWn = mat3( batchingMatrix ) * oWn;
           #endif
           #ifdef USE_INSTANCING
             oWp = instanceMatrix * oWp;
+            oWn = mat3( instanceMatrix ) * oWn;
           #endif
           vOkamiWorldPos = ( modelMatrix * oWp ).xyz;
+          vOkamiWorldNormal = normalize( mat3( modelMatrix ) * oWn );
         }`,
       );
 
       let fragHeader = `
       varying vec3 vOkamiWorldPos;
+      varying vec3 vOkamiWorldNormal;
       float okamiHash21( vec2 p ) {
         p = fract( p * vec2( 127.1, 311.7 ) );
         p += dot( p, p + 34.23 );
@@ -652,6 +672,46 @@ export class AssetManager {
         float broad = okamiValueNoise( vec2( bUv.x * 0.85, bUv.y * 2.1 ) );
         float bristle = okamiValueNoise( vec2( bUv.x * 1.45 + broad * 0.65, bUv.y * 4.4 ) );
         return broad * 0.62 + bristle * 0.38;
+      }
+      float okamiBuildingWallBrush( vec2 p ) {
+        vec2 dUv = vec2( p.x * 0.78 + p.y * 0.62, -p.x * 0.62 + p.y * 0.78 );
+        float press = okamiValueNoise( vec2( dUv.x * 0.90, dUv.y * 2.25 ) );
+        float phase = dUv.y * 2.35 + ( okamiValueNoise( vec2( dUv.x * 1.25, dUv.y * 1.05 ) ) - 0.5 ) * 0.52;
+        float ribbon = abs( fract( phase ) - 0.5 ) * 2.0;
+        float bristle = okamiValueNoise( vec2( dUv.x * 1.75, dUv.y * 7.40 ) );
+        float width = mix( 0.14, 0.40, smoothstep( 0.24, 0.82, press ) );
+        float diagStroke = ( 1.0 - smoothstep( width * 0.38, width + 0.16, ribbon ) ) * smoothstep( 0.24, 0.74, bristle + press * 0.34 );
+        float timberPhase = abs( fract( p.y * 1.65 + ( okamiValueNoise( p * 0.85 ) - 0.5 ) * 0.34 ) - 0.5 ) * 2.0;
+        float timberGrain = ( 1.0 - smoothstep( 0.16, 0.44, timberPhase ) ) * 0.42;
+        return clamp( max( diagStroke, timberGrain ), 0.0, 1.0 );
+      }
+      float okamiBuildingRoofBrush( vec2 p, vec2 slopeXZ ) {
+        vec2 dir = length( slopeXZ ) > 0.04 ? normalize( slopeXZ ) : vec2( 0.7071, 0.7071 );
+        vec2 perp = vec2( -dir.y, dir.x );
+        float along = dot( p, dir );
+        float across = dot( p, perp );
+        float press = okamiValueNoise( vec2( across * 1.15, along * 1.85 ) );
+        float tileRib = abs( fract( across * 2.15 + ( press - 0.5 ) * 0.26 ) - 0.5 ) * 2.0;
+        float shingleTier = abs( fract( along * 1.55 + ( okamiValueNoise( p * 0.95 ) - 0.5 ) * 0.22 ) - 0.5 ) * 2.0;
+        float ribInk = ( 1.0 - smoothstep( 0.10, 0.30, tileRib ) ) * smoothstep( 0.22, 0.72, press + 0.28 );
+        float tierInk = ( 1.0 - smoothstep( 0.08, 0.26, shingleTier ) ) * 0.70;
+        return clamp( max( ribInk, tierInk ), 0.0, 1.0 );
+      }
+      float okamiSolidHatch( vec3 wp, vec3 wn, float farBlend ) {
+        vec3 an = abs( wn );
+        vec3 triW = pow( max( an, vec3( 0.001 ) ), vec3( 4.0 ) );
+        triW /= max( 0.0001, triW.x + triW.y + triW.z );
+        vec2 pN = wp.zy * triW.x + wp.xz * triW.y + wp.xy * triW.z;
+        vec2 pF = pN * 0.44;
+        vec2 dN = vec2( pN.x * 0.78 + pN.y * 0.62, -pN.x * 0.62 + pN.y * 0.78 );
+        vec2 dF = vec2( pF.x * 0.78 + pF.y * 0.62, -pF.x * 0.62 + pF.y * 0.78 );
+        float nNear = okamiValueNoise( vec2( dN.x * 1.25, dN.y * 1.05 ) );
+        float nFar  = okamiValueNoise( vec2( dF.x * 1.25, dF.y * 1.05 ) );
+        float rNear = abs( fract( dN.y * 2.30 + ( nNear - 0.5 ) * 0.45 ) - 0.5 ) * 2.0;
+        float rFar  = abs( fract( dF.y * 2.30 + ( nFar  - 0.5 ) * 0.45 ) - 0.5 ) * 2.0;
+        float hNear = ( 1.0 - smoothstep( 0.14, 0.44, rNear ) ) * smoothstep( 0.26, 0.76, okamiValueNoise( vec2( dN.x * 1.50, dN.y * 6.40 ) ) + 0.25 );
+        float hFar  = ( 1.0 - smoothstep( 0.14, 0.44, rFar  ) ) * smoothstep( 0.26, 0.76, okamiValueNoise( vec2( dF.x * 1.50, dF.y * 6.40 ) ) + 0.25 );
+        return mix( hNear, hFar, farBlend );
       }\n`;
       if (usePlayerColor) {
         shader.uniforms.uPlayerColor = { value: playerColor };
@@ -719,9 +779,37 @@ export class AssetManager {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
         `vec3 nF = normalize( normal );
+        vec3 okamiWn = normalize( vOkamiWorldNormal );
         float okamiShadowFactor = 1.0 - clamp( okamiWobbledLvl / 0.72, 0.0, 1.0 );
+        float okamiFarBlend = smoothstep( 36.0, 96.0, length( vViewPosition ) );
 
-        // Painterly world-space sumi-e ink wash brush strokes in deep shadows (silky smooth, zero halftone shimmer!)
+        ${
+          isBuilding
+            ? `vec3 aw = abs( okamiWn );
+        vec3 tw = pow( max( aw, vec3( 0.001 ) ), vec3( 4.0 ) );
+        tw /= max( 0.0001, tw.x + tw.y + tw.z );
+        float roofWeight = smoothstep( 0.34, 0.64, okamiWn.y );
+        float wallNear = okamiBuildingWallBrush( vOkamiWorldPos.zy ) * tw.x
+                       + okamiBuildingWallBrush( vOkamiWorldPos.xy ) * tw.z
+                       + okamiBuildingWallBrush( vOkamiWorldPos.xz ) * tw.y;
+        float wallFar  = okamiBuildingWallBrush( vOkamiWorldPos.zy * 0.44 ) * tw.x
+                       + okamiBuildingWallBrush( vOkamiWorldPos.xy * 0.44 ) * tw.z
+                       + okamiBuildingWallBrush( vOkamiWorldPos.xz * 0.44 ) * tw.y;
+        float roofNear = okamiBuildingRoofBrush( vOkamiWorldPos.xz, okamiWn.xz );
+        float roofFar  = okamiBuildingRoofBrush( vOkamiWorldPos.xz * 0.44, okamiWn.xz );
+        float bldgHatch = mix( mix( wallNear, roofNear, roofWeight ), mix( wallFar, roofFar, roofWeight ), okamiFarBlend );
+        float bldgWash = ( okamiBrushStroke - 0.5 ) * 0.11;
+        outgoingLight *= ( 1.0 + bldgWash );
+        float bldgShadowMask = smoothstep( 0.24, 0.78, okamiShadowFactor );
+        float bldgHatchAmt = bldgHatch * mix( 0.12, 0.56, bldgShadowMask ) * mix( 1.0, 0.82, okamiFarBlend );
+        outgoingLight = mix(
+          outgoingLight,
+          outgoingLight * vec3( 0.46, 0.44, 0.54 ) + vec3( 0.008, 0.008, 0.016 ),
+          bldgHatchAmt
+        );
+        float bldgCrease = smoothstep( 0.24, 0.62, length( fwidth( nF ) ) * 1.25 ) * mix( 0.62, 0.48, okamiFarBlend );
+        outgoingLight = mix( outgoingLight, vec3( 0.020, 0.016, 0.026 ), bldgCrease );`
+            : `// Painterly world-space sumi-e ink wash brush strokes in deep shadows (silky smooth, zero halftone shimmer!)
         float shadowBrushWash = smoothstep( 0.38, 0.82, okamiShadowFactor ) * ( 0.28 + 0.72 * ( 1.0 - okamiBrushStroke ) );
         float litBrushSheen = ( okamiBrushStroke - 0.5 ) * ${isCanopy ? '0.09' : '0.11'};
         outgoingLight *= ( 1.0 + litBrushSheen );
@@ -730,6 +818,14 @@ export class AssetManager {
           outgoingLight * vec3( 0.58, 0.60, 0.70 ) + vec3( 0.012, 0.014, 0.026 ),
           shadowBrushWash * ${isCanopy ? '0.26' : '0.46'}
         );
+        float solidHatch = okamiSolidHatch( vOkamiWorldPos, okamiWn, okamiFarBlend );
+        float solidShadowMask = smoothstep( 0.26, 0.78, okamiShadowFactor );
+        outgoingLight = mix(
+          outgoingLight,
+          ${isCanopy ? 'outgoingLight * vec3( 0.72, 0.66, 0.78 )' : 'outgoingLight * vec3( 0.48, 0.48, 0.58 ) + vec3( 0.008, 0.008, 0.016 )'},
+          solidHatch * solidShadowMask * ${isCanopy ? '0.13' : '0.34'}
+        );`
+        }
 
         // Soft sumi-e calligraphy ink rim + warm sunlit ivory brush highlight along silhouette
         float rim = 1.0 - clamp( abs( dot( nF, normalize( vViewPosition ) ) ), 0.0, 1.0 );
@@ -742,8 +838,8 @@ export class AssetManager {
         ${
           isCanopy
             ? `#ifdef USE_ALPHATEST
-                float leafEdgeInk = 1.0 - smoothstep( 0.36, 0.56, diffuseColor.a );
-                outgoingLight = mix( outgoingLight, vec3( 0.045, 0.036, 0.058 ), leafEdgeInk * 0.42 );
+                float leafEdgeInk = 1.0 - smoothstep( 0.41, 0.56, diffuseColor.a );
+                outgoingLight = mix( outgoingLight, vec3( 0.14, 0.09, 0.16 ), leafEdgeInk * 0.48 );
               #endif`
             : ''
         }
@@ -754,7 +850,7 @@ export class AssetManager {
     const pcKey = usePlayerColor ? playerColor.getHexString() : 'none';
     const glowKey = canopyGlowColor ? canopyGlowColor.getHexString() : '0';
     mat.customProgramCacheKey = () =>
-      `okami-brush-v5-${pcKey}-${isCanopy ? 1 : 0}-${swayWind ? 1 : 0}-${glowKey}-${inkStrength.toFixed(2)}`;
+      `okami-brush-v8-${pcKey}-${isCanopy ? 1 : 0}-${isBuilding ? 1 : 0}-${swayWind ? 1 : 0}-${glowKey}-${inkStrength.toFixed(2)}`;
     mat.needsUpdate = true;
   }
 
@@ -768,6 +864,7 @@ export class AssetManager {
 
   private prepareLoadedScene(path: string, root: THREE.Object3D): void {
     const isFoliageModel = FOLIAGE_PATHS.has(path);
+    const isBuildingPath = path.includes('bldg_') || path.includes('era') || path.includes('prop_');
     const glowSpec = getFoliageGlowSpec(path);
     const isSakuraOrMaple = path.includes('tree_sakura') || path.includes('tree_maple');
     const isLantern = path.includes('prop_stone_lantern') || path.includes('prop_chochin_stand');
@@ -836,6 +933,7 @@ export class AssetManager {
             }
             this.applyOkamiMaterial(mat, {
               isCanopy: false,
+              isBuilding: isBuildingPath,
               swayWind: false,
             });
           }
@@ -843,7 +941,7 @@ export class AssetManager {
       }
 
       if (isFoliageModel && (hasCanopyMat || isCanopyMeshName(mesh.name))) {
-        mesh.castShadow = false;
+        mesh.castShadow = !path.includes('berry_bush');
         mesh.receiveShadow = true;
       } else {
         mesh.castShadow = true;
@@ -876,7 +974,7 @@ export class AssetManager {
       canopyGlowColor: glowSpec?.color,
       canopyGlowStrength: glowSpec?.strength ?? 0.12,
       sunRimStrength: 0.24,
-      inkStrength: 0.34,
+      inkStrength: 0.22,
     });
   }
 
@@ -959,7 +1057,7 @@ export class AssetManager {
         geometry: mesh.geometry,
         material: mat,
         localMatrix: mesh.matrixWorld.clone(),
-        castShadow: isCanopy ? false : true,
+        castShadow: isCanopy ? !path.includes('berry_bush') : true,
         receiveShadow: true,
         isCanopy,
       });
@@ -1006,7 +1104,7 @@ export class AssetManager {
       }
 
       if (isFoliageModel && (hasLeafAlpha || isCanopyMeshName(mesh.name))) {
-        mesh.castShadow = false;
+        mesh.castShadow = !path.includes('berry_bush');
         mesh.receiveShadow = true;
       } else {
         mesh.castShadow = true;
@@ -1014,7 +1112,13 @@ export class AssetManager {
       }
     });
 
-    const outlineThickness = path.includes('unit_') ? 0.80 : 1.08;
+    const outlineThickness = path.includes('animal_')
+      ? 0.66
+      : path.includes('unit_') || path.includes('demon_') || path.includes('yokai_')
+        ? 0.82
+        : path.includes('bldg_')
+          ? 0.96
+          : 0.88;
     this.attachMangaOutlines(clonedScene, outlineThickness, isFoliageModel);
 
     return {

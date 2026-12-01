@@ -100,6 +100,16 @@ export class NavGrid {
       if (b.hp <= 0) continue;
       const stats = BUILDINGS[b.kind];
       if (stats.isFarm) continue; // Units can walk across farms
+      if (b.kind === 'gate' && b.isConstructed && !b.gateLocked) continue; // Unlocked gates are passable for allies in NavGrid
+      if (b.kind === 'wall' || (b.kind === 'gate' && b.gateLocked)) {
+        // Seal EVERY diagonal and straight 1.5m cell along the oriented wall/locked-gate axis so A* NEVER leaks through!
+        const dirX = Math.cos(b.rotation);
+        const dirZ = -Math.sin(b.rotation);
+        this.markCircle(b.x, b.z, 1.45, true);
+        this.markCircle(b.x + dirX * 1.15, b.z + dirZ * 1.15, 1.35, true);
+        this.markCircle(b.x - dirX * 1.15, b.z - dirZ * 1.15, 1.35, true);
+        continue;
+      }
       const blockRadius = Math.max(0.8, stats.footprintRadius - 0.35);
       this.markCircle(b.x, b.z, blockRadius, true);
     }
@@ -407,7 +417,8 @@ export class NavGrid {
     let i = 0;
     while (i < pruned.length) {
       let furthest = i;
-      for (let j = pruned.length - 1; j > i; j--) {
+      const maxLookahead = Math.min(pruned.length - 1, i + 28);
+      for (let j = maxLookahead; j > i; j--) {
         if (this.hasGridLineOfSight(anchor.cx, anchor.cz, pruned[j]!.cx, pruned[j]!.cz)) {
           furthest = j;
           break;

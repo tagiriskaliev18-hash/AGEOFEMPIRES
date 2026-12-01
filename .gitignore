@@ -5,6 +5,8 @@ node_modules/
 *.o
 *.obj
 *.pdb
+Okami_AgeOfShoguns_Setup.exe
+tools/windows_setup/build/
 
 # IDE & OS
 .vs/

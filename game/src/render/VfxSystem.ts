@@ -7,6 +7,7 @@ import type {
   SimEvent,
   SimSnapshot,
   SolarSunEntity,
+  UnitEntity,
 } from '../data/types.ts';
 
 interface ParticleSlot {
@@ -85,6 +86,8 @@ interface StarburstEffect {
 type OnomatopoeiaKind =
   | 'slash'
   | 'boom'
+  | 'don'
+  | 'dokan'
   | 'bang'
   | 'bloom'
   | 'gale'
@@ -93,6 +96,11 @@ type OnomatopoeiaKind =
   | 'clang'
   | 'poof'
   | 'kiai'
+  | 'war_cry_roar'
+  | 'kiai_ya'
+  | 'kiai_ora'
+  | 'zashu'
+  | 'dosa'
   | 'chomp'
   | 'foxfire'
   | 'quake'
@@ -101,6 +109,10 @@ type OnomatopoeiaKind =
   | 'devour'
   | 'stealth'
   | 'demon_legion'
+  | 'oni'
+  | 'honoo'
+  | 'ryu'
+  | 'taiyo'
   | 'solar_orbs'
   | 'solar_aegis'
   | 'eclipse_curse'
@@ -111,7 +123,16 @@ type OnomatopoeiaKind =
   | 'dragon_split'
   | 'sunmo_peace'
   | 'quest_done'
-  | 'shumon_raid';
+  | 'shumon_raid'
+  | 'demon_possess'
+  | 'demon_possess_emerge'
+  | 'demon_jorogumo_morph'
+  | 'demon_jorogumo_impale'
+  | 'demon_jorogumo_eat'
+  | 'demon_ondeko_dance'
+  | 'demon_ondeko_spin'
+  | 'demon_suuiba_leap'
+  | 'demon_suuiba_blood_nova';
 
 interface PaperCloudSlot {
   active: boolean;
@@ -184,12 +205,111 @@ interface OnomatopoeiaSlot {
   vy: number;
 }
 
+interface EdoExplosionCardSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  life: number;
+  baseScale: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  spinZ: number;
+  color: THREE.Color;
+}
+
+interface EdoFlameCardSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  life: number;
+  baseWidth: number;
+  baseHeight: number;
+  phase: number;
+  swayFreq: number;
+  yawOffset: number;
+  color: THREE.Color;
+}
+
+interface EdoBloodCardSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  life: number;
+  baseScale: number;
+  rotZ: number;
+  yawOffset: number;
+  gravity: number;
+  color: THREE.Color;
+}
+
+interface EdoBloodDecalSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
+  age: number;
+  life: number;
+  baseScale: number;
+}
+
+interface EdoShoutRingSlot {
+  group: THREE.Group;
+  groundMesh: THREE.Mesh;
+  airMesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
+  age: number;
+  life: number;
+  startScale: number;
+  endScale: number;
+  spinSpeed: number;
+}
+
 interface ProjectileVisual {
   id: number;
   kind: ProjectileEntity['kind'];
   root: THREE.Object3D;
   flameTip?: THREE.Mesh;
   trailTimer: number;
+}
+
+interface SoulDrainRibbon {
+  mesh: THREE.Mesh;
+  geo: THREE.BufferGeometry;
+  mat: THREE.MeshBasicMaterial;
+  posArr: Float32Array;
+  colArr: Float32Array;
+}
+
+interface SoulDrainSlot {
+  group: THREE.Group;
+  strandA: SoulDrainRibbon;
+  strandB: SoulDrainRibbon;
+  soulHead: THREE.Mesh;
+  soulHeadMat: THREE.MeshBasicMaterial;
+  soulVeil: THREE.Mesh;
+  soulVeilMat: THREE.MeshBasicMaterial;
+  beads: THREE.Mesh[];
+  beadMats: THREE.MeshBasicMaterial[];
+  floorSeal: THREE.Mesh;
+  floorSealMat: THREE.MeshBasicMaterial;
+  active: boolean;
+  emitTimer: number;
 }
 
 const MAX_PARTICLES = 1024;
@@ -200,7 +320,15 @@ const MAX_RINGS = 40;
 const MAX_BOLTS = 8;
 const MAX_SLASHES = 24;
 const MAX_STARBURSTS = 12;
-const MAX_ONOMATOPOEIA = 10;
+const MAX_ONOMATOPOEIA = 12;
+const MAX_EXPLOSION_CARDS = 96;
+const MAX_EDO_FLAMES = 200;
+const MAX_EDO_BLOOD = 96;
+const MAX_BLOOD_DECALS = 48;
+const MAX_SHOUT_RINGS = 20;
+const MAX_SOUL_DRAINS = 12;
+const SOUL_RIBBON_SEGMENTS = 28;
+const SOUL_RIBBON_VERTS = (SOUL_RIBBON_SEGMENTS + 1) * 2;
 
 function bakeVertexColor(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
   const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
@@ -255,6 +383,7 @@ function createEnsoTexture(): THREE.CanvasTexture {
   tex.needsUpdate = true;
   return tex;
 }
+
 
 function buildJaggedLightningGeo(radius: number): THREE.BufferGeometry {
   const pts: THREE.Vector3[] = [];
@@ -358,56 +487,131 @@ function createOnomatopoeiaTexture(
   burstColor: string,
   outlineInk: string,
 ): THREE.CanvasTexture {
-  const w = 320;
-  const h = 160;
+  const w = 360;
+  const h = 180;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
   const cx = w * 0.5;
-  const cy = h * 0.52;
+  const cy = h * 0.5;
 
-  // Spiky comic starburst backing behind kanji
+  // Torn textured washi parchment + jagged kabuki burst silhouette
+  const buildBannerPath = (ox: number, oy: number): void => {
+    ctx.beginPath();
+    const spikes = 18;
+    for (let i = 0; i < spikes * 2; i++) {
+      const a = (i / (spikes * 2)) * Math.PI * 2;
+      const isOuter = i % 2 === 0;
+      const jitter = Math.sin(i * 2.37 + text.length) * 0.06;
+      const rx = (isOuter ? 0.44 + jitter : 0.30 + jitter * 0.5) * w;
+      const ry = (isOuter ? 0.41 + jitter * 0.8 : 0.25 + jitter * 0.5) * h;
+      const px = cx + ox + Math.cos(a) * rx;
+      const py = cy + oy + Math.sin(a) * ry;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
+
+  // Subtle sumi-ink drop shadow behind paper cutout banner
   ctx.save();
-  ctx.beginPath();
-  const spikes = 14;
-  for (let i = 0; i < spikes * 2; i++) {
-    const a = (i / (spikes * 2)) * Math.PI * 2;
-    const rx = i % 2 === 0 ? w * 0.44 : w * 0.27;
-    const ry = i % 2 === 0 ? h * 0.42 : h * 0.23;
-    const px = cx + Math.cos(a) * rx;
-    const py = cy + Math.sin(a) * ry;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
+  buildBannerPath(5, 6);
+  ctx.fillStyle = 'rgba(12, 8, 14, 0.42)';
+  ctx.fill();
+  ctx.restore();
+
+  // Main washi cutout body
+  ctx.save();
+  buildBannerPath(0, 0);
   ctx.fillStyle = burstColor;
   ctx.fill();
-  ctx.lineWidth = 5;
+  ctx.clip();
+
+  // Woodblock washi fiber texture lines
+  ctx.strokeStyle = 'rgba(180, 152, 114, 0.28)';
+  ctx.lineWidth = 1.5;
+  for (let y = 14; y < h - 10; y += 9) {
+    ctx.beginPath();
+    ctx.moveTo(10, y);
+    ctx.quadraticCurveTo(cx, y + Math.sin(y * 0.4) * 3, w - 10, y + 1);
+    ctx.stroke();
+  }
+
+  // Subtle radial comic speed-lines inside the banner
+  ctx.strokeStyle = 'rgba(20, 12, 18, 0.14)';
+  ctx.lineWidth = 2;
+  for (let r = 0; r < 24; r++) {
+    const a = (r / 24) * Math.PI * 2 + 0.13;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * 56, cy + Math.sin(a) * 28);
+    ctx.lineTo(cx + Math.cos(a) * 175, cy + Math.sin(a) * 88);
+    ctx.stroke();
+  }
+
+  // Scattered fude ink splatter dots on the parchment
+  ctx.fillStyle = 'rgba(18, 12, 16, 0.26)';
+  for (let d = 0; d < 10; d++) {
+    const a = d * 1.9 + text.length * 0.7;
+    const dist = 68 + (d % 4) * 16;
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * dist * 1.35, cy + Math.sin(a) * dist * 0.55, 1.8 + (d % 3), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Thick hand-brushed black sumi-ink outer border + crisp inner hairline
+  ctx.save();
+  buildBannerPath(0, 0);
+  ctx.lineWidth = 7;
+  ctx.lineJoin = 'round';
   ctx.strokeStyle = outlineInk;
+  ctx.stroke();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(255, 248, 228, 0.55)';
   ctx.stroke();
   ctx.restore();
 
-  // Bold Japanese manga brush text with double-halo (outer sumi ink + crisp white comic border)
+  // Crimson hanko seal stamp in the lower-right corner
   ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(-0.08);
-  ctx.font = '900 54px "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans JP", sans-serif';
+  ctx.translate(cx + 96, cy + 32);
+  ctx.rotate(0.08);
+  ctx.fillStyle = '#cf241c';
+  ctx.fillRect(-13, -13, 26, 26);
+  ctx.strokeStyle = '#fff5e0';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(-10, -10, 20, 20);
+  ctx.beginPath();
+  ctx.moveTo(-6, -3);
+  ctx.lineTo(6, -3);
+  ctx.moveTo(0, -7);
+  ctx.lineTo(0, 7);
+  ctx.moveTo(-5, 4);
+  ctx.lineTo(5, 4);
+  ctx.stroke();
+  ctx.restore();
+
+  // Dramatic bold brush-stroke kanji/katakana with heavy sumi halo & washi rim
+  ctx.save();
+  ctx.translate(cx - 4, cy);
+  ctx.rotate(-0.07);
+  const fontSize = text.length <= 2 ? 68 : text.length === 3 ? 58 : text.length === 4 ? 48 : 40;
+  ctx.font = `900 ${fontSize}px "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans JP", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
   ctx.miterLimit = 2;
 
-  ctx.lineWidth = 14;
+  ctx.lineWidth = 15;
   ctx.strokeStyle = outlineInk;
-  ctx.strokeText(text, 2, 3);
+  ctx.strokeText(text, 3, 4);
 
-  ctx.lineWidth = 9;
-  ctx.strokeStyle = '#fffdf5';
+  ctx.lineWidth = 9.5;
+  ctx.strokeStyle = '#fffdf2';
   ctx.strokeText(text, 0, 0);
 
-  const grad = ctx.createLinearGradient(0, -28, 0, 28);
+  const grad = ctx.createLinearGradient(0, -30, 0, 30);
   grad.addColorStop(0, fillTop);
   grad.addColorStop(1, fillBottom);
   ctx.fillStyle = grad;
@@ -419,6 +623,404 @@ function createOnomatopoeiaTexture(
   tex.needsUpdate = true;
   return tex;
 }
+
+
+function createEdoExplosionCardTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+
+  const buildJaggedBurst = (scale: number, seed: number): void => {
+    ctx.beginPath();
+    const spikes = 16;
+    for (let i = 0; i < spikes * 2; i++) {
+      const a = (i / (spikes * 2)) * Math.PI * 2;
+      const isTip = i % 2 === 0;
+      const wave = Math.sin(i * 1.9 + seed) * 0.08 + Math.cos(i * 3.1) * 0.04;
+      const r = size * scale * (isTip ? 0.44 + wave : 0.23 + wave * 0.45);
+      const px = c + Math.cos(a) * r;
+      const py = c + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
+
+  // Outer vermilion-crimson ukiyo-e paper cutout burst
+  buildJaggedBurst(1.0, 0.4);
+  const outerGrad = ctx.createRadialGradient(c, c, size * 0.08, c, c, size * 0.47);
+  outerGrad.addColorStop(0, '#ff8e1c');
+  outerGrad.addColorStop(0.55, '#e83d18');
+  outerGrad.addColorStop(1, '#a81412');
+  ctx.fillStyle = outerGrad;
+  ctx.fill();
+
+  // Clip woodblock paper grain & ink splatter dots inside outer shape
+  ctx.save();
+  buildJaggedBurst(1.0, 0.4);
+  ctx.clip();
+
+  // Subtle woodblock paper grain lines
+  ctx.strokeStyle = 'rgba(255, 224, 168, 0.22)';
+  ctx.lineWidth = 2;
+  for (let y = 18; y < size - 14; y += 11) {
+    ctx.beginPath();
+    ctx.moveTo(8, y);
+    ctx.quadraticCurveTo(c, y + Math.sin(y * 0.3) * 4, size - 8, y);
+    ctx.stroke();
+  }
+
+  // Mid warm vermilion-gold jagged ring
+  buildJaggedBurst(0.72, 1.3);
+  const midGrad = ctx.createRadialGradient(c, c, 6, c, c, size * 0.32);
+  midGrad.addColorStop(0, '#fff4cf');
+  midGrad.addColorStop(0.55, '#ffbe38');
+  midGrad.addColorStop(1, '#f26214');
+  ctx.fillStyle = midGrad;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(20, 10, 12, 0.72)';
+  ctx.stroke();
+
+  // Bright cream-washi core
+  buildJaggedBurst(0.42, 2.2);
+  ctx.fillStyle = '#fff8e2';
+  ctx.fill();
+
+  // Crisp comic ink splatter dots & radial fude accents
+  ctx.fillStyle = '#120d10';
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2 + 0.2;
+    const dist = size * (0.28 + (i % 3) * 0.06);
+    ctx.beginPath();
+    ctx.arc(c + Math.cos(a) * dist, c + Math.sin(a) * dist, 2.2 + (i % 3) * 1.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Thick hand-brushed black sumi-ink outer border (double pass for fude texture)
+  buildJaggedBurst(1.0, 0.4);
+  ctx.lineWidth = 9.5;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#120c10';
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+
+function createEdoFlamePaperTexture(): THREE.CanvasTexture {
+  const w = 128;
+  const h = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  // Sinuous Fudo Myo-o / Hokusai curling woodblock flame cutout silhouette
+  const buildOuterFlame = (): void => {
+    ctx.beginPath();
+    ctx.moveTo(64, 178);
+    ctx.bezierCurveTo(22, 174, 12, 134, 28, 102);
+    ctx.bezierCurveTo(14, 82, 22, 54, 40, 44);
+    ctx.bezierCurveTo(30, 68, 42, 76, 48, 56);
+    ctx.bezierCurveTo(44, 34, 58, 16, 70, 8);
+    ctx.bezierCurveTo(64, 32, 78, 42, 82, 62);
+    ctx.bezierCurveTo(92, 46, 102, 48, 98, 72);
+    ctx.bezierCurveTo(116, 86, 114, 126, 98, 148);
+    ctx.bezierCurveTo(92, 168, 78, 178, 64, 178);
+    ctx.closePath();
+  };
+
+  buildOuterFlame();
+  const baseGrad = ctx.createLinearGradient(0, 178, 0, 10);
+  baseGrad.addColorStop(0, '#a81410');
+  baseGrad.addColorStop(0.45, '#ed4e14');
+  baseGrad.addColorStop(0.82, '#ff9c24');
+  baseGrad.addColorStop(1, '#ffe478');
+  ctx.fillStyle = baseGrad;
+  ctx.fill();
+
+  ctx.save();
+  buildOuterFlame();
+  ctx.clip();
+
+  // Inner curling amber-gold flame lick
+  ctx.beginPath();
+  ctx.moveTo(64, 172);
+  ctx.bezierCurveTo(38, 164, 34, 128, 48, 102);
+  ctx.bezierCurveTo(44, 82, 58, 58, 68, 36);
+  ctx.bezierCurveTo(68, 62, 84, 78, 86, 106);
+  ctx.bezierCurveTo(94, 136, 82, 168, 64, 172);
+  ctx.closePath();
+  const innerGrad = ctx.createLinearGradient(0, 170, 0, 36);
+  innerGrad.addColorStop(0, '#ff7718');
+  innerGrad.addColorStop(0.55, '#ffd044');
+  innerGrad.addColorStop(1, '#fff6c4');
+  ctx.fillStyle = innerGrad;
+  ctx.fill();
+
+  // Woodblock carved flame curl lines inside
+  ctx.strokeStyle = 'rgba(22, 10, 12, 0.55)';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(46, 146);
+  ctx.bezierCurveTo(34, 122, 44, 96, 54, 78);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(82, 146);
+  ctx.bezierCurveTo(96, 124, 90, 96, 78, 76);
+  ctx.stroke();
+  ctx.restore();
+
+  // Bold hand-brushed dark sumi-ink outline
+  buildOuterFlame();
+  ctx.lineWidth = 6.5;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#140c10';
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+
+function createEdoBloodSplashTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+
+  // Authentic chanbara cinnabar-crimson + dark sumi-ink brush splatter (fude paint flicks)
+  const drawFudeStreak = (ang: number, r0: number, r1: number, w0: number, color: string): void => {
+    const cs = Math.cos(ang);
+    const sn = Math.sin(ang);
+    const px = -sn;
+    const py = cs;
+    ctx.beginPath();
+    ctx.moveTo(c + cs * r0 + px * w0, c + sn * r0 + py * w0);
+    ctx.quadraticCurveTo(
+      c + cs * ((r0 + r1) * 0.55) + px * w0 * 0.45,
+      c + sn * ((r0 + r1) * 0.55) + py * w0 * 0.45,
+      c + cs * r1,
+      c + sn * r1,
+    );
+    ctx.quadraticCurveTo(
+      c + cs * ((r0 + r1) * 0.55) - px * w0 * 0.45,
+      c + sn * ((r0 + r1) * 0.55) - py * w0 * 0.45,
+      c + cs * r0 - px * w0,
+      c + sn * r0 - py * w0,
+    );
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  };
+
+  // Sumi-ink outer rim streaks first
+  const streaks = [
+    { a: -0.55, r0: 14, r1: 112, w: 12 },
+    { a: -0.18, r0: 10, r1: 120, w: 16 },
+    { a: 0.24, r0: 12, r1: 108, w: 13 },
+    { a: 0.72, r0: 16, r1: 92, w: 10 },
+    { a: -1.05, r0: 18, r1: 86, w: 9 },
+    { a: 2.65, r0: 16, r1: 72, w: 11 },
+    { a: -2.45, r0: 14, r1: 68, w: 9 },
+  ];
+  for (const s of streaks) {
+    drawFudeStreak(s.a, s.r0, s.r1 + 6, s.w + 4, '#100a0e');
+  }
+  // Cinnabar-crimson core streaks inside
+  for (let i = 0; i < streaks.length; i++) {
+    const s = streaks[i]!;
+    drawFudeStreak(s.a, s.r0, s.r1, s.w, i % 2 === 0 ? '#a81218' : '#7d0b10');
+  }
+
+  // Irregular central cinnabar-sumi brush blotch
+  ctx.beginPath();
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    const rad = 28 + Math.sin(i * 2.7) * 10 + Math.cos(i * 4.1) * 6;
+    const px = c + Math.cos(a) * rad;
+    const py = c + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#8f0f15';
+  ctx.fill();
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = '#100a0e';
+  ctx.stroke();
+
+  // Sharp flying fude droplets with ink outlines
+  const drops: Array<[number, number, number]> = [
+    [0.05, 102, 7],
+    [-0.42, 96, 6],
+    [0.48, 88, 6.5],
+    [-0.85, 76, 5],
+    [1.15, 66, 4.5],
+    [-1.45, 58, 4],
+    [2.2, 62, 5],
+    [-2.8, 55, 4],
+    [0.12, 118, 4.5],
+    [-0.25, 114, 4],
+  ];
+  for (const [a, d, rad] of drops) {
+    const dx = c + Math.cos(a) * d;
+    const dy = c + Math.sin(a) * d;
+    ctx.beginPath();
+    ctx.arc(dx, dy, rad + 2, 0, Math.PI * 2);
+    ctx.fillStyle = '#100a0e';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(dx, dy, rad, 0, Math.PI * 2);
+    ctx.fillStyle = '#bd1c1e';
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+
+function createEdoBloodDecalTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+
+  const buildBlotch = (scale: number, seed: number): void => {
+    ctx.beginPath();
+    const pts = 24;
+    for (let i = 0; i < pts; i++) {
+      const a = (i / pts) * Math.PI * 2;
+      const r =
+        size *
+        scale *
+        (0.24 + Math.sin(i * 2.1 + seed) * 0.065 + Math.cos(i * 4.3 + seed) * 0.04);
+      const px = c + Math.cos(a) * r;
+      const py = c + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  };
+
+  // Sumi-ink feathered outer rim
+  buildBlotch(1.06, 0.8);
+  ctx.fillStyle = 'rgba(16, 10, 14, 0.82)';
+  ctx.fill();
+
+  // Deep cinnabar-crimson ink blotch
+  buildBlotch(0.95, 0.8);
+  const grad = ctx.createRadialGradient(c - 8, c - 6, 8, c, c, size * 0.34);
+  grad.addColorStop(0, '#63080d');
+  grad.addColorStop(0.65, '#8f1016');
+  grad.addColorStop(1, '#3b090e');
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Radiating brush-flicked ink & crimson droplets
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2 + Math.sin(i * 3.1) * 0.25;
+    const dist = size * (0.31 + (i % 3) * 0.065);
+    const rad = 3.5 + (i % 4) * 1.8;
+    const dx = c + Math.cos(a) * dist;
+    const dy = c + Math.sin(a) * dist;
+    ctx.beginPath();
+    ctx.ellipse(dx, dy, rad * 1.5, rad * 0.85, a, 0, Math.PI * 2);
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(16, 10, 14, 0.88)' : 'rgba(148, 18, 22, 0.9)';
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+
+function createEdoShoutRingTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+
+  // Broken hand-brushed sumi-ink & gold-vermilion shockwave ring
+  for (let arc = 0; arc < 5; arc++) {
+    const a0 = arc * ((Math.PI * 2) / 5) + 0.1;
+    const a1 = a0 + 0.95;
+    ctx.strokeStyle = '#100a0e';
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(c, c, size * 0.30, a0, a1);
+    ctx.stroke();
+
+    ctx.strokeStyle = arc % 2 === 0 ? '#ffe680' : '#ff6a28';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(c, c, size * 0.30, a0 + 0.04, a1 - 0.04);
+    ctx.stroke();
+  }
+
+  // Manga shuchu-sen (集中線) radial scream needles around ring
+  const rays = 36;
+  for (let i = 0; i < rays; i++) {
+    const a = (i / rays) * Math.PI * 2;
+    const cs = Math.cos(a);
+    const sn = Math.sin(a);
+    const px = -sn;
+    const py = cs;
+    const innerR = size * (i % 3 === 0 ? 0.19 : 0.24);
+    const outerR = size * (i % 2 === 0 ? 0.48 : 0.40);
+    const halfBase = i % 3 === 0 ? 4.5 : 2.6;
+
+    ctx.beginPath();
+    ctx.moveTo(c + cs * outerR + px * halfBase, c + sn * outerR + py * halfBase);
+    ctx.lineTo(c + cs * innerR, c + sn * innerR);
+    ctx.lineTo(c + cs * outerR - px * halfBase, c + sn * outerR - py * halfBase);
+    ctx.closePath();
+
+    if (i % 4 === 0) {
+      ctx.fillStyle = '#fff5d0';
+    } else if (i % 4 === 2) {
+      ctx.fillStyle = '#e83b1c';
+    } else {
+      ctx.fillStyle = '#100a0e';
+    }
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 
 function createPaperCloudTexture(): THREE.CanvasTexture {
   const size = 128;
@@ -484,6 +1086,7 @@ function createPaperCloudTexture(): THREE.CanvasTexture {
   tex.needsUpdate = true;
   return tex;
 }
+
 
 function createOfudaTexture(): THREE.CanvasTexture {
   const w = 64;
@@ -562,6 +1165,162 @@ function createOfudaTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
+}
+
+
+function createMitsudomoeSealTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Subtle crimson-gold ritual aura glow
+  const glow = ctx.createRadialGradient(c, c, 12, c, c, 122);
+  glow.addColorStop(0, 'rgba(255, 212, 92, 0.34)');
+  glow.addColorStop(0.55, 'rgba(224, 24, 62, 0.28)');
+  glow.addColorStop(0.86, 'rgba(170, 12, 38, 0.14)');
+  glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(c, c, 122, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer dark sumi-ink circle + luminous crimson & 24k gold rings
+  ctx.strokeStyle = '#15060b';
+  ctx.lineWidth = 11;
+  ctx.beginPath();
+  ctx.arc(c, c, 108, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#e01b3d';
+  ctx.lineWidth = 6.5;
+  ctx.beginPath();
+  ctx.arc(c, c, 108, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#ffd966';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.arc(c, c, 102, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 12 ritual tick marks between outer and inner ring
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const r0 = 84;
+    const r1 = i % 3 === 0 ? 97 : 92;
+    ctx.strokeStyle = i % 3 === 0 ? '#ffd966' : '#ff405c';
+    ctx.lineWidth = i % 3 === 0 ? 3.2 : 2.0;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * r0, c + Math.sin(a) * r0);
+    ctx.lineTo(c + Math.cos(a) * r1, c + Math.sin(a) * r1);
+    ctx.stroke();
+  }
+
+  // Inner seal framing ring
+  ctx.strokeStyle = '#15060b';
+  ctx.lineWidth = 5.5;
+  ctx.beginPath();
+  ctx.arc(c, c, 78, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#ffd966';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(c, c, 75, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Authentic Triple-Comma Mitsudomoe (三つ巴) swirling around center
+  const headOrbit = 33;
+  const headRadius = 21;
+  const outerTailR = 64;
+  const innerCurveR = 23;
+  for (let i = 0; i < 3; i++) {
+    ctx.save();
+    ctx.translate(c, c);
+    ctx.rotate((i * Math.PI * 2) / 3);
+
+    const grad = ctx.createLinearGradient(0, -headOrbit - headRadius, 46, 34);
+    grad.addColorStop(0, '#ffe480');
+    grad.addColorStop(0.38, '#ff9838');
+    grad.addColorStop(1, '#dc183a');
+
+    // Construct comma silhouette: round head at (0, -headOrbit) sweeping clockwise
+    ctx.beginPath();
+    ctx.arc(0, -headOrbit, headRadius, Math.PI * 0.92, -Math.PI * 0.25, false);
+    ctx.bezierCurveTo(
+      outerTailR * 0.68,
+      -outerTailR * 0.72,
+      outerTailR * 0.94,
+      -outerTailR * 0.08,
+      outerTailR * 0.62,
+      outerTailR * 0.56,
+    );
+    ctx.bezierCurveTo(
+      outerTailR * 0.48,
+      outerTailR * 0.14,
+      innerCurveR * 1.15,
+      -innerCurveR * 0.28,
+      0,
+      -headOrbit + headRadius * 0.85,
+    );
+    ctx.closePath();
+
+    // Bold sumi-ink contour + luminous crimson-gold fill
+    ctx.strokeStyle = '#14050a';
+    ctx.lineWidth = 6.5;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // 24k gold inner crescent highlight inside the comma head
+    ctx.fillStyle = 'rgba(255, 246, 200, 0.86)';
+    ctx.beginPath();
+    ctx.arc(-3, -headOrbit - 2, headRadius * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // Luminous center eye dot
+  ctx.fillStyle = '#14050a';
+  ctx.beginPath();
+  ctx.arc(c, c, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffd966';
+  ctx.beginPath();
+  ctx.arc(c, c, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildSoulWispGeometry(radius: number, length: number): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(radius, 12, 10);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // t = 0 at tail tip, t = 1 at leading spirit head (+Z)
+    const t = Math.max(0, Math.min(1, (z / radius + 1) * 0.5));
+    const taper = Math.pow(t, 0.72) * (1.08 - 0.16 * t);
+    const tailCurl = Math.sin((1 - t) * Math.PI * 1.35) * radius * 0.22 * (1 - t);
+    pos.setXYZ(i, x * taper, y * taper + tailCurl, (t - 0.72) * length);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
 }
 
 function makeTriGeo(
@@ -685,6 +1444,8 @@ export class VfxSystem {
   private readonly onomatopoeiaCooldowns: Record<OnomatopoeiaKind, number> = {
     slash: 0,
     boom: 0,
+    don: 0,
+    dokan: 0,
     bang: 0,
     bloom: 0,
     gale: 0,
@@ -693,6 +1454,11 @@ export class VfxSystem {
     clang: 0,
     poof: 0,
     kiai: 0,
+    war_cry_roar: 0,
+    kiai_ya: 0,
+    kiai_ora: 0,
+    zashu: 0,
+    dosa: 0,
     chomp: 0,
     foxfire: 0,
     quake: 0,
@@ -701,6 +1467,10 @@ export class VfxSystem {
     devour: 0,
     stealth: 0,
     demon_legion: 0,
+    oni: 0,
+    honoo: 0,
+    ryu: 0,
+    taiyo: 0,
     solar_orbs: 0,
     solar_aegis: 0,
     eclipse_curse: 0,
@@ -712,7 +1482,53 @@ export class VfxSystem {
     sunmo_peace: 0,
     quest_done: 0,
     shumon_raid: 0,
+    demon_possess: 0,
+    demon_possess_emerge: 0,
+    demon_jorogumo_morph: 0,
+    demon_jorogumo_impale: 0,
+    demon_jorogumo_eat: 0,
+    demon_ondeko_dance: 0,
+    demon_ondeko_spin: 0,
+    demon_suuiba_leap: 0,
+    demon_suuiba_blood_nova: 0,
   };
+  private readonly onomatopoeiaKeys: OnomatopoeiaKind[];
+
+  // Pillar 1: Edo Washi Paper-Cutout Explosions
+  private readonly edoExplosionCards: EdoExplosionCardSlot[] = [];
+  private readonly edoExplosionMesh: THREE.InstancedMesh;
+  private readonly edoExplosionTex: THREE.CanvasTexture;
+  private edoExplosionCursor = 0;
+
+  // Pillar 2: Edo Woodblock Curled Paper Flames
+  private readonly edoFlames: EdoFlameCardSlot[] = [];
+  private readonly edoFlameMesh: THREE.InstancedMesh;
+  private readonly edoFlameTex: THREE.CanvasTexture;
+  private edoFlameCursor = 0;
+  private lastCameraYaw = Math.PI * 0.25;
+
+  // Pillar 3: Edo Chanbara Sumi-e Blood Splashes & Ground Ink Blotches
+  private readonly edoBloodCards: EdoBloodCardSlot[] = [];
+  private readonly edoBloodMesh: THREE.InstancedMesh;
+  private readonly edoBloodTex: THREE.CanvasTexture;
+  private edoBloodCursor = 0;
+
+  private readonly edoBloodDecals: EdoBloodDecalSlot[] = [];
+  private readonly edoBloodDecalTex: THREE.CanvasTexture;
+  private readonly edoBloodDecalGeo: THREE.BufferGeometry;
+  private edoBloodDecalCursor = 0;
+
+  // Pillar 4: Comic Edo Shout Radial Shuchu-sen Speed-Line Shockwaves
+  private readonly edoShoutRings: EdoShoutRingSlot[] = [];
+  private readonly edoShoutRingTex: THREE.CanvasTexture;
+  private readonly edoShoutGroundGeo: THREE.BufferGeometry;
+  private readonly edoShoutAirGeo: THREE.BufferGeometry;
+  private edoShoutRingCursor = 0;
+
+  private meleeBloodCooldown = 0;
+  private battleCryCooldown = 0;
+  private fireAuraFlameCooldown = 0;
+  private burnFlameCooldown = 0;
 
   private readonly projectiles = new Map<number, ProjectileVisual>();
   private readonly seenProjectileIds = new Set<number>();
@@ -761,6 +1577,8 @@ export class VfxSystem {
   private sharedSunGroundGeo: THREE.CircleGeometry | null = null;
   private sharedSunRayFillMat: THREE.MeshBasicMaterial | null = null;
   private sharedSunRayInkMat: THREE.MeshBasicMaterial | null = null;
+  private sharedSunFlareMat: THREE.MeshBasicMaterial | null = null;
+  private sharedSunGroundMat: THREE.MeshBasicMaterial | null = null;
 
   private readonly solarBeams: Array<{
     group: THREE.Group;
@@ -770,6 +1588,9 @@ export class VfxSystem {
     life: number;
   }> = [];
   private readonly solarBeamGroup = new THREE.Group();
+  private readonly sharedBeamCoreGeo: THREE.CylinderGeometry;
+  private readonly sharedBeamOuterGeo: THREE.CylinderGeometry;
+  private readonly sharedBeamAdditiveMat: THREE.MeshBasicMaterial;
 
   // Shiro Skill [3]: Real 3D ballistic parabolic arrows launched from Shiro & nearby allied archers!
   private readonly arrowHailDrops: Array<{
@@ -795,6 +1616,24 @@ export class VfxSystem {
   private readonly tmpColor = new THREE.Color();
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
+
+  // Ondeko Continuous Live 3D Soul-Siphon System (zero-allocation pre-allocated pool)
+  private readonly soulDrains: SoulDrainSlot[] = [];
+  private readonly soulDrainGroup = new THREE.Group();
+  private readonly ondekoById = new Map<number, UnitEntity>();
+  private readonly soulHeadGeo: THREE.BufferGeometry;
+  private readonly soulVeilGeo: THREE.BufferGeometry;
+  private readonly soulBeadGeo: THREE.BufferGeometry;
+  private readonly mitsudomoeGeo: THREE.BufferGeometry;
+  private readonly mitsudomoeTex: THREE.CanvasTexture;
+  private soulDrainTime = 0;
+  private readonly soulWispPos = new THREE.Vector3();
+  private readonly soulWispLook = new THREE.Vector3();
+  private readonly soulColorPale = new THREE.Color(0xe8ffff);
+  private readonly soulColorCyan = new THREE.Color(0x8ffaff);
+  private readonly soulColorViolet = new THREE.Color(0xc47cff);
+  private readonly soulColorGold = new THREE.Color(0xffd25a);
+  private readonly soulColorCrimson = new THREE.Color(0xff3850);
 
   private burnAccum = 0;
   private onCameraShake?: (intensity: number) => void;
@@ -853,6 +1692,25 @@ export class VfxSystem {
   private readonly kappaWaterCoreMat: THREE.MeshStandardMaterial;
   private readonly kappaWaterRingGeo: THREE.BufferGeometry;
   private readonly kappaWaterRingMat: THREE.MeshBasicMaterial;
+
+  // Cached Hunting Spear & Solar Orb Projectile Geometries & Materials
+  private readonly spearShaftGeo: THREE.CylinderGeometry;
+  private readonly spearShaftMat: THREE.MeshStandardMaterial;
+  private readonly spearHeadGeo: THREE.ConeGeometry;
+  private readonly spearHeadMat: THREE.MeshStandardMaterial;
+  private readonly spearTasselGeo: THREE.CylinderGeometry;
+  private readonly spearTasselMat: THREE.MeshBasicMaterial;
+  private readonly solarOrbCoreGeo: THREE.SphereGeometry;
+  private readonly solarOrbCoreMat: THREE.MeshBasicMaterial;
+  private readonly solarOrbRayGeo: THREE.ConeGeometry;
+  private readonly solarOrbRayMat: THREE.MeshBasicMaterial;
+
+  // Shared Soul-Drain Base Materials (cloned once per pre-allocated pool slot)
+  private readonly sharedSoulRibbonMat: THREE.MeshBasicMaterial;
+  private readonly sharedSoulHeadMat: THREE.MeshBasicMaterial;
+  private readonly sharedSoulVeilMat: THREE.MeshBasicMaterial;
+  private readonly sharedSoulBeadMat: THREE.MeshBasicMaterial;
+  private readonly sharedFloorSealMat: THREE.MeshBasicMaterial;
 
   constructor(
     getGroundHeight: (x: number, z: number) => number = () => 0,
@@ -1051,6 +1909,39 @@ export class VfxSystem {
       color: 0xc2fff6,
       transparent: true,
       opacity: 0.82,
+      depthWrite: false,
+    });
+
+    // 12. Hunting Spear & Solar Orb Projectile Cached Geometries & Materials
+    this.spearShaftGeo = new THREE.CylinderGeometry(0.028, 0.036, 1.55, 6);
+    this.spearShaftGeo.rotateX(Math.PI * 0.5);
+    this.spearShaftMat = new THREE.MeshStandardMaterial({ color: 0x7c5328, roughness: 0.78 });
+    this.spearHeadGeo = new THREE.ConeGeometry(0.068, 0.34, 5);
+    this.spearHeadGeo.rotateX(Math.PI * 0.5);
+    this.spearHeadGeo.translate(0, 0, 0.90);
+    this.spearHeadMat = new THREE.MeshStandardMaterial({
+      color: 0xd0d6de,
+      metalness: 0.72,
+      roughness: 0.28,
+    });
+    this.spearTasselGeo = new THREE.CylinderGeometry(0.048, 0.048, 0.12, 6);
+    this.spearTasselGeo.rotateX(Math.PI * 0.5);
+    this.spearTasselGeo.translate(0, 0, 0.66);
+    this.spearTasselMat = new THREE.MeshBasicMaterial({ color: 0xd62d20 });
+
+    this.solarOrbCoreGeo = new THREE.SphereGeometry(0.18, 10, 8);
+    this.solarOrbCoreMat = new THREE.MeshBasicMaterial({ color: 0xffe458 });
+    this.solarOrbRayGeo = new THREE.ConeGeometry(0.055, 0.17, 4);
+    this.solarOrbRayMat = new THREE.MeshBasicMaterial({ color: 0xff9814 });
+
+    // 13. Shared Solar Beam Unit Cylinders & Additive Template Material
+    this.sharedBeamCoreGeo = new THREE.CylinderGeometry(1.0, 1.4, 1.0, 8, 1, true);
+    this.sharedBeamOuterGeo = new THREE.CylinderGeometry(1.0, 1.4, 1.0, 10, 1, true);
+    this.sharedBeamAdditiveMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.96,
+      blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
 
@@ -1425,27 +2316,38 @@ export class VfxSystem {
 
     // Pre-baked Floating Japanese Manga Onomatopoeia Stamps (効果音)
     this.onomatopoeiaTextures = {
-      slash: createOnomatopoeiaTexture('ザン!!', '#ff4d5a', '#c91224', 'rgba(255, 245, 224, 0.94)', '#0e0b10'),
-      boom: createOnomatopoeiaTexture('ドゴォン!!', '#ffdf4d', '#f2431d', 'rgba(255, 242, 200, 0.96)', '#0e0b10'),
-      bang: createOnomatopoeiaTexture('バン!!', '#fff88f', '#ffb82e', 'rgba(255, 250, 232, 0.94)', '#0e0b10'),
-      bloom: createOnomatopoeiaTexture('パァァッ✿', '#ff9ec8', '#ff4f94', 'rgba(255, 248, 228, 0.94)', '#2a1024'),
-      gale: createOnomatopoeiaTexture('ゴォォッ!!', '#6ef5e3', '#1ca89e', 'rgba(240, 255, 250, 0.94)', '#0d2028'),
-      iaido: createOnomatopoeiaTexture('斬!!', '#fff099', '#ff1e14', 'rgba(255, 62, 42, 0.95)', '#0e0b10'),
-      charge: createOnomatopoeiaTexture('突!!', '#ffe680', '#e84214', 'rgba(255, 218, 92, 0.96)', '#0e0b10'),
-      clang: createOnomatopoeiaTexture('カキン!!', '#ffffff', '#ffd24a', 'rgba(255, 248, 224, 0.95)', '#0e0b10'),
+      slash: createOnomatopoeiaTexture('ザン!!', '#ff4d5a', '#c91224', 'rgba(255, 245, 224, 0.96)', '#0e0b10'),
+      boom: createOnomatopoeiaTexture('ドゴォン!!', '#ffdf4d', '#f2431d', 'rgba(255, 242, 200, 0.97)', '#0e0b10'),
+      don: createOnomatopoeiaTexture('ドーン!!', '#ffe868', '#e83b14', 'rgba(255, 244, 210, 0.97)', '#0e0b10'),
+      dokan: createOnomatopoeiaTexture('ドカン!!', '#ffdf4d', '#d92814', 'rgba(255, 240, 198, 0.97)', '#0e0b10'),
+      bang: createOnomatopoeiaTexture('バン!!', '#fff88f', '#ffb82e', 'rgba(255, 250, 232, 0.96)', '#0e0b10'),
+      bloom: createOnomatopoeiaTexture('パァァッ✿', '#ff9ec8', '#ff4f94', 'rgba(255, 248, 228, 0.96)', '#2a1024'),
+      gale: createOnomatopoeiaTexture('ゴォォッ!!', '#6ef5e3', '#1ca89e', 'rgba(240, 255, 250, 0.96)', '#0d2028'),
+      iaido: createOnomatopoeiaTexture('斬!!', '#fff099', '#ff1e14', 'rgba(255, 62, 42, 0.96)', '#0e0b10'),
+      charge: createOnomatopoeiaTexture('突撃!!', '#ffe680', '#e84214', 'rgba(255, 218, 92, 0.97)', '#0e0b10'),
+      clang: createOnomatopoeiaTexture('カキン!!', '#ffffff', '#ffd24a', 'rgba(255, 248, 224, 0.96)', '#0e0b10'),
       poof: createOnomatopoeiaTexture('シュッ!!', '#e8f4ff', '#4a6499', 'rgba(252, 245, 228, 0.96)', '#121828'),
-      kiai: createOnomatopoeiaTexture('気合!!', '#fff4b0', '#e07b16', 'rgba(255, 98, 48, 0.95)', '#0e0b10'),
+      kiai: createOnomatopoeiaTexture('気合!!', '#fff4b0', '#e07b16', 'rgba(255, 98, 48, 0.96)', '#0e0b10'),
+      war_cry_roar: createOnomatopoeiaTexture('ウォォ!!', '#fff29e', '#e02d14', 'rgba(255, 234, 182, 0.97)', '#0e0b10'),
+      kiai_ya: createOnomatopoeiaTexture('ヤァ!', '#fff4c2', '#e06018', 'rgba(255, 245, 214, 0.95)', '#120c10'),
+      kiai_ora: createOnomatopoeiaTexture('オラ!', '#ffe888', '#d93818', 'rgba(255, 240, 200, 0.95)', '#120c10'),
+      zashu: createOnomatopoeiaTexture('ザシュッ!', '#ff4d5a', '#9e0e1c', 'rgba(255, 238, 224, 0.96)', '#0e0a0e'),
+      dosa: createOnomatopoeiaTexture('ドサッ!', '#f29c88', '#8c141c', 'rgba(252, 240, 224, 0.95)', '#100a0e'),
       chomp: createOnomatopoeiaTexture('ガブッ!!', '#6effd8', '#149e78', 'rgba(235, 255, 248, 0.96)', '#0c241d'),
-      foxfire: createOnomatopoeiaTexture('妖火!!', '#d2a8ff', '#6a1ee0', 'rgba(255, 244, 226, 0.95)', '#1e0a36'),
-      quake: createOnomatopoeiaTexture('轟!!', '#ff8c42', '#b81414', 'rgba(255, 232, 184, 0.96)', '#0e0b10'),
-      fissure: createOnomatopoeiaTexture('裂焔!!', '#ffdf4d', '#e01616', 'rgba(255, 198, 92, 0.96)', '#12080a'),
+      foxfire: createOnomatopoeiaTexture('妖火!!', '#d2a8ff', '#6a1ee0', 'rgba(255, 244, 226, 0.96)', '#1e0a36'),
+      quake: createOnomatopoeiaTexture('轟!!', '#ff8c42', '#b81414', 'rgba(255, 232, 184, 0.97)', '#0e0b10'),
+      fissure: createOnomatopoeiaTexture('裂焔!!', '#ffdf4d', '#e01616', 'rgba(255, 198, 92, 0.97)', '#12080a'),
       terracotta: createOnomatopoeiaTexture('陶軍!!', '#ffe28a', '#b85c24', 'rgba(248, 224, 178, 0.96)', '#1a0f08'),
-      devour: createOnomatopoeiaTexture('喰!!', '#ff4d6d', '#9e0b22', 'rgba(255, 214, 186, 0.96)', '#12060a'),
-      stealth: createOnomatopoeiaTexture('隠!!', '#b8d4ff', '#5832b8', 'rgba(224, 232, 255, 0.95)', '#0e0a22'),
-      demon_legion: createOnomatopoeiaTexture('魔軍!!', '#ff4a1c', '#8c0808', 'rgba(255, 200, 150, 0.96)', '#120406'),
+      devour: createOnomatopoeiaTexture('喰!!', '#ff4d6d', '#9e0b22', 'rgba(255, 214, 186, 0.97)', '#12060a'),
+      stealth: createOnomatopoeiaTexture('隠!!', '#b8d4ff', '#5832b8', 'rgba(224, 232, 255, 0.96)', '#0e0a22'),
+      demon_legion: createOnomatopoeiaTexture('魔軍!!', '#ff4a1c', '#8c0808', 'rgba(255, 200, 150, 0.97)', '#120406'),
+      oni: createOnomatopoeiaTexture('鬼!!', '#ff542e', '#8c0a0a', 'rgba(255, 214, 174, 0.97)', '#120406'),
+      honoo: createOnomatopoeiaTexture('炎!!', '#ffe46d', '#e0280a', 'rgba(255, 232, 182, 0.97)', '#180804'),
+      ryu: createOnomatopoeiaTexture('龍!!', '#6effd8', '#158f6a', 'rgba(226, 255, 244, 0.97)', '#081f18'),
+      taiyo: createOnomatopoeiaTexture('太陽!!', '#ffffff', '#ff9212', 'rgba(255, 246, 192, 0.98)', '#1a0c02'),
       solar_orbs: createOnomatopoeiaTexture('光球!!', '#fff4a8', '#e8a214', 'rgba(255, 252, 224, 0.96)', '#1a1204'),
       solar_aegis: createOnomatopoeiaTexture('天盾!!', '#ffffff', '#f5b818', 'rgba(255, 244, 178, 0.96)', '#1c1406'),
-      eclipse_curse: createOnomatopoeiaTexture('日蝕!!', '#d68cff', '#5c14a8', 'rgba(235, 218, 255, 0.95)', '#140622'),
+      eclipse_curse: createOnomatopoeiaTexture('日蝕!!', '#d68cff', '#5c14a8', 'rgba(235, 218, 255, 0.96)', '#140622'),
       solar_zenith: createOnomatopoeiaTexture('天照!!', '#ffffff', '#ff9212', 'rgba(255, 245, 190, 0.98)', '#1a0c02'),
       dragon_flight: createOnomatopoeiaTexture('昇龍!!', '#6effd8', '#158f6a', 'rgba(224, 255, 245, 0.96)', '#081f18'),
       dragon_fireball: createOnomatopoeiaTexture('龍炎!!', '#ffe66d', '#e0280a', 'rgba(255, 224, 172, 0.98)', '#1a0604'),
@@ -1453,8 +2355,18 @@ export class VfxSystem {
       dragon_split: createOnomatopoeiaTexture('龍分離!!', '#5effc8', '#d99816', 'rgba(238, 255, 244, 0.98)', '#081c14'),
       sunmo_peace: createOnomatopoeiaTexture('孫母!!', '#72ffec', '#22b8a8', 'rgba(232, 255, 250, 0.96)', '#0a2422'),
       quest_done: createOnomatopoeiaTexture('達成!!', '#ffe678', '#d98a18', 'rgba(255, 248, 220, 0.96)', '#1c1206'),
-      shumon_raid: createOnomatopoeiaTexture('襲来!!', '#ff6444', '#a81414', 'rgba(255, 224, 200, 0.96)', '#180606'),
+      shumon_raid: createOnomatopoeiaTexture('襲来!!', '#ff6444', '#a81414', 'rgba(255, 224, 200, 0.97)', '#180606'),
+      demon_possess: createOnomatopoeiaTexture('憑依!!', '#e49eff', '#7e12d4', 'rgba(32, 10, 48, 0.96)', '#12041c'),
+      demon_possess_emerge: createOnomatopoeiaTexture('悪霊!!', '#ff5468', '#6b0a24', 'rgba(26, 8, 16, 0.96)', '#0f040a'),
+      demon_jorogumo_morph: createOnomatopoeiaTexture('変身!!', '#ff4058', '#8a0818', 'rgba(28, 8, 12, 0.96)', '#0e0406'),
+      demon_jorogumo_impale: createOnomatopoeiaTexture('貫!!', '#ff2e44', '#940814', 'rgba(255, 232, 224, 0.96)', '#120408'),
+      demon_jorogumo_eat: createOnomatopoeiaTexture('ガブリ!!', '#ff3442', '#7a0612', 'rgba(255, 228, 220, 0.96)', '#140406'),
+      demon_ondeko_dance: createOnomatopoeiaTexture('踊!!', '#ffe072', '#c91a38', 'rgba(255, 240, 210, 0.96)', '#1a060c'),
+      demon_ondeko_spin: createOnomatopoeiaTexture('魂!!', '#ffd460', '#b81428', 'rgba(255, 236, 198, 0.96)', '#18060a'),
+      demon_suuiba_leap: createOnomatopoeiaTexture('跳!!', '#ff4d58', '#8c0814', 'rgba(255, 226, 220, 0.96)', '#140406'),
+      demon_suuiba_blood_nova: createOnomatopoeiaTexture('血!!', '#ff1e30', '#70040e', 'rgba(255, 220, 216, 0.97)', '#140305'),
     };
+    this.onomatopoeiaKeys = Object.keys(this.onomatopoeiaCooldowns) as OnomatopoeiaKind[];
     for (let i = 0; i < MAX_ONOMATOPOEIA; i++) {
       const mat = new THREE.SpriteMaterial({
         map: this.onomatopoeiaTextures.slash,
@@ -1479,11 +2391,347 @@ export class VfxSystem {
       });
     }
 
+    // Pillar 1 Pool: Edo Washi Paper-Cutout Explosion Cards (InstancedMesh)
+    this.edoExplosionTex = createEdoExplosionCardTexture();
+    const expGeo = new THREE.PlaneGeometry(1.4, 1.4);
+    const expMat = new THREE.MeshBasicMaterial({
+      map: this.edoExplosionTex,
+      alphaTest: 0.32,
+      side: THREE.DoubleSide,
+    });
+    this.edoExplosionMesh = new THREE.InstancedMesh(expGeo, expMat, MAX_EXPLOSION_CARDS);
+    this.edoExplosionMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.edoExplosionMesh.castShadow = false;
+    this.edoExplosionMesh.receiveShadow = false;
+    this.edoExplosionMesh.frustumCulled = false;
+    this.edoExplosionMesh.renderOrder = 8;
+    for (let i = 0; i < MAX_EXPLOSION_CARDS; i++) {
+      this.edoExplosionCards.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        life: 0.4,
+        baseScale: 1,
+        rotX: 0,
+        rotY: 0,
+        rotZ: 0,
+        spinZ: 0,
+        color: new THREE.Color(0xffffff),
+      });
+      this.dummy.position.set(0, -500, 0);
+      this.dummy.scale.set(0.0001, 0.0001, 0.0001);
+      this.dummy.updateMatrix();
+      this.edoExplosionMesh.setMatrixAt(i, this.dummy.matrix);
+      this.edoExplosionMesh.setColorAt(i, this.tmpColor.setHex(0xffffff));
+    }
+    this.edoExplosionMesh.instanceMatrix.needsUpdate = true;
+    if (this.edoExplosionMesh.instanceColor) this.edoExplosionMesh.instanceColor.needsUpdate = true;
+    this.group.add(this.edoExplosionMesh);
+
+    // Pillar 2 Pool: Edo Woodblock Curled Paper Flames (InstancedMesh, Y-axis billboarded)
+    this.edoFlameTex = createEdoFlamePaperTexture();
+    const flameGeo = new THREE.PlaneGeometry(0.82, 1.24);
+    flameGeo.translate(0, 0.45, 0);
+    const flameMat = new THREE.MeshBasicMaterial({
+      map: this.edoFlameTex,
+      alphaTest: 0.34,
+      side: THREE.DoubleSide,
+    });
+    this.edoFlameMesh = new THREE.InstancedMesh(flameGeo, flameMat, MAX_EDO_FLAMES);
+    this.edoFlameMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.edoFlameMesh.castShadow = false;
+    this.edoFlameMesh.receiveShadow = false;
+    this.edoFlameMesh.frustumCulled = false;
+    this.edoFlameMesh.renderOrder = 6;
+    this.edoFlameMesh.onBeforeRender = (_renderer, _scene, camera) => {
+      const e = camera.matrixWorld.elements;
+      this.lastCameraYaw = Math.atan2(e[8] ?? 0, e[10] ?? 1);
+    };
+    for (let i = 0; i < MAX_EDO_FLAMES; i++) {
+      this.edoFlames.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 1,
+        vz: 0,
+        age: 0,
+        life: 0.6,
+        baseWidth: 0.7,
+        baseHeight: 0.9,
+        phase: 0,
+        swayFreq: 9,
+        yawOffset: 0,
+        color: new THREE.Color(0xffffff),
+      });
+      this.dummy.position.set(0, -500, 0);
+      this.dummy.scale.set(0.0001, 0.0001, 0.0001);
+      this.dummy.updateMatrix();
+      this.edoFlameMesh.setMatrixAt(i, this.dummy.matrix);
+      this.edoFlameMesh.setColorAt(i, this.tmpColor.setHex(0xffffff));
+    }
+    this.edoFlameMesh.instanceMatrix.needsUpdate = true;
+    if (this.edoFlameMesh.instanceColor) this.edoFlameMesh.instanceColor.needsUpdate = true;
+    this.group.add(this.edoFlameMesh);
+
+    // Pillar 3 Pool A: Edo Chanbara Blood & Sumi-e Splash Cards (InstancedMesh)
+    this.edoBloodTex = createEdoBloodSplashTexture();
+    const bloodGeo = new THREE.PlaneGeometry(1.15, 1.15);
+    const bloodMat = new THREE.MeshBasicMaterial({
+      map: this.edoBloodTex,
+      transparent: true,
+      alphaTest: 0.08,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.edoBloodMesh = new THREE.InstancedMesh(bloodGeo, bloodMat, MAX_EDO_BLOOD);
+    this.edoBloodMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.edoBloodMesh.castShadow = false;
+    this.edoBloodMesh.receiveShadow = false;
+    this.edoBloodMesh.frustumCulled = false;
+    this.edoBloodMesh.renderOrder = 7;
+    for (let i = 0; i < MAX_EDO_BLOOD; i++) {
+      this.edoBloodCards.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        life: 0.35,
+        baseScale: 0.8,
+        rotZ: 0,
+        yawOffset: 0,
+        gravity: 4.5,
+        color: new THREE.Color(0xffffff),
+      });
+      this.dummy.position.set(0, -500, 0);
+      this.dummy.scale.set(0.0001, 0.0001, 0.0001);
+      this.dummy.updateMatrix();
+      this.edoBloodMesh.setMatrixAt(i, this.dummy.matrix);
+      this.edoBloodMesh.setColorAt(i, this.tmpColor.setHex(0xffffff));
+    }
+    this.edoBloodMesh.instanceMatrix.needsUpdate = true;
+    if (this.edoBloodMesh.instanceColor) this.edoBloodMesh.instanceColor.needsUpdate = true;
+    this.group.add(this.edoBloodMesh);
+
+    // Pillar 3 Pool B: Edo Crimson-Sumi Ground Ink Blotch Decals (48 pooled ground meshes)
+    this.edoBloodDecalTex = createEdoBloodDecalTexture();
+    this.edoBloodDecalGeo = new THREE.PlaneGeometry(1.55, 1.55);
+    this.edoBloodDecalGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < MAX_BLOOD_DECALS; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.edoBloodDecalTex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const mesh = new THREE.Mesh(this.edoBloodDecalGeo, mat);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.renderOrder = 3;
+      this.group.add(mesh);
+      this.edoBloodDecals.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        life: 2.6,
+        baseScale: 1.0,
+      });
+    }
+
+    // Pillar 4 Pool: Comic Edo Shout Radial Shuchu-sen Speed-Line Shockwaves
+    this.edoShoutRingTex = createEdoShoutRingTexture();
+    this.edoShoutGroundGeo = new THREE.PlaneGeometry(2.6, 2.6);
+    this.edoShoutGroundGeo.rotateX(-Math.PI / 2);
+    this.edoShoutAirGeo = new THREE.PlaneGeometry(2.5, 2.5);
+    for (let i = 0; i < MAX_SHOUT_RINGS; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.edoShoutRingTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const groundMesh = new THREE.Mesh(this.edoShoutGroundGeo, mat);
+      groundMesh.castShadow = false;
+      const airMesh = new THREE.Mesh(this.edoShoutAirGeo, mat);
+      airMesh.position.y = 1.05;
+      airMesh.castShadow = false;
+      const sg = new THREE.Group();
+      sg.visible = false;
+      sg.renderOrder = 9;
+      sg.add(groundMesh, airMesh);
+      this.group.add(sg);
+      this.edoShoutRings.push({
+        group: sg,
+        groundMesh,
+        airMesh,
+        mat,
+        active: false,
+        age: 0,
+        life: 0.45,
+        startScale: 0.45,
+        endScale: 2.8,
+        spinSpeed: 2.4,
+      });
+    }
+
+    // Ondeko Live 3D Soul-Siphon Pool (twin braided ribbons + spectral wisp + 4 hitodama beads + Mitsudomoe seal)
+    this.mitsudomoeTex = createMitsudomoeSealTexture();
+    this.mitsudomoeGeo = new THREE.PlaneGeometry(2.15, 2.15);
+    this.mitsudomoeGeo.rotateX(-Math.PI / 2);
+    this.soulHeadGeo = buildSoulWispGeometry(0.17, 0.78);
+    this.soulVeilGeo = buildSoulWispGeometry(0.28, 1.15);
+    this.soulBeadGeo = new THREE.SphereGeometry(0.082, 8, 8);
+
+    const ribbonIndices = new Uint16Array(SOUL_RIBBON_SEGMENTS * 6);
+    for (let s = 0; s < SOUL_RIBBON_SEGMENTS; s++) {
+      const base = s * 2;
+      const idx = s * 6;
+      ribbonIndices[idx] = base;
+      ribbonIndices[idx + 1] = base + 1;
+      ribbonIndices[idx + 2] = base + 2;
+      ribbonIndices[idx + 3] = base + 1;
+      ribbonIndices[idx + 4] = base + 3;
+      ribbonIndices[idx + 5] = base + 2;
+    }
+
+    this.sharedSoulRibbonMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.sharedSoulHeadMat = new THREE.MeshBasicMaterial({
+      color: 0xb8ffff,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.sharedSoulVeilMat = new THREE.MeshBasicMaterial({
+      color: 0xc47cff,
+      transparent: true,
+      opacity: 0.46,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.sharedSoulBeadMat = new THREE.MeshBasicMaterial({
+      color: 0x9efcff,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.sharedFloorSealMat = new THREE.MeshBasicMaterial({
+      map: this.mitsudomoeTex,
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    const createSoulRibbon = (): SoulDrainRibbon => {
+      const posArr = new Float32Array(SOUL_RIBBON_VERTS * 3);
+      const colArr = new Float32Array(SOUL_RIBBON_VERTS * 3);
+      const geo = new THREE.BufferGeometry();
+      const posAttr = new THREE.BufferAttribute(posArr, 3);
+      posAttr.setUsage(THREE.DynamicDrawUsage);
+      const colAttr = new THREE.BufferAttribute(colArr, 3);
+      colAttr.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute('position', posAttr);
+      geo.setAttribute('color', colAttr);
+      geo.setIndex(new THREE.BufferAttribute(ribbonIndices, 1));
+      const mat = this.sharedSoulRibbonMat.clone();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = false;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 10;
+      return { mesh, geo, mat, posArr, colArr };
+    };
+
+    for (let i = 0; i < MAX_SOUL_DRAINS; i++) {
+      const slotGroup = new THREE.Group();
+      slotGroup.visible = false;
+
+      const strandA = createSoulRibbon();
+      const strandB = createSoulRibbon();
+
+      const soulHeadMat = this.sharedSoulHeadMat.clone();
+      const soulHead = new THREE.Mesh(this.soulHeadGeo, soulHeadMat);
+      soulHead.castShadow = false;
+      soulHead.frustumCulled = false;
+      soulHead.renderOrder = 11;
+
+      const soulVeilMat = this.sharedSoulVeilMat.clone();
+      const soulVeil = new THREE.Mesh(this.soulVeilGeo, soulVeilMat);
+      soulVeil.castShadow = false;
+      soulVeil.frustumCulled = false;
+      soulVeil.renderOrder = 10;
+
+      const beads: THREE.Mesh[] = [];
+      const beadMats: THREE.MeshBasicMaterial[] = [];
+      for (let b = 0; b < 4; b++) {
+        const bMat = this.sharedSoulBeadMat.clone();
+        const bMesh = new THREE.Mesh(this.soulBeadGeo, bMat);
+        bMesh.castShadow = false;
+        bMesh.frustumCulled = false;
+        bMesh.renderOrder = 11;
+        beads.push(bMesh);
+        beadMats.push(bMat);
+        slotGroup.add(bMesh);
+      }
+
+      const floorSealMat = this.sharedFloorSealMat.clone();
+      const floorSeal = new THREE.Mesh(this.mitsudomoeGeo, floorSealMat);
+      floorSeal.castShadow = false;
+      floorSeal.frustumCulled = false;
+      floorSeal.renderOrder = 6;
+
+      slotGroup.add(strandA.mesh, strandB.mesh, soulVeil, soulHead, floorSeal);
+      this.soulDrainGroup.add(slotGroup);
+
+      this.soulDrains.push({
+        group: slotGroup,
+        strandA,
+        strandB,
+        soulHead,
+        soulHeadMat,
+        soulVeil,
+        soulVeilMat,
+        beads,
+        beadMats,
+        floorSeal,
+        floorSealMat,
+        active: false,
+        emitTimer: 0,
+      });
+    }
+
     this.group.add(this.projectileGroup);
     this.group.add(this.fissureGroup);
     this.group.add(this.solarSunGroup);
     this.group.add(this.solarBeamGroup);
     this.group.add(this.arrowHailGroup);
+    this.group.add(this.soulDrainGroup);
   }
 
   public setGroundHeightSampler(fn: (x: number, z: number) => number): void {
@@ -1573,9 +2821,78 @@ export class VfxSystem {
         i === 0 ? 0xff4214 : i === 1 ? 0xff9d24 : 0xffe46b,
       );
     }
+    if (this.fireAuraFlameCooldown <= 0) {
+      this.fireAuraFlameCooldown = 0.09;
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.3 * scale;
+      this.spawnEdoFirePlume(x + Math.cos(a) * r, y + 0.2, z + Math.sin(a) * r, 0.72 * scale, 0xffffff, false);
+    }
   }
 
-  public spawnUnitStatusFx(kind: 'grapple' | 'stun' | 'burn' | 'slow', x: number, y: number, z: number): void {
+  public spawnUnitStatusFx(
+    kind: 'grapple' | 'stun' | 'burn' | 'slow' | 'venom' | 'possess' | 'blood',
+    x: number,
+    y: number,
+    z: number,
+  ): void {
+    if (kind === 'venom') {
+      for (let i = 0; i < 2; i++) {
+        this.spawnParticle(
+          x + (Math.random() - 0.5) * 0.55,
+          y + 0.4 + Math.random() * 0.85,
+          z + (Math.random() - 0.5) * 0.55,
+          (Math.random() - 0.5) * 0.55,
+          0.95 + Math.random() * 0.55,
+          (Math.random() - 0.5) * 0.55,
+          0.46,
+          0.16,
+          0.03,
+          -0.1,
+          0.9,
+          Math.random() > 0.4 ? 0x3ee864 : 0x9b36ff,
+        );
+      }
+      return;
+    }
+    if (kind === 'possess') {
+      for (let i = 0; i < 2; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.spawnParticle(
+          x + Math.cos(a) * 0.42,
+          y + 0.5 + Math.random() * 0.9,
+          z + Math.sin(a) * 0.42,
+          -Math.sin(a) * 0.9,
+          1.15 + Math.random() * 0.65,
+          Math.cos(a) * 0.9,
+          0.48,
+          0.19,
+          0.02,
+          -0.2,
+          0.85,
+          Math.random() > 0.45 ? 0x9b1dff : 0xd91838,
+        );
+      }
+      return;
+    }
+    if (kind === 'blood') {
+      for (let i = 0; i < 2; i++) {
+        this.spawnParticle(
+          x + (Math.random() - 0.5) * 0.5,
+          y + 0.25 + Math.random() * 0.6,
+          z + (Math.random() - 0.5) * 0.5,
+          (Math.random() - 0.5) * 1.1,
+          0.8 + Math.random() * 0.8,
+          (Math.random() - 0.5) * 1.1,
+          0.36,
+          0.18,
+          0.02,
+          2.6,
+          0.8,
+          Math.random() > 0.35 ? 0xc80e24 : 0xff2644,
+        );
+      }
+      return;
+    }
     if (kind === 'grapple') {
       // Swirling jade river-water capture splash around Kappa's stunned prey
       for (let i = 0; i < 3; i++) {
@@ -1616,7 +2933,7 @@ export class VfxSystem {
         Math.random() > 0.35 ? 0xffe45e : 0xffffff,
       );
     } else if (kind === 'burn') {
-      // Rising violet-cyan Kitsunebi spiritual fire wisps
+      // Rising violet-cyan Kitsunebi spiritual fire wisps + Edo woodblock flame tongue
       for (let i = 0; i < 2; i++) {
         this.spawnParticle(
           x + (Math.random() - 0.5) * 0.6,
@@ -1631,6 +2948,17 @@ export class VfxSystem {
           -0.2,
           0.8,
           Math.random() > 0.45 ? 0xb452ff : 0x5eeeff,
+        );
+      }
+      if (this.burnFlameCooldown <= 0) {
+        this.burnFlameCooldown = 0.08;
+        this.spawnEdoFirePlume(
+          x + (Math.random() - 0.5) * 0.35,
+          y + 0.25,
+          z + (Math.random() - 0.5) * 0.35,
+          0.62,
+          Math.random() > 0.4 ? 0xd496ff : 0x8ef5ff,
+          false,
         );
       }
     } else {
@@ -1675,6 +3003,22 @@ export class VfxSystem {
   }
 
   public spawnSolarBeam(sx: number, sy: number, sz: number, tx: number, ty: number, tz: number): void {
+    this.spawnBeamCylinder(sx, sy, sz, tx, ty, tz, 0xffffff, 0xffb824, 0.92, 0.16, 0.42);
+  }
+
+  private spawnBeamCylinder(
+    sx: number,
+    sy: number,
+    sz: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    coreHex: number,
+    outerHex: number,
+    life: number,
+    coreRadius: number,
+    outerRadius: number,
+  ): void {
     const start = new THREE.Vector3(sx, sy, sz);
     const end = new THREE.Vector3(tx, ty, tz);
     const dir = end.clone().sub(start);
@@ -1686,26 +3030,20 @@ export class VfxSystem {
     const up = new THREE.Vector3(0, 1, 0);
     group.quaternion.setFromUnitVectors(up, dir.normalize());
 
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.98,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const outerMat = new THREE.MeshBasicMaterial({
-      color: 0xffb824,
-      transparent: true,
-      opacity: 0.72,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
+    const coreMat = this.sharedBeamAdditiveMat.clone();
+    coreMat.color.setHex(coreHex);
+    coreMat.opacity = 0.96;
+    const outerMat = this.sharedBeamAdditiveMat.clone();
+    outerMat.color.setHex(outerHex);
+    outerMat.opacity = 0.68;
 
-    const coreMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, len, 10, 1, true), coreMat);
-    const outerMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.78, len, 12, 1, true), outerMat);
+    const coreMesh = new THREE.Mesh(this.sharedBeamCoreGeo, coreMat);
+    coreMesh.scale.set(coreRadius, len, coreRadius);
+    const outerMesh = new THREE.Mesh(this.sharedBeamOuterGeo, outerMat);
+    outerMesh.scale.set(outerRadius, len, outerRadius);
     group.add(outerMesh, coreMesh);
     this.solarBeamGroup.add(group);
-    this.solarBeams.push({ group, coreMat, outerMat, age: 0, life: 0.92 });
+    this.solarBeams.push({ group, coreMat, outerMat, age: 0, life });
   }
 
   private spawnArrowHailVolley(
@@ -1826,45 +3164,44 @@ export class VfxSystem {
   public update(dt: number, snapshot: SimSnapshot | null, isPosVisible?: (x: number, z: number) => boolean): void {
     const clampedDt = Math.min(dt, 0.05);
 
-    this.onomatopoeiaCooldowns.slash = Math.max(0, this.onomatopoeiaCooldowns.slash - clampedDt);
-    this.onomatopoeiaCooldowns.boom = Math.max(0, this.onomatopoeiaCooldowns.boom - clampedDt);
-    this.onomatopoeiaCooldowns.bang = Math.max(0, this.onomatopoeiaCooldowns.bang - clampedDt);
-    this.onomatopoeiaCooldowns.bloom = Math.max(0, this.onomatopoeiaCooldowns.bloom - clampedDt);
-    this.onomatopoeiaCooldowns.gale = Math.max(0, this.onomatopoeiaCooldowns.gale - clampedDt);
-    this.onomatopoeiaCooldowns.iaido = Math.max(0, this.onomatopoeiaCooldowns.iaido - clampedDt);
-    this.onomatopoeiaCooldowns.charge = Math.max(0, this.onomatopoeiaCooldowns.charge - clampedDt);
-    this.onomatopoeiaCooldowns.clang = Math.max(0, this.onomatopoeiaCooldowns.clang - clampedDt);
-    this.onomatopoeiaCooldowns.poof = Math.max(0, this.onomatopoeiaCooldowns.poof - clampedDt);
-    this.onomatopoeiaCooldowns.kiai = Math.max(0, this.onomatopoeiaCooldowns.kiai - clampedDt);
-    this.onomatopoeiaCooldowns.chomp = Math.max(0, this.onomatopoeiaCooldowns.chomp - clampedDt);
-    this.onomatopoeiaCooldowns.foxfire = Math.max(0, this.onomatopoeiaCooldowns.foxfire - clampedDt);
-    this.onomatopoeiaCooldowns.quake = Math.max(0, this.onomatopoeiaCooldowns.quake - clampedDt);
-    this.onomatopoeiaCooldowns.fissure = Math.max(0, this.onomatopoeiaCooldowns.fissure - clampedDt);
-    this.onomatopoeiaCooldowns.terracotta = Math.max(0, this.onomatopoeiaCooldowns.terracotta - clampedDt);
-    this.onomatopoeiaCooldowns.devour = Math.max(0, this.onomatopoeiaCooldowns.devour - clampedDt);
-    this.onomatopoeiaCooldowns.stealth = Math.max(0, this.onomatopoeiaCooldowns.stealth - clampedDt);
-    this.onomatopoeiaCooldowns.demon_legion = Math.max(0, this.onomatopoeiaCooldowns.demon_legion - clampedDt);
-    this.onomatopoeiaCooldowns.solar_orbs = Math.max(0, this.onomatopoeiaCooldowns.solar_orbs - clampedDt);
-    this.onomatopoeiaCooldowns.solar_aegis = Math.max(0, this.onomatopoeiaCooldowns.solar_aegis - clampedDt);
-    this.onomatopoeiaCooldowns.eclipse_curse = Math.max(0, this.onomatopoeiaCooldowns.eclipse_curse - clampedDt);
-    this.onomatopoeiaCooldowns.solar_zenith = Math.max(0, this.onomatopoeiaCooldowns.solar_zenith - clampedDt);
-    this.onomatopoeiaCooldowns.dragon_flight = Math.max(0, this.onomatopoeiaCooldowns.dragon_flight - clampedDt);
-    this.onomatopoeiaCooldowns.dragon_fireball = Math.max(0, this.onomatopoeiaCooldowns.dragon_fireball - clampedDt);
-    this.onomatopoeiaCooldowns.arrow_hail = Math.max(0, this.onomatopoeiaCooldowns.arrow_hail - clampedDt);
-    this.onomatopoeiaCooldowns.dragon_split = Math.max(0, this.onomatopoeiaCooldowns.dragon_split - clampedDt);
+    for (let i = 0; i < this.onomatopoeiaKeys.length; i++) {
+      const k = this.onomatopoeiaKeys[i]!;
+      const cur = this.onomatopoeiaCooldowns[k];
+      if (cur > 0) {
+        this.onomatopoeiaCooldowns[k] = Math.max(0, cur - clampedDt);
+      }
+    }
+    this.meleeBloodCooldown = Math.max(0, this.meleeBloodCooldown - clampedDt);
+    this.battleCryCooldown = Math.max(0, this.battleCryCooldown - clampedDt);
+    this.fireAuraFlameCooldown = Math.max(0, this.fireAuraFlameCooldown - clampedDt);
+    this.burnFlameCooldown = Math.max(0, this.burnFlameCooldown - clampedDt);
 
     if (snapshot) {
       this.syncProjectiles(clampedDt, snapshot.projectiles, isPosVisible);
       this.syncLavaFissures(clampedDt, snapshot.lavaFissures ?? [], isPosVisible);
       this.syncSolarSuns(clampedDt, snapshot.solarSuns ?? [], isPosVisible);
+      this.syncOndekoSoulDrains(clampedDt, snapshot.units, isPosVisible);
       this.processEvents(snapshot.events, isPosVisible);
       this.emitBuildingFires(clampedDt, snapshot.buildings, isPosVisible);
+    } else {
+      for (let i = 0; i < MAX_SOUL_DRAINS; i++) {
+        const sd = this.soulDrains[i]!;
+        if (sd.active) {
+          sd.active = false;
+          sd.group.visible = false;
+        }
+      }
     }
 
     this.updateSolarBeams(clampedDt);
     this.updateArrowHailDrops(clampedDt);
     this.updateParticles(clampedDt);
     this.updatePaperClouds(clampedDt);
+    this.updateEdoExplosions(clampedDt);
+    this.updateEdoFlames(clampedDt);
+    this.updateEdoBlood(clampedDt);
+    this.updateEdoBloodDecals(clampedDt);
+    this.updateEdoShoutRings(clampedDt);
     this.updateOfuda(clampedDt);
     this.updateOrigamiCranes(clampedDt);
     this.updateRings(clampedDt);
@@ -2477,23 +3814,9 @@ export class VfxSystem {
       }
       case 'hunting_spear': {
         const g = new THREE.Group();
-        const shaft = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.028, 0.036, 1.55, 6),
-          new THREE.MeshStandardMaterial({ color: 0x7c5328, roughness: 0.78 }),
-        );
-        shaft.rotation.x = Math.PI * 0.5;
-        const head = new THREE.Mesh(
-          new THREE.ConeGeometry(0.068, 0.34, 5),
-          new THREE.MeshStandardMaterial({ color: 0xd0d6de, metalness: 0.72, roughness: 0.28 }),
-        );
-        head.rotation.x = Math.PI * 0.5;
-        head.position.z = 0.90;
-        const tassel = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.048, 0.048, 0.12, 6),
-          new THREE.MeshBasicMaterial({ color: 0xd62d20 }),
-        );
-        tassel.rotation.x = Math.PI * 0.5;
-        tassel.position.z = 0.66;
+        const shaft = new THREE.Mesh(this.spearShaftGeo, this.spearShaftMat);
+        const head = new THREE.Mesh(this.spearHeadGeo, this.spearHeadMat);
+        const tassel = new THREE.Mesh(this.spearTasselGeo, this.spearTasselMat);
         shaft.castShadow = false;
         head.castShadow = false;
         tassel.castShadow = false;
@@ -2515,15 +3838,10 @@ export class VfxSystem {
       }
       case 'solar_orb': {
         const g = new THREE.Group();
-        const core = new THREE.Mesh(
-          new THREE.SphereGeometry(0.18, 10, 8),
-          new THREE.MeshBasicMaterial({ color: 0xffe458 }),
-        );
-        const rayMat = new THREE.MeshBasicMaterial({ color: 0xff9814 });
-        const rayGeo = new THREE.ConeGeometry(0.055, 0.17, 4);
+        const core = new THREE.Mesh(this.solarOrbCoreGeo, this.solarOrbCoreMat);
         for (let r = 0; r < 6; r++) {
           const ang = (r / 6) * Math.PI * 2;
-          const ray = new THREE.Mesh(rayGeo, rayMat);
+          const ray = new THREE.Mesh(this.solarOrbRayGeo, this.solarOrbRayMat);
           ray.position.set(Math.cos(ang) * 0.23, Math.sin(ang) * 0.23, 0);
           ray.rotation.z = ang - Math.PI * 0.5;
           ray.castShadow = false;
@@ -2584,22 +3902,34 @@ export class VfxSystem {
       if (!visible && !isGlobalBrush) continue;
 
       switch (ev.type) {
-        case 'melee_hit':
-          // Curved tapered sumi-e ink slash arc (斬) + ink splatter droplets + steel sparks
+        case 'melee_hit': {
+          // Curved tapered sumi-e ink slash arc (斬) + directional chanbara ink/blood spray + steel sparks
           this.spawnSlashArc(x, y + 0.95, z, Math.random() > 0.3 ? 0xff3838 : 0xffe066);
-          this.burstSparks(x, y + 0.92, z, 8, 0xffe99e, 5.2, 0.26);
-          this.burstSparks(x, y + 0.92, z, 6, 0x0e0b10, 4.6, 0.24);
-          this.trySpawnOnomatopoeia('slash', x, y + 2.2, z, 0.80);
+          this.burstSparks(x, y + 0.92, z, 7, 0xffe99e, 5.2, 0.26);
+          this.burstSparks(x, y + 0.92, z, 5, 0x0e0b10, 4.6, 0.24);
+          if (this.meleeBloodCooldown <= 0) {
+            this.meleeBloodCooldown = 0.055;
+            this.spawnEdoBloodSplash(x, y + 0.92, z, 0.68, false);
+          }
+          if (this.battleCryCooldown <= 0 && Math.random() < 0.22) {
+            this.battleCryCooldown = 2.6;
+            const cry: OnomatopoeiaKind = Math.random() < 0.5 ? 'kiai_ya' : 'kiai_ora';
+            this.spawnEdoShoutWave(x, this.getGroundHeight(x, z) + 0.16, z, cry, 0xffe070, 0.78, 0.35);
+          } else {
+            this.trySpawnOnomatopoeia('slash', x, y + 2.2, z, 0.85);
+          }
           break;
+        }
         case 'iaido_crit': {
-          // Massive double crimson-gold & sumi-e Slash Arc + starburst + 斬!! + ink/gold sparks
+          // Massive double crimson-gold & sumi-e Slash Arc + chanbara blood splash & ground blotch + 斬!! / ザシュッ!
           this.spawnSlashArc(x, y + 1.0, z, 0xff2218, 2.1);
           this.spawnSlashArc(x, y + 1.08, z, 0xffdf66, 2.1);
           this.spawnStarburst(x, y + 1.0, z, 0xffe46b, 0.65, 2.7, 0.28);
+          this.spawnEdoBloodSplash(x, y + 0.95, z, 1.45, true);
           this.burstSparks(x, y + 0.95, z, 8, 0xffdf66, 6.4, 0.34);
           this.burstSparks(x, y + 0.95, z, 6, 0xff2e24, 5.8, 0.30);
           this.burstSparks(x, y + 0.95, z, 7, 0x0e0b10, 5.2, 0.28);
-          this.trySpawnOnomatopoeia('iaido', x, y + 2.5, z, 0.35, 1.25);
+          this.trySpawnOnomatopoeia(Math.random() > 0.35 ? 'iaido' : 'zashu', x, y + 2.5, z, 0.35, 1.25);
           this.onCameraShake?.(0.28);
           break;
         }
@@ -2623,7 +3953,12 @@ export class VfxSystem {
             );
           }
           this.spawnStarburst(x, y + 0.85, z, 0xffd24d, 0.5, 2.3, 0.25);
-          this.trySpawnOnomatopoeia('charge', x, y + 2.4, z, 0.45, 1.18);
+          this.spawnEdoBloodSplash(x, y + 0.85, z, 1.2, true);
+          this.spawnEdoShoutWave(x, gy + 0.2, z, 'charge', 0xffd24a, 1.18, 0.45);
+          if (this.battleCryCooldown <= 0) {
+            this.battleCryCooldown = 1.85;
+            this.trySpawnOnomatopoeia('kiai', x + 0.6, y + 2.7, z, 0.5, 0.92);
+          }
           this.onCameraShake?.(0.32);
           break;
         }
@@ -2659,6 +3994,7 @@ export class VfxSystem {
           break;
         case 'fire_arrow_fired':
           this.burstSparks(x, y + 1.05, z, 6, 0xff7b1c, 3.8, 0.24);
+          this.spawnEdoFirePlume(x, y + 0.95, z, 0.56, 0xffffff, false);
           this.spawnPaperCloud(
             x,
             y + 1.1,
@@ -2695,25 +4031,12 @@ export class VfxSystem {
           this.trySpawnOnomatopoeia('bang', x, y + 2.3, z, 0.90);
           break;
         case 'ozutsu_fired':
-          this.burstSparks(x, y + 1.15, z, 15, 0xffa638, 6.5, 0.28);
-          for (let c = 0; c < 5; c++) {
-            this.spawnPaperCloud(
-              x + (Math.random() - 0.5) * 0.6,
-              y + 1.1 + Math.random() * 0.35,
-              z + (Math.random() - 0.5) * 0.6,
-              (Math.random() - 0.5) * 2.8,
-              0.9 + Math.random() * 1.2,
-              (Math.random() - 0.5) * 2.8,
-              0.85 + Math.random() * 0.3,
-              0.46,
-              1.35,
-              c % 2 === 0 ? 0xd99b52 : 0x5c4c42,
-            );
-          }
+          this.spawnEdoExplosion(x, y + 1.1, z, 1.0, 0xffe4b8, 0x4c403a, 2);
+          this.burstSparks(x, y + 1.15, z, 14, 0xffa638, 6.5, 0.28);
           this.spawnRing(x, this.getGroundHeight(x, z) + 0.1, z, 0xffaa38, 0.4, 2.4, 0.38, false);
           this.spawnRing(x, this.getGroundHeight(x, z) + 0.08, z, 0x0e0b10, 0.45, 2.7, 0.42, false);
           this.spawnStarburst(x, y + 1.15, z, 0xffcc4d, 0.35, 1.45, 0.24);
-          this.trySpawnOnomatopoeia('boom', x, y + 2.6, z, 0.65);
+          this.trySpawnOnomatopoeia('don', x, y + 2.6, z, 0.65);
           this.onCameraShake?.(0.22);
           break;
         case 'wood_chop': {
@@ -2779,6 +4102,7 @@ export class VfxSystem {
         case 'butcher_gather':
           this.burstDebris(x, y + 0.45, z, 4, 0xb8725a, 2.2, 0.38, 0.10);
           this.burstDust(x, y + 0.2, z, 3, 0xcab89d, 1.4, 0.5, 0.2);
+          this.spawnEdoBloodSplash(x, y + 0.45, z, 0.55, false);
           break;
         case 'build_hammer':
           this.burstDust(x, y + 0.35, z, 4, 0xd6c4a9, 2.2, 0.65, 0.32);
@@ -2822,52 +4146,25 @@ export class VfxSystem {
           break;
         }
         case 'building_destroyed': {
-          // Timber rubble & rising smoke + comic impact starburst + ドゴォン!!
+          // Layered Edo paper-cutout diorama blast + timber rubble & burned washi scraps + Hokusai smoke + ドカン!!
           const gy = this.getGroundHeight(x, z);
-          this.burstDebris(x, y + 1.0, z, 24, 0x6b4b32, 7.5, 1.15, 0.36);
-          this.burstDust(x, y + 0.8, z, 14, 0x3b3532, 4.5, 1.45, 0.88);
-          for (let c = 0; c < 8; c++) {
-            const a = (c / 8) * Math.PI * 2;
-            this.spawnPaperCloud(
-              x + Math.cos(a) * 0.8,
-              gy + 0.8 + Math.random() * 0.6,
-              z + Math.sin(a) * 0.8,
-              Math.cos(a) * 2.4,
-              1.4 + Math.random() * 1.2,
-              Math.sin(a) * 2.4,
-              1.25,
-              0.7,
-              1.9,
-              c % 2 === 0 ? 0x544842 : 0xc79252,
-            );
-          }
+          this.spawnEdoExplosion(x, gy + 1.5, z, 2.25, 0xffffff, 0x3b322e, 3);
+          this.burstDebris(x, y + 1.0, z, 20, 0x6b4b32, 7.5, 1.15, 0.34);
+          this.burstDebris(x, y + 1.0, z, 8, 0xf2e4c8, 6.0, 1.05, 0.16);
+          this.burstDust(x, y + 0.8, z, 12, 0x3b3532, 4.5, 1.45, 0.88);
           this.spawnRing(x, gy + 0.12, z, 0xd98a4a, 1.2, 6.4, 0.85, false);
           this.spawnRing(x, gy + 0.10, z, 0x0e0b10, 1.4, 7.0, 0.90, false);
           this.spawnStarburst(x, gy + 1.6, z, 0xff9a38, 0.8, 3.8, 0.32);
-          this.trySpawnOnomatopoeia('boom', x, gy + 4.2, z, 0.25, 1.35);
+          this.trySpawnOnomatopoeia('dokan', x, gy + 4.2, z, 0.25, 1.4);
           this.onCameraShake?.(0.45);
           break;
         }
         case 'projectile_hit':
           if (ev.detail === 'boulder') {
-            this.burstDebris(x, y + 0.4, z, 16, 0x6e655a, 6.8, 0.95, 0.28);
-            this.burstSparks(x, y + 0.5, z, 14, 0xff8a2b, 5.8, 0.55);
+            this.spawnEdoExplosion(x, y + 0.65, z, 1.45, 0xffffff, 0x4a3d36, 3);
+            this.burstDebris(x, y + 0.4, z, 14, 0x6e655a, 6.8, 0.95, 0.28);
+            this.burstSparks(x, y + 0.5, z, 12, 0xff8a2b, 5.8, 0.55);
             this.burstSparks(x, y + 0.5, z, 8, 0x0e0b10, 5.2, 0.45);
-            for (let c = 0; c < 6; c++) {
-              const a = (c / 6) * Math.PI * 2 + Math.random() * 0.4;
-              this.spawnPaperCloud(
-                x + Math.cos(a) * 0.4,
-                y + 0.55,
-                z + Math.sin(a) * 0.4,
-                Math.cos(a) * 2.6,
-                1.2 + Math.random() * 1.1,
-                Math.sin(a) * 2.6,
-                0.95,
-                0.55,
-                1.55,
-                c % 2 === 0 ? 0xd99b52 : 0x5a4c42,
-              );
-            }
             this.spawnRing(x, this.getGroundHeight(x, z) + 0.1, z, 0xff8a3c, 0.6, 3.8, 0.6, false);
             this.spawnRing(x, this.getGroundHeight(x, z) + 0.08, z, 0x0e0b10, 0.7, 4.2, 0.65, false);
             this.spawnStarburst(x, y + 0.65, z, 0xffa638, 0.5, 2.2, 0.26);
@@ -2878,8 +4175,9 @@ export class VfxSystem {
             this.spawnPaperCloud(x, y + 0.72, z, (Math.random() - 0.5) * 1.1, 0.6, (Math.random() - 0.5) * 1.1, 0.45, 0.22, 0.58, 0xf2ead7);
           } else if (ev.detail === 'oni_magma_rock') {
             const gy = this.getGroundHeight(x, z);
-            this.burstDebris(x, y + 0.45, z, 18, 0x3b2c2a, 7.2, 0.95, 0.30);
-            this.burstSparks(x, y + 0.55, z, 18, 0xff4f1a, 6.8, 0.55);
+            this.spawnEdoExplosion(x, y + 0.75, z, 1.6, 0xffb88c, 0x2b1b18, 3);
+            this.burstDebris(x, y + 0.45, z, 16, 0x3b2c2a, 7.2, 0.95, 0.30);
+            this.burstSparks(x, y + 0.55, z, 16, 0xff4f1a, 6.8, 0.55);
             this.burstSparks(x, y + 0.55, z, 10, 0xffe066, 5.8, 0.42);
             this.spawnEnsoRing(x, gy + 0.12, z, 0xff421a, 0.7, 4.4, 0.72, 1.8);
             this.spawnRing(x, gy + 0.09, z, 0x120b0e, 0.8, 4.8, 0.75, false);
@@ -2931,30 +4229,17 @@ export class VfxSystem {
             this.burstSparks(x, y + 0.75, z, 14, 0x26e6b8, 5.2, 0.44);
             this.burstSparks(x, y + 0.75, z, 10, 0xd8fff9, 4.4, 0.38);
           } else if (ev.detail === 'dragon_fireball') {
-            // Dramatic Blazing Dragon Fireball Detonation & Ground Scorch!
+            // Dramatic Blazing Dragon Fireball Detonation & Edo Paper-Comic Blast!
             const gy = this.getGroundHeight(x, z);
+            this.spawnEdoExplosion(x, gy + 0.9, z, 1.75, 0xffd49e, 0x2a1410, 3);
+            this.spawnEdoFirePlume(x, gy + 0.25, z, 1.15, 0xffffff, true);
             this.spawnEnsoRing(x, gy + 0.16, z, 0xff6218, 0.7, 4.6, 0.88, 2.4);
             this.spawnRing(x, gy + 0.12, z, 0x1a0804, 0.8, 5.2, 0.95, false);
             this.spawnRing(x, gy + 0.15, z, 0xffe458, 0.4, 3.6, 0.52, false);
             this.spawnStarburst(x, gy + 0.85, z, 0xff9224, 0.9, 4.4, 0.36);
-            this.burstSparks(x, gy + 0.7, z, 28, 0xff5a12, 7.2, 0.65);
-            this.burstSparks(x, gy + 0.8, z, 18, 0xffe86b, 6.2, 0.55);
-            for (let c = 0; c < 5; c++) {
-              const ang = (c / 5) * Math.PI * 2 + Math.random() * 0.4;
-              const rad = 0.7 + Math.random() * 1.4;
-              this.spawnPaperCloud(
-                x + Math.cos(ang) * rad,
-                gy + 0.55,
-                z + Math.sin(ang) * rad,
-                Math.cos(ang) * 1.4,
-                1.6,
-                Math.sin(ang) * 1.4,
-                0.75,
-                1.9,
-                0.85,
-                c % 2 === 0 ? 0xff6a18 : 0x261410,
-              );
-            }
+            this.burstSparks(x, gy + 0.7, z, 24, 0xff5a12, 7.2, 0.65);
+            this.burstSparks(x, gy + 0.8, z, 16, 0xffe86b, 6.2, 0.55);
+            this.trySpawnOnomatopoeia('honoo', x, gy + 2.9, z, 0.45, 1.25);
             this.onCameraShake?.(0.28);
           } else if (ev.detail === 'shiro_arrow') {
             this.burstSparks(x, y + 0.75, z, 7, 0xffe670, 4.0, 0.28);
@@ -2973,16 +4258,17 @@ export class VfxSystem {
         case 'yokai_oni_slam': {
           const gy = this.getGroundHeight(x, z);
           if (ev.detail === 'quake') {
+            this.spawnEdoExplosion(x, gy + 1.0, z, 1.7, 0xffb894, 0x382824, 3);
             this.spawnEnsoRing(x, gy + 0.14, z, 0xd9261c, 0.8, 6.2, 0.82, 2.2);
             this.spawnRing(x, gy + 0.11, z, 0x0e0b10, 0.9, 6.8, 0.86, false);
             this.spawnStarburst(x, gy + 1.0, z, 0xff6224, 0.7, 3.1, 0.30);
-            this.burstDebris(x, gy + 0.5, z, 18, 0x5c4738, 7.2, 0.85, 0.24);
-            this.burstSparks(x, gy + 0.8, z, 20, 0xff6224, 6.8, 0.48);
-            this.trySpawnOnomatopoeia('quake', x, gy + 3.0, z, 0.55, 1.25);
+            this.burstDebris(x, gy + 0.5, z, 16, 0x5c4738, 7.2, 0.85, 0.24);
+            this.burstSparks(x, gy + 0.8, z, 18, 0xff6224, 6.8, 0.48);
+            this.spawnEdoShoutWave(x, gy + 0.24, z, 'quake', 0xff6224, 1.35, 0.55);
             this.onCameraShake?.(0.38);
           } else {
+            this.spawnEdoExplosion(x, y + 0.55, z, 0.85, 0xffcba4, 0x524540, 2);
             this.burstSparks(x, y + 0.6, z, 10, 0xff6224, 4.6, 0.3);
-            this.spawnPaperCloud(x, y + 0.3, z, 0, 0.8, 0, 0.55, 0.35, 0.95, 0x524540);
           }
           break;
         }
@@ -3019,6 +4305,7 @@ export class VfxSystem {
             this.burstSparks(x, y + 0.1, z, 8, 0x26e6b8, 4.0, 0.3);
           } else {
             this.spawnSlashArc(x, y, z, 0x26e6b8, 1.2);
+            this.spawnEdoBloodSplash(x, y + 0.5, z, 0.95, true);
             this.burstSparks(x, y, z, 10, 0x26e6b8, 4.8, 0.34);
             this.burstSparks(x, y, z, 8, 0xff3030, 4.4, 0.32);
             this.burstJadeHealingMotes(x, y + 0.4, z, 5, 2.2, 0.65);
@@ -3032,7 +4319,7 @@ export class VfxSystem {
           this.spawnStarburst(x, gy + 1.5, z, 0xff7722, 0.7, 3.6, 0.35);
           this.burstSparks(x, gy + 1.2, z, 32, 0xff621a, 7.2, 0.95);
           this.burstSparks(x, gy + 1.4, z, 22, 0xffe066, 6.2, 0.85);
-          this.trySpawnOnomatopoeia('kiai', x, gy + 3.6, z, 0.2, 1.35);
+          this.spawnEdoShoutWave(x, gy + 0.28, z, 'kiai', 0xffd24a, 1.5, 0.2);
           this.onCameraShake?.(0.32);
           break;
         }
@@ -3042,7 +4329,7 @@ export class VfxSystem {
           this.spawnRing(x, gy + 0.12, z, 0xff5a1a, 0.5, 5.2, 0.95, false);
           this.burstSparks(x, gy + 1.4, z, 26, 0xffe670, 6.8, 0.9);
           this.spawnOrigamiCranes(x, gy + 1.6, z, 4, 0xffdc75);
-          this.trySpawnOnomatopoeia('kiai', x, gy + 3.4, z, 0.3, 1.2);
+          this.spawnEdoShoutWave(x, gy + 0.24, z, 'kiai', 0xffe46b, 1.35, 0.3);
           break;
         }
         case 'hero_lava_fissure': {
@@ -3052,15 +4339,17 @@ export class VfxSystem {
           const ex = Number.isFinite(parts[2]) ? parts[2]! : x;
           const ez = Number.isFinite(parts[3]) ? parts[3]! : z;
           const sgy = this.getGroundHeight(sx, sz);
+          this.spawnEdoExplosion(sx, sgy + 1.1, sz, 1.65, 0xffc896, 0x2a1c1a, 3);
           this.spawnEnsoRing(sx, sgy + 0.14, sz, 0xff3b0d, 0.6, 5.2, 0.95, 2.4);
           this.spawnStarburst(sx, sgy + 1.0, sz, 0xff7722, 0.7, 3.8, 0.34);
-          // Erupting molten magma geysers along the entire fissure line!
+          // Erupting molten magma geysers + Edo woodblock flames along the entire fissure line!
           for (let k = 0; k <= 6; k++) {
             const frac = k / 6;
             const px = sx + (ex - sx) * frac;
             const pz = sz + (ez - sz) * frac;
             const py = this.getGroundHeight(px, pz) + 0.3;
             this.burstSparks(px, py, pz, 8, k % 2 === 0 ? 0xff4c12 : 0xffcc33, 6.2, 0.72);
+            this.spawnEdoFirePlume(px, py - 0.1, pz, 0.92, 0xffffff, false);
             this.spawnPaperCloud(px, py + 0.3, pz, (Math.random() - 0.5) * 1.4, 1.8 + Math.random() * 1.2, (Math.random() - 0.5) * 1.4, 0.85, 1.8, 0.9, 0x261a18);
           }
           this.trySpawnOnomatopoeia('fissure', (sx + ex) * 0.5, this.getGroundHeight((sx + ex) * 0.5, (sz + ez) * 0.5) + 3.4, (sz + ez) * 0.5, 0.15, 1.4);
@@ -3138,13 +4427,14 @@ export class VfxSystem {
               this.spawnPaperCloud(px, py + 0.35, pz, Math.cos(ang) * 0.8, 2.1, Math.sin(ang) * 0.8, 0.9, 2.0, 0.95, 0x2a0c0a);
             }
           }
-          this.trySpawnOnomatopoeia('demon_legion', x, gy + 3.9, z, 0.2, 1.5);
+          this.spawnEdoShoutWave(x, gy + 0.28, z, 'oni', 0xff3b14, 1.85, 0.2);
           this.onCameraShake?.(0.45);
           break;
         }
         case 'hero_devour_grab': {
           const gy = this.getGroundHeight(x, z);
           this.spawnRing(x, gy + 0.12, z, 0xff3b1c, 0.35, 2.6, 0.52, false);
+          this.spawnEdoBloodSplash(x, y + 0.65, z, 1.05, true);
           this.burstSparks(x, y + 0.3, z, 14, 0xff5a22, 5.2, 0.48);
           if (ev.detail?.startsWith('cavalry:')) {
             // Frantic horse-bolt dust explosion when the rider is yanked out of the saddle!
@@ -3203,7 +4493,7 @@ export class VfxSystem {
           this.spawnRing(x, gy + 0.15, z, 0xffffff, 0.9, 13.0, 1.2, false);
           this.spawnStarburst(x, y, z, 0xfff0a0, 1.2, 5.4, 0.55);
           this.burstSparks(x, y, z, 36, 0xffe266, 7.6, 0.95);
-          this.trySpawnOnomatopoeia('solar_zenith', x, gy + 7.2, z, 0.2, 1.55);
+          this.spawnEdoShoutWave(x, gy + 0.35, z, 'taiyo', 0xffd236, 2.0, 0.2);
           this.onCameraShake?.(0.32);
           break;
         }
@@ -3226,8 +4516,10 @@ export class VfxSystem {
           const gy = this.getGroundHeight(x, z);
           this.spawnEnsoRing(x, gy + 0.14, z, 0xd91638, 0.5, 4.4, 0.9, 3.0);
           this.spawnStarburst(x, y + 0.3, z, 0xff2244, 0.6, 3.2, 0.32);
-          this.burstSparks(x, y + 0.4, z, 26, 0xe81e3c, 6.4, 0.65);
-          this.burstSparks(x, y + 0.6, z, 18, 0x4dff9e, 5.2, 0.75);
+          this.spawnEdoBloodSplash(x, y + 0.7, z, 1.45, true);
+          this.spawnSlashArc(x, y + 0.75, z, 0xff2238, 1.65);
+          this.burstSparks(x, y + 0.4, z, 22, 0xe81e3c, 6.4, 0.65);
+          this.burstSparks(x, y + 0.6, z, 16, 0x4dff9e, 5.2, 0.75);
           this.trySpawnOnomatopoeia('devour', x, y + 2.8, z, 0.2, 1.35);
           this.onCameraShake?.(0.25);
           break;
@@ -3242,12 +4534,14 @@ export class VfxSystem {
             const ang = (c / 5) * Math.PI * 2;
             this.spawnPaperCloud(x + Math.cos(ang) * 1.4, gy + 0.6, z + Math.sin(ang) * 1.4, Math.cos(ang) * 2.2, 1.9, Math.sin(ang) * 2.2, 0.65, 1.7, 0.72, 0xd8fff2);
           }
-          this.trySpawnOnomatopoeia('dragon_flight', x, gy + 4.2, z, 0.2, 1.35);
+          this.spawnEdoShoutWave(x, gy + 0.25, z, 'ryu', 0x3cf0b4, 1.45, 0.2);
           break;
         }
         case 'hero_dragon_fireball': {
+          this.spawnEdoExplosion(x, y + 0.55, z, 1.15, 0xffd699, 0x382018, 2);
+          this.spawnEdoFirePlume(x, y + 0.3, z, 0.95, 0xffffff, false);
           this.spawnStarburst(x, y, z, 0xff8818, 0.55, 2.6, 0.28);
-          this.burstSparks(x, y, z, 16, 0xffa624, 5.4, 0.45);
+          this.burstSparks(x, y, z, 14, 0xffa624, 5.4, 0.45);
           this.trySpawnOnomatopoeia('dragon_fireball', x, y + 2.4, z, 0.2, 1.25);
           break;
         }
@@ -3320,8 +4614,10 @@ export class VfxSystem {
           this.spawnRing(x, this.getGroundHeight(x, z) + 0.08, z, 0x76c7ff, 0.4, 1.6, 0.55, false);
           break;
         case 'unit_died':
-          // Iconic Ōkami / Manga Crimson Paper-Petal & Sumi-e Ink-Drop Burst
+          // Iconic Ōkami / Chanbara Crimson Brush-Splash + Ground Ink Blotch + Paper Petals & Sumi-e Ink Burst
+          this.spawnEdoBloodSplash(x, y + 0.65, z, 1.25, true);
           this.burstCrimsonPetalsAndInk(x, y + 0.65, z);
+          this.trySpawnOnomatopoeia('dosa', x, y + 2.2, z, 0.9, 0.92);
           for (let c = 0; c < 2; c++) {
             this.spawnPaperCloud(
               x + (Math.random() - 0.5) * 0.45,
@@ -3341,7 +4637,7 @@ export class VfxSystem {
           const gy = this.getGroundHeight(x, z);
           this.spawnEnsoRing(x, gy + 0.14, z, 0xffd24a, 0.8, 6.5, 0.95, 1.6);
           this.spawnOfudaBurst(x, gy + 0.7, z, 10, 2.8, 2.4, 2.8, 0xffe299);
-          this.trySpawnOnomatopoeia('kiai', x, gy + 2.8, z, 1.2, 1.1);
+          this.spawnEdoShoutWave(x, gy + 0.25, z, 'war_cry_roar', 0xffd24a, 1.45, 1.0);
           break;
         }
         case 'heal_pulse': {
@@ -3380,8 +4676,9 @@ export class VfxSystem {
         }
         case 'brush_thunder': {
           const gy = this.getGroundHeight(x, z);
-          // Jagged golden-indigo sumi-e lightning bolt + comic starburst + Ofuda + ドゴォン!!
+          // Jagged golden-indigo sumi-e lightning bolt + Edo paper-cutout blast + comic starburst + Ofuda + ドゴォン!!
           this.spawnLightningBolt(x, gy, z);
+          this.spawnEdoExplosion(x, gy + 1.25, z, 1.85, 0xd4e2ff, 0x1e2842, 3);
           this.spawnEnsoRing(x, gy + 0.14, z, 0x1a223d, 0.6, 8.2, 0.75, -2.4);
           this.spawnRing(x, gy + 0.18, z, 0xffe46b, 0.4, 7.6, 0.65, false);
           this.spawnStarburst(x, gy + 1.1, z, 0xffe875, 0.75, 3.6, 0.28);
@@ -3452,8 +4749,170 @@ export class VfxSystem {
           const gy = this.getGroundHeight(x, z);
           this.spawnEnsoRing(x, gy + 0.16, z, 0xff5a2a, 0.9, 7.6, 1.1, -2.2);
           this.burstSparks(x, gy + 1.3, z, 26, 0xff8038, 6.4, 0.78);
-          this.trySpawnOnomatopoeia('shumon_raid', x, gy + 4.2, z, 0.4, 1.38);
+          this.spawnEdoShoutWave(x, gy + 0.28, z, 'shumon_raid', 0xff5a2a, 1.6, 0.4);
           this.onCameraShake?.(0.28);
+          break;
+        }
+        case 'demon_possess': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.14, z, 0x9b1dff, 0.6, 4.8, 0.9, -2.8);
+          this.spawnRing(x, gy + 0.12, z, 0xe01838, 0.4, 4.0, 0.75, false);
+          this.burstSparks(x, y + 0.6, z, 20, 0xb84aff, 5.4, 0.62);
+          this.burstSparks(x, y + 0.6, z, 12, 0xff2244, 4.6, 0.55);
+          for (let c = 0; c < 4; c++) {
+            this.spawnPaperCloud(
+              x + (Math.random() - 0.5) * 0.8,
+              y + 0.4 + Math.random() * 0.6,
+              z + (Math.random() - 0.5) * 0.8,
+              (Math.random() - 0.5) * 1.4,
+              1.1 + Math.random() * 0.7,
+              (Math.random() - 0.5) * 1.4,
+              0.7,
+              1.65,
+              0.75,
+              0x1e0b2a,
+            );
+          }
+          this.trySpawnOnomatopoeia('demon_possess', x, y + 2.5, z, 0.2, 1.3);
+          this.onCameraShake?.(0.22);
+          break;
+        }
+        case 'demon_possess_emerge': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.15, z, 0xd91438, 0.5, 4.4, 0.85, 2.6);
+          this.spawnStarburst(x, y + 0.4, z, 0xb438ff, 0.5, 2.6, 0.34);
+          this.burstSparks(x, y + 0.4, z, 18, 0xff3048, 5.8, 0.6);
+          for (let c = 0; c < 4; c++) {
+            this.spawnPaperCloud(
+              x + (Math.random() - 0.5) * 0.7,
+              y + 0.35 + Math.random() * 0.5,
+              z + (Math.random() - 0.5) * 0.7,
+              (Math.random() - 0.5) * 1.8,
+              1.3 + Math.random() * 0.8,
+              (Math.random() - 0.5) * 1.8,
+              0.75,
+              1.8,
+              0.78,
+              0x180814,
+            );
+          }
+          this.trySpawnOnomatopoeia('demon_possess_emerge', x, y + 2.4, z, 0.2, 1.25);
+          break;
+        }
+        case 'demon_jorogumo_morph': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.15, z, 0xb81024, 0.6, 5.2, 0.92, -3.0);
+          this.spawnRing(x, gy + 0.12, z, 0x18080e, 0.5, 4.4, 0.8, false);
+          this.burstSparks(x, y + 0.6, z, 22, 0xff2840, 5.8, 0.62);
+          for (let c = 0; c < 5; c++) {
+            const ang = (c / 5) * Math.PI * 2;
+            this.spawnPaperCloud(
+              x + Math.cos(ang) * 0.6,
+              y + 0.4,
+              z + Math.sin(ang) * 0.6,
+              Math.cos(ang) * 1.8,
+              1.2,
+              Math.sin(ang) * 1.8,
+              0.75,
+              1.75,
+              0.72,
+              0x1a080e,
+            );
+          }
+          this.trySpawnOnomatopoeia('demon_jorogumo_morph', x, y + 2.8, z, 0.2, 1.35);
+          break;
+        }
+        case 'demon_jorogumo_impale': {
+          const pairs = (ev.detail ?? '').split(';').filter((s) => s.includes(','));
+          if (pairs.length > 0) {
+            for (const p of pairs) {
+              const [sx, sy, sz] = p.split(',').map(Number);
+              if (Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(sz)) {
+                this.spawnEdoBloodSplash(sx!, sy!, sz!, 1.15, true);
+                this.spawnStarburst(sx!, sy!, sz!, 0xff243c, 0.45, 2.2, 0.25);
+                this.spawnSlashArc(sx!, sy!, sz!, 0x9b24ff, 1.4);
+                this.burstSparks(sx!, sy!, sz!, 8, 0x3ee864, 4.2, 0.45);
+              }
+            }
+          } else {
+            this.spawnEdoBloodSplash(x, y, z, 1.25, true);
+            this.spawnStarburst(x, y, z, 0xff243c, 0.5, 2.4, 0.26);
+          }
+          this.trySpawnOnomatopoeia('demon_jorogumo_impale', x, y + 2.2, z, 0.3, 1.2);
+          break;
+        }
+        case 'demon_jorogumo_eat': {
+          const gy = this.getGroundHeight(x, z);
+          if (ev.detail === 'tick') {
+            this.spawnEdoBloodSplash(x, gy + 0.4, z, 0.72, false);
+            this.burstSparks(x, gy + 0.4, z, 6, 0xd81228, 3.6, 0.35);
+          } else {
+            this.spawnEdoBloodSplash(x, gy + 0.45, z, 1.45, true);
+            this.spawnRing(x, gy + 0.1, z, 0x9c0a18, 0.4, 2.8, 0.65, false);
+            this.burstSparks(x, gy + 0.45, z, 16, 0xe0162c, 5.2, 0.5);
+            this.trySpawnOnomatopoeia('demon_jorogumo_eat', x, gy + 2.4, z, 0.3, 1.28);
+          }
+          break;
+        }
+        case 'demon_poison_tick': {
+          this.burstSparks(x, y, z, 6, 0x3ee864, 3.2, 0.35);
+          this.burstSparks(x, y, z, 4, 0x9b36ff, 2.8, 0.35);
+          break;
+        }
+        case 'demon_ondeko_dance': {
+          this.burstSparks(x, y, z, 5, 0x9efcff, 2.8, 0.36);
+          this.burstSparks(x, y, z, 5, 0xff405c, 3.2, 0.38);
+          this.trySpawnOnomatopoeia('demon_ondeko_dance', x, y + 2.1, z, 1.4, 0.95);
+          break;
+        }
+        case 'demon_ondeko_spin': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.15, z, 0xffc838, 0.8, 3.4, 0.55, 4.8);
+          this.spawnRing(x, gy + 0.12, z, 0xc81438, 0.6, 3.2, 0.5, false);
+          for (let c = 0; c < 3; c++) {
+            const ang = (c / 3) * Math.PI * 2 + performance.now() * 0.001 * 4.5;
+            this.burstSparks(
+              x + Math.cos(ang) * 1.4,
+              gy + 0.75,
+              z + Math.sin(ang) * 1.4,
+              5,
+              c % 2 === 0 ? 0xffd24a : 0xe0183c,
+              4.2,
+              0.38,
+            );
+          }
+          this.trySpawnOnomatopoeia('demon_ondeko_spin', x, gy + 2.4, z, 1.5, 1.05);
+          break;
+        }
+        case 'demon_suuiba_leap': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.14, z, 0xd40c24, 0.5, 3.8, 0.55, 3.4);
+          this.burstSparks(x, gy + 0.5, z, 16, 0xff243c, 6.2, 0.48);
+          this.spawnPaperCloud(x, gy + 0.35, z, 0, 1.2, 0, 0.65, 1.5, 0.55, 0x26080c);
+          this.trySpawnOnomatopoeia('demon_suuiba_leap', x, gy + 2.4, z, 0.25, 1.22);
+          break;
+        }
+        case 'demon_suuiba_blood_nova': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.15, z, 0xb8081c, 0.6, 4.2, 0.72, 2.8);
+          this.spawnEdoExplosion(x, gy + 0.85, z, 1.15, 0xff4858, 0x24040a, 2);
+          this.spawnEdoBloodSplash(x, gy + 0.55, z, 1.55, true);
+          this.spawnStarburst(x, gy + 0.85, z, 0xff1e34, 0.65, 3.0, 0.3);
+          this.burstSparks(x, gy + 0.65, z, 20, 0xe01228, 6.2, 0.55);
+          const [sx, sy, sz] = (ev.detail ?? '').split(',').map(Number);
+          if (Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(sz)) {
+            for (let k = 0; k < 6; k++) {
+              const ang = (k / 6) * Math.PI * 2;
+              const wx = x + Math.cos(ang) * 1.6;
+              const wz = z + Math.sin(ang) * 1.6;
+              const dx = sx! - wx;
+              const dy = sy! - (gy + 0.7);
+              const dz = sz! - wz;
+              this.spawnParticle(wx, gy + 0.7, wz, dx * 2.4, dy * 2.4 + 0.8, dz * 2.4, 0.42, 0.24, 0.04, 0, 0.2, 0xff1e38);
+            }
+          }
+          this.trySpawnOnomatopoeia('demon_suuiba_blood_nova', x, gy + 2.6, z, 0.35, 1.32);
+          this.onCameraShake?.(0.24);
           break;
         }
         default:
@@ -3473,44 +4932,55 @@ export class VfxSystem {
 
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i]!;
-      if (!b.isConstructed || b.hp <= 0 || b.hp >= b.maxHp * 0.5) continue;
+      const isDemonBurn = Boolean(b.demonBurning);
+      if (b.hp <= 0 || (!isDemonBurn && (!b.isConstructed || b.hp >= b.maxHp * 0.65))) continue;
       if (isPosVisible && !isPosVisible(b.x, b.z)) continue;
 
-      const damageSeverity = 1 - b.hp / (b.maxHp * 0.5);
-      const spread = Math.max(0.8, b.radius * 0.55);
-      const count = damageSeverity > 0.5 ? 2 : 1;
+      const damageSeverity = isDemonBurn ? 1.0 : 1 - b.hp / (b.maxHp * 0.65);
+      const spread = Math.max(0.8, b.radius * (isDemonBurn ? 0.78 : 0.55));
+      const count = isDemonBurn ? 3 : damageSeverity > 0.55 ? 2 : 1;
 
       for (let k = 0; k < count; k++) {
         const fx = b.x + (Math.random() - 0.5) * spread * 2;
         const fz = b.z + (Math.random() - 0.5) * spread * 2;
-        const fy = b.y + 0.7 + Math.random() * 1.1;
+        const fy = b.y + 0.65 + Math.random() * 1.15;
+
+        // Edo Woodblock Curled Paper Flame Tongue + realistic amber sparks + Hokusai paper smoke plume
+        this.spawnEdoFirePlume(
+          fx,
+          fy - 0.15,
+          fz,
+          (isDemonBurn ? 1.15 : 0.78) + damageSeverity * 0.65,
+          isDemonBurn ? 0xff4020 : 0xffffff,
+          false,
+        );
 
         this.spawnParticle(
           fx,
           fy,
           fz,
           (Math.random() - 0.5) * 0.5,
-          1.8 + Math.random() * 1.4,
+          1.9 + Math.random() * 1.5,
           (Math.random() - 0.5) * 0.5,
           0.45 + Math.random() * 0.25,
-          0.35 + damageSeverity * 0.25,
-          0.05,
-          -0.6,
+          0.26 + damageSeverity * 0.2,
+          0.03,
+          -0.65,
           1.0,
-          Math.random() > 0.4 ? 0xff7b1c : 0xffcc33,
+          isDemonBurn ? (Math.random() > 0.4 ? 0xff3b18 : 0xffaa28) : Math.random() > 0.4 ? 0xff7b1c : 0xffcc33,
         );
 
         this.spawnPaperCloud(
           fx + (Math.random() - 0.5) * 0.3,
-          fy + 0.65,
+          fy + 0.75,
           fz + (Math.random() - 0.5) * 0.3,
           (Math.random() - 0.5) * 0.65,
           2.0 + Math.random() * 0.9,
           (Math.random() - 0.5) * 0.65,
           1.3 + Math.random() * 0.4,
           0.48,
-          1.35,
-          damageSeverity > 0.5 ? 0x4f4440 : 0x786a62,
+          isDemonBurn ? 1.75 : 1.42,
+          isDemonBurn ? 0x221818 : damageSeverity > 0.5 ? 0x3b322e : 0x786a62,
         );
       }
     }
@@ -3975,6 +5445,427 @@ export class VfxSystem {
     }
   }
 
+  private spawnEdoExplosion(
+    x: number,
+    y: number,
+    z: number,
+    scale = 1.0,
+    tintHex = 0xffffff,
+    smokeHex = 0x3b322e,
+    cardCount = 3,
+  ): void {
+    const baseYaw = this.lastCameraYaw + (Math.random() - 0.5) * 0.45;
+    for (let i = 0; i < cardCount; i++) {
+      const slot = this.edoExplosionCards[this.edoExplosionCursor]!;
+      this.edoExplosionCursor = (this.edoExplosionCursor + 1) % MAX_EXPLOSION_CARDS;
+
+      const angleStep = (i / Math.max(1, cardCount)) * Math.PI;
+      slot.active = true;
+      slot.x = x + (Math.random() - 0.5) * 0.32 * scale;
+      slot.y = y + (Math.random() - 0.5) * 0.25 * scale;
+      slot.z = z + (Math.random() - 0.5) * 0.32 * scale;
+      slot.vx = (Math.random() - 0.5) * 0.9 * scale;
+      slot.vy = (0.45 + Math.random() * 0.65) * scale;
+      slot.vz = (Math.random() - 0.5) * 0.9 * scale;
+      slot.age = 0;
+      slot.life = 0.34 + i * 0.04 + Math.random() * 0.06;
+      slot.baseScale = (1.35 + i * 0.18) * scale;
+      slot.rotX = (i === 0 ? -0.35 : (Math.random() - 0.5) * 0.72);
+      slot.rotY = baseYaw + angleStep;
+      slot.rotZ = Math.random() * Math.PI * 2;
+      slot.spinZ = (i % 2 === 0 ? 1 : -1) * (1.2 + Math.random() * 1.4);
+      slot.color.setHex(tintHex);
+    }
+
+    // Curled ukiyo-e Hokusai ink-outlined paper smoke clouds (charcoal + cream washi highlights)
+    const cloudCount = Math.min(6, Math.max(3, Math.round(2 + scale * 1.5)));
+    for (let c = 0; c < cloudCount; c++) {
+      const a = (c / cloudCount) * Math.PI * 2 + Math.random() * 0.45;
+      const spd = (1.4 + Math.random() * 1.8) * Math.min(1.6, scale);
+      this.spawnPaperCloud(
+        x + Math.cos(a) * 0.38 * scale,
+        y + 0.15 + Math.random() * 0.35 * scale,
+        z + Math.sin(a) * 0.38 * scale,
+        Math.cos(a) * spd,
+        (0.9 + Math.random() * 1.0) * Math.min(1.5, scale),
+        Math.sin(a) * spd,
+        0.85 + Math.random() * 0.35,
+        0.42 * Math.min(1.6, scale),
+        1.25 * Math.min(1.75, scale),
+        c % 3 === 0 ? 0xf5ead2 : smokeHex,
+      );
+    }
+
+    // Glowing embers + burned washi scraps
+    this.burstSparks(x, y + 0.1, z, Math.min(14, Math.round(6 + scale * 4)), 0xff9824, 5.4, 0.42);
+    this.burstDebris(x, y + 0.1, z, Math.min(8, Math.round(3 + scale * 2)), 0x1c1514, 5.2, 0.72, 0.14);
+    this.burstDebris(x, y + 0.15, z, Math.min(6, Math.round(2 + scale * 1.5)), 0xf2e4c8, 4.4, 0.85, 0.13);
+  }
+
+  private updateEdoExplosions(dt: number): void {
+    let dirty = false;
+    for (let i = 0; i < MAX_EXPLOSION_CARDS; i++) {
+      const e = this.edoExplosionCards[i]!;
+      if (!e.active) continue;
+      dirty = true;
+
+      e.age += dt;
+      if (e.age >= e.life) {
+        e.active = false;
+        this.dummy.position.set(0, -500, 0);
+        this.dummy.scale.set(0.0001, 0.0001, 0.0001);
+        this.dummy.updateMatrix();
+        this.edoExplosionMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+
+      const damp = Math.max(0, 1 - 3.6 * dt);
+      e.vx *= damp;
+      e.vy *= damp;
+      e.vz *= damp;
+      e.x += e.vx * dt;
+      e.y += e.vy * dt;
+      e.z += e.vz * dt;
+      e.rotZ += e.spinZ * dt;
+
+      const t = e.age / e.life;
+      // Elastic comic squash-stretch pop -> diorama hold -> snappy paper pop-away
+      let sx: number;
+      let sy: number;
+      if (t < 0.16) {
+        const k = t / 0.16;
+        const pop = 0.25 + 0.96 * (1 - (1 - k) * (1 - k));
+        sx = e.baseScale * pop * 1.08;
+        sy = e.baseScale * pop * 0.94;
+      } else if (t < 0.68) {
+        const k = (t - 0.16) / 0.52;
+        const settle = 1.21 - 0.16 * Math.min(1, k * 2.2);
+        sx = e.baseScale * settle;
+        sy = e.baseScale * settle;
+      } else {
+        const k = (t - 0.68) / 0.32;
+        const shrink = Math.max(0.0001, 1.05 * (1 - k * k));
+        sx = e.baseScale * shrink;
+        sy = e.baseScale * shrink;
+      }
+
+      this.dummy.position.set(e.x, e.y, e.z);
+      this.dummy.rotation.set(e.rotX, e.rotY, e.rotZ);
+      this.dummy.scale.set(sx, sy, 1);
+      this.dummy.updateMatrix();
+
+      this.edoExplosionMesh.setMatrixAt(i, this.dummy.matrix);
+      this.edoExplosionMesh.setColorAt(i, e.color);
+    }
+
+    if (dirty) {
+      this.edoExplosionMesh.instanceMatrix.needsUpdate = true;
+      if (this.edoExplosionMesh.instanceColor) {
+        this.edoExplosionMesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  private spawnEdoFirePlume(
+    x: number,
+    y: number,
+    z: number,
+    scale = 1.0,
+    tintHex = 0xffffff,
+    withSmoke = false,
+  ): void {
+    const count = scale > 1.25 ? 2 : 1;
+    for (let i = 0; i < count; i++) {
+      const slot = this.edoFlames[this.edoFlameCursor]!;
+      this.edoFlameCursor = (this.edoFlameCursor + 1) % MAX_EDO_FLAMES;
+
+      slot.active = true;
+      slot.x = x + (Math.random() - 0.5) * 0.28 * scale;
+      slot.y = y;
+      slot.z = z + (Math.random() - 0.5) * 0.28 * scale;
+      slot.vx = (Math.random() - 0.5) * 0.45;
+      slot.vy = (1.15 + Math.random() * 0.85) * Math.max(0.75, scale * 0.85);
+      slot.vz = (Math.random() - 0.5) * 0.45;
+      slot.age = 0;
+      slot.life = 0.44 + Math.random() * 0.26;
+      slot.baseWidth = (0.72 + Math.random() * 0.34) * scale;
+      slot.baseHeight = (0.95 + Math.random() * 0.42) * scale;
+      slot.phase = Math.random() * Math.PI * 2;
+      slot.swayFreq = 9.0 + Math.random() * 5.0;
+      slot.yawOffset = (Math.random() - 0.5) * 0.55;
+      slot.color.setHex(tintHex);
+    }
+
+    if (withSmoke) {
+      this.spawnPaperCloud(
+        x + (Math.random() - 0.5) * 0.25,
+        y + 0.65 * scale,
+        z + (Math.random() - 0.5) * 0.25,
+        (Math.random() - 0.5) * 0.6,
+        1.5 + Math.random() * 0.7,
+        (Math.random() - 0.5) * 0.6,
+        1.05,
+        0.38 * scale,
+        1.1 * scale,
+        0x463b36,
+      );
+    }
+  }
+
+  private updateEdoFlames(dt: number): void {
+    let dirty = false;
+    for (let i = 0; i < MAX_EDO_FLAMES; i++) {
+      const f = this.edoFlames[i]!;
+      if (!f.active) continue;
+      dirty = true;
+
+      f.age += dt;
+      if (f.age >= f.life) {
+        f.active = false;
+        this.dummy.position.set(0, -500, 0);
+        this.dummy.scale.set(0.0001, 0.0001, 0.0001);
+        this.dummy.updateMatrix();
+        this.edoFlameMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+
+      // Smooth upward drift + 15fps comic step-rise flicker
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.z += f.vz * dt;
+
+      const t = f.age / f.life;
+      const stepAge = Math.floor(f.age * 15) / 15;
+      const sway = Math.sin(stepAge * f.swayFreq + f.phase);
+      const scalePop = t < 0.15 ? 0.35 + (t / 0.15) * 0.72 : t > 0.65 ? Math.max(0.0001, 1 - (t - 0.65) / 0.35) : 1.0;
+      const w = Math.max(0.0001, f.baseWidth * scalePop * (1.0 - t * 0.22 + sway * 0.08));
+      const h = Math.max(0.0001, f.baseHeight * scalePop * (0.95 + t * 0.36 - sway * 0.06));
+
+      this.dummy.position.set(f.x, f.y, f.z);
+      this.dummy.rotation.set(-0.18, this.lastCameraYaw + f.yawOffset + sway * 0.18, sway * 0.22);
+      this.dummy.scale.set(w, h, 1);
+      this.dummy.updateMatrix();
+
+      this.edoFlameMesh.setMatrixAt(i, this.dummy.matrix);
+      this.edoFlameMesh.setColorAt(i, f.color);
+    }
+
+    if (dirty) {
+      this.edoFlameMesh.instanceMatrix.needsUpdate = true;
+      if (this.edoFlameMesh.instanceColor) {
+        this.edoFlameMesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  private spawnEdoBloodSplash(
+    x: number,
+    y: number,
+    z: number,
+    intensity = 1.0,
+    withGroundDecal = false,
+  ): void {
+    const cards = intensity >= 1.1 ? 3 : intensity >= 0.8 ? 2 : 1;
+    const baseDir = Math.random() * Math.PI * 2;
+    for (let i = 0; i < cards; i++) {
+      const slot = this.edoBloodCards[this.edoBloodCursor]!;
+      this.edoBloodCursor = (this.edoBloodCursor + 1) % MAX_EDO_BLOOD;
+
+      const ang = baseDir + (i - (cards - 1) * 0.5) * 0.95 + (Math.random() - 0.5) * 0.4;
+      const spd = (1.6 + Math.random() * 2.1) * Math.min(1.4, intensity);
+      slot.active = true;
+      slot.x = x + Math.cos(ang) * 0.16;
+      slot.y = y + (Math.random() - 0.3) * 0.2;
+      slot.z = z + Math.sin(ang) * 0.16;
+      slot.vx = Math.cos(ang) * spd;
+      slot.vy = (1.2 + Math.random() * 1.4) * Math.min(1.3, intensity);
+      slot.vz = Math.sin(ang) * spd;
+      slot.age = 0;
+      slot.life = 0.28 + Math.random() * 0.12;
+      slot.baseScale = (0.72 + Math.random() * 0.26) * Math.min(1.5, Math.max(0.65, intensity));
+      slot.rotZ = ang + (Math.random() - 0.5) * 0.6;
+      slot.yawOffset = (Math.random() - 0.5) * 0.9;
+      slot.gravity = 5.2;
+      slot.color.setHex(i === 0 ? 0xffffff : 0xebd8d8);
+    }
+
+    // Dark cinnabar & sumi-ink directional fude droplets
+    const dropCount = intensity >= 1.1 ? 7 : 4;
+    for (let d = 0; d < dropCount; d++) {
+      const a = baseDir + (Math.random() - 0.5) * 1.6;
+      const spd = (2.2 + Math.random() * 3.0) * Math.min(1.35, intensity);
+      this.spawnParticle(
+        x,
+        y,
+        z,
+        Math.cos(a) * spd,
+        1.4 + Math.random() * 2.2,
+        Math.sin(a) * spd,
+        0.34 + Math.random() * 0.18,
+        0.13,
+        0.02,
+        11.5,
+        1.4,
+        d % 3 === 0 ? 0x100a0e : 0x991218,
+      );
+    }
+
+    if (withGroundDecal) {
+      this.spawnEdoBloodDecal(x + (Math.random() - 0.5) * 0.4, z + (Math.random() - 0.5) * 0.4, 0.78 + intensity * 0.42);
+    }
+  }
+
+  private updateEdoBlood(dt: number): void {
+    let dirty = false;
+    for (let i = 0; i < MAX_EDO_BLOOD; i++) {
+      const b = this.edoBloodCards[i]!;
+      if (!b.active) continue;
+      dirty = true;
+
+      b.age += dt;
+      if (b.age >= b.life) {
+        b.active = false;
+        this.dummy.position.set(0, -500, 0);
+        this.dummy.scale.set(0.0001, 0.0001, 0.0001);
+        this.dummy.updateMatrix();
+        this.edoBloodMesh.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+
+      const damp = Math.max(0, 1 - 3.4 * dt);
+      b.vx *= damp;
+      b.vz *= damp;
+      b.vy -= b.gravity * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.z += b.vz * dt;
+
+      const t = b.age / b.life;
+      const pop = t < 0.18 ? 0.35 + (t / 0.18) * 0.85 : t > 0.6 ? Math.max(0.0001, 1.2 * (1 - (t - 0.6) / 0.4)) : 1.2;
+      const sx = b.baseScale * pop * (1 + t * 0.25);
+      const sy = b.baseScale * pop;
+
+      this.dummy.position.set(b.x, b.y, b.z);
+      this.dummy.rotation.set(-0.42, this.lastCameraYaw + b.yawOffset, b.rotZ);
+      this.dummy.scale.set(sx, sy, 1);
+      this.dummy.updateMatrix();
+
+      this.edoBloodMesh.setMatrixAt(i, this.dummy.matrix);
+      this.edoBloodMesh.setColorAt(i, b.color);
+    }
+
+    if (dirty) {
+      this.edoBloodMesh.instanceMatrix.needsUpdate = true;
+      if (this.edoBloodMesh.instanceColor) {
+        this.edoBloodMesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  private spawnEdoBloodDecal(x: number, z: number, scale = 1.0): void {
+    const slot = this.edoBloodDecals[this.edoBloodDecalCursor]!;
+    this.edoBloodDecalCursor = (this.edoBloodDecalCursor + 1) % MAX_BLOOD_DECALS;
+
+    const gy = this.getGroundHeight(x, z);
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 2.6;
+    slot.baseScale = scale * (0.85 + Math.random() * 0.35);
+    slot.mat.opacity = 0.88;
+    slot.mesh.position.set(x, gy + 0.04, z);
+    slot.mesh.rotation.y = Math.random() * Math.PI * 2;
+    slot.mesh.scale.setScalar(slot.baseScale * 0.4);
+    slot.mesh.visible = true;
+  }
+
+  private updateEdoBloodDecals(dt: number): void {
+    for (let i = 0; i < MAX_BLOOD_DECALS; i++) {
+      const d = this.edoBloodDecals[i]!;
+      if (!d.active) continue;
+
+      d.age += dt;
+      if (d.age >= d.life) {
+        d.active = false;
+        d.mesh.visible = false;
+        continue;
+      }
+
+      const t = d.age / d.life;
+      if (t < 0.05) {
+        const k = t / 0.05;
+        d.mesh.scale.setScalar(d.baseScale * (0.4 + 0.6 * k));
+      } else {
+        d.mesh.scale.setScalar(d.baseScale);
+      }
+      d.mat.opacity = t < 0.2 ? 0.88 : Math.max(0, 0.88 * (1 - (t - 0.2) / 0.8));
+    }
+  }
+
+  private spawnEdoShoutWave(
+    x: number,
+    y: number,
+    z: number,
+    kind: OnomatopoeiaKind,
+    colorHex = 0xffd24a,
+    scale = 1.0,
+    cooldown = 0.6,
+  ): void {
+    const slot = this.edoShoutRings[this.edoShoutRingCursor]!;
+    this.edoShoutRingCursor = (this.edoShoutRingCursor + 1) % MAX_SHOUT_RINGS;
+
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 0.44;
+    slot.startScale = 0.42 * scale;
+    slot.endScale = 2.35 * 0.72 * scale;
+    slot.spinSpeed = (Math.random() > 0.5 ? 1 : -1) * 2.2;
+    slot.mat.color.setHex(0xffffff);
+    slot.mat.opacity = 0.72;
+    slot.group.position.set(x, y, z);
+    slot.group.rotation.y = this.lastCameraYaw;
+    slot.groundMesh.rotation.y = Math.random() * Math.PI * 2;
+    slot.airMesh.rotation.z = (Math.random() - 0.5) * 0.5;
+    slot.group.scale.setScalar(slot.startScale);
+    slot.group.visible = true;
+
+    // Expanding sound-wave arcs (calligraphy ring + sumi-ink echo)
+    this.spawnRing(x, y + 0.06, z, colorHex, 0.45 * scale, 3.6 * scale, 0.48, false);
+    this.spawnRing(x, y + 0.04, z, 0x120c10, 0.55 * scale, 4.1 * scale, 0.54, false);
+
+    // Upgraded Edo woodblock comic cry plaque
+    this.trySpawnOnomatopoeia(
+      kind,
+      x,
+      y + 2.35 * Math.max(0.85, scale * 0.78),
+      z,
+      cooldown,
+      Math.min(1.55, Math.max(0.8, scale)),
+    );
+  }
+
+  private updateEdoShoutRings(dt: number): void {
+    for (let i = 0; i < MAX_SHOUT_RINGS; i++) {
+      const s = this.edoShoutRings[i]!;
+      if (!s.active) continue;
+
+      s.age += dt;
+      if (s.age >= s.life) {
+        s.active = false;
+        s.group.visible = false;
+        continue;
+      }
+
+      const t = s.age / s.life;
+      const easeOut = 1 - Math.pow(1 - t, 2.4);
+      const sc = s.startScale + (s.endScale - s.startScale) * easeOut;
+      s.group.scale.setScalar(sc);
+      s.group.rotation.y = this.lastCameraYaw;
+      s.groundMesh.rotation.y += s.spinSpeed * dt;
+      s.airMesh.rotation.z += s.spinSpeed * 0.65 * dt;
+      s.mat.opacity = (1 - t * t) * 0.72;
+    }
+  }
+
   private spawnOfudaBurst(
     x: number,
     y: number,
@@ -4398,16 +6289,16 @@ export class VfxSystem {
 
     slot.active = true;
     slot.age = 0;
-    slot.life = 0.75;
-    slot.baseWidth = 3.5 * scaleMult;
-    slot.baseHeight = 1.75 * scaleMult;
+    slot.life = 0.75 * 0.85;
+    slot.baseWidth = 3.5 * 0.56 * scaleMult;
+    slot.baseHeight = 1.75 * 0.56 * scaleMult;
     slot.vy = 1.45;
     slot.mat.map = this.onomatopoeiaTextures[kind];
     slot.mat.opacity = 1.0;
     slot.mat.needsUpdate = true;
     slot.sprite.position.set(
       x + (Math.random() - 0.5) * 0.9,
-      y,
+      y + 0.35,
       z + (Math.random() - 0.5) * 0.9,
     );
     slot.sprite.scale.set(slot.baseWidth * 0.3, slot.baseHeight * 0.3, 1);
@@ -4427,22 +6318,376 @@ export class VfxSystem {
       }
 
       const t = slot.age / slot.life;
-      // Juicy comic bounce scale: 0.3 -> 1.15 -> 1.0
-      let bounce: number;
-      if (t < 0.16) {
-        const k = t / 0.16;
-        bounce = 0.3 + (1.15 - 0.3) * (1 - (1 - k) * (1 - k));
-      } else if (t < 0.32) {
-        const k = (t - 0.16) / 0.16;
-        bounce = 1.15 + (1.0 - 1.15) * k;
+      // Snappy elastic comic squash-stretch pop-in: 0.25 -> 1.12 -> 0.96 -> 1.0
+      let bounceX: number;
+      let bounceY: number;
+      if (t < 0.14) {
+        const k = t / 0.14;
+        const ease = 1 - (1 - k) * (1 - k);
+        bounceX = 0.25 + (1.12 - 0.25) * ease;
+        bounceY = 0.25 + (1.06 - 0.25) * ease;
+      } else if (t < 0.28) {
+        const k = (t - 0.14) / 0.14;
+        bounceX = 1.12 + (0.96 - 1.12) * k;
+        bounceY = 1.06 + (1.02 - 1.06) * k;
+      } else if (t < 0.40) {
+        const k = (t - 0.28) / 0.12;
+        bounceX = 0.96 + (1.0 - 0.96) * k;
+        bounceY = 1.02 + (1.0 - 1.02) * k;
       } else {
-        bounce = 1.0;
+        bounceX = 1.0;
+        bounceY = 1.0;
       }
 
       slot.sprite.position.y += slot.vy * (1 - t * 0.65) * dt;
-      slot.sprite.scale.set(slot.baseWidth * bounce, slot.baseHeight * bounce, 1);
+      slot.sprite.scale.set(slot.baseWidth * bounceX, slot.baseHeight * bounceY, 1);
       slot.mat.opacity = t > 0.7 ? Math.max(0, 1 - (t - 0.7) / 0.3) : 1.0;
     }
+  }
+
+  private syncOndekoSoulDrains(
+    dt: number,
+    units: UnitEntity[],
+    isPosVisible?: (x: number, z: number) => boolean,
+  ): void {
+    this.soulDrainTime += dt;
+    const t = this.soulDrainTime;
+
+    this.ondekoById.clear();
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i]!;
+      if (u.kind === 'demon_ondeko' && u.hp > 0 && u.garrisonedInId === null) {
+        this.ondekoById.set(u.id, u);
+      }
+    }
+
+    let usedSlots = 0;
+    if (this.ondekoById.size > 0) {
+      for (let i = 0; i < units.length && usedSlots < MAX_SOUL_DRAINS; i++) {
+        const v = units[i]!;
+        if (v.hp <= 0 || v.garrisonedInId !== null) continue;
+        if ((v.danceTranceTimer ?? 0) <= 0 || v.danceDrainedById == null) continue;
+
+        const ondeko = this.ondekoById.get(v.danceDrainedById);
+        if (!ondeko) continue;
+        if (isPosVisible && !isPosVisible(v.x, v.z) && !isPosVisible(ondeko.x, ondeko.z)) continue;
+
+        const slot = this.soulDrains[usedSlots++]!;
+        slot.active = true;
+        slot.group.visible = true;
+
+        const p0x = v.x;
+        const p0y = v.y + 1.12;
+        const p0z = v.z;
+        const p3x = ondeko.x;
+        const p3y = ondeko.y + 1.25;
+        const p3z = ondeko.z;
+
+        const dx = p3x - p0x;
+        const dz = p3z - p0z;
+        const dist = Math.hypot(dx, dz);
+        const perpX = dist > 1e-4 ? -dz / dist : 1;
+        const perpZ = dist > 1e-4 ? dx / dist : 0;
+        const seed = (v.id * 1.37 + ondeko.id * 0.73) % 10.0;
+
+        const archH = 1.22 + Math.min(0.55, dist * 0.12);
+        const swirl1 = Math.sin(t * 2.7 + seed) * (0.38 + dist * 0.045);
+        const swirl2 = Math.cos(t * 2.3 + seed * 1.7) * (0.34 + dist * 0.04);
+
+        const p1x = p0x + dx * 0.32 + perpX * swirl1;
+        const p1y = p0y + archH;
+        const p1z = p0z + dz * 0.32 + perpZ * swirl1;
+
+        const p2x = p0x + dx * 0.68 - perpX * swirl2;
+        const p2y = p3y + archH * 0.85;
+        const p2z = p0z + dz * 0.68 - perpZ * swirl2;
+
+        // Layer 1: Twin Braided Helical Luminous Soul Ribbons
+        this.updateSoulRibbonGeometry(slot.strandA, p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z, t, 0, seed);
+        this.updateSoulRibbonGeometry(slot.strandB, p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z, t, Math.PI, seed);
+
+        // Layer 2: Rising Spectral Soul-Wisp Apparition (head + trailing outer veil)
+        const tLoop = (t * 0.85 + seed * 0.31) % 1.0;
+        this.evalSoulBezier(tLoop, p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z, this.soulWispPos, this.soulWispLook);
+        slot.soulHead.position.copy(this.soulWispPos);
+        slot.soulHead.lookAt(this.soulWispLook);
+        const headEnv = Math.sin(tLoop * Math.PI);
+        const headScale = 0.38 + 0.96 * headEnv;
+        slot.soulHead.scale.set(headScale, headScale, headScale * (1.0 + 0.45 * headEnv));
+        this.evalSoulGradientColor(tLoop, this.tmpColor);
+        slot.soulHeadMat.color.copy(this.tmpColor);
+        slot.soulHeadMat.opacity = 0.25 + 0.72 * headEnv;
+
+        const tVeil = (tLoop + 0.93) % 1.0;
+        this.evalSoulBezier(tVeil, p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z, this.soulWispPos, this.soulWispLook);
+        slot.soulVeil.position.copy(this.soulWispPos);
+        slot.soulVeil.lookAt(this.soulWispLook);
+        slot.soulVeil.rotateZ(t * 4.4 + seed);
+        const veilEnv = Math.sin(tVeil * Math.PI);
+        const veilScale = 0.42 + 1.05 * veilEnv;
+        slot.soulVeil.scale.set(veilScale, veilScale, veilScale * 1.18);
+        this.evalSoulGradientColor(tVeil, this.tmpColor);
+        slot.soulVeilMat.color.copy(this.tmpColor);
+        slot.soulVeilMat.opacity = 0.12 + 0.38 * veilEnv;
+
+        // Layer 3: 4 Streaming Hitodama Soul Beads
+        for (let b = 0; b < 4; b++) {
+          const u = (t * 1.45 + b * 0.25 + seed * 0.17) % 1.0;
+          this.evalSoulBezier(u, p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z, p3x, p3y, p3z, this.soulWispPos, this.soulWispLook);
+          const wobbleEnv = Math.sin(u * Math.PI);
+          const wobAng = t * 9.0 + b * 2.1 + seed;
+          const wobAmt = 0.12 * wobbleEnv;
+          const beadMesh = slot.beads[b]!;
+          beadMesh.position.set(
+            this.soulWispPos.x + perpX * Math.cos(wobAng) * wobAmt,
+            this.soulWispPos.y + Math.sin(wobAng) * wobAmt,
+            this.soulWispPos.z + perpZ * Math.cos(wobAng) * wobAmt,
+          );
+          const beadScale = 0.45 + 0.9 * wobbleEnv;
+          beadMesh.scale.setScalar(beadScale);
+          const beadMat = slot.beadMats[b]!;
+          this.evalSoulGradientColor(u, beadMat.color);
+          beadMat.opacity = 0.28 + 0.7 * wobbleEnv;
+        }
+
+        // Layer 4: Cursed Mitsudomoe Ritual Floor Seal + Rising Spirit Mist & Absorption Sparks
+        const groundH = this.getGroundHeight(v.x, v.z);
+        slot.floorSeal.position.set(v.x, groundH + 0.08, v.z);
+        slot.floorSeal.rotation.y = t * 1.85 + seed;
+        slot.floorSeal.scale.setScalar(0.92 + 0.12 * Math.sin(t * 6.0 + seed));
+        slot.floorSealMat.opacity = 0.72 + 0.22 * Math.sin(t * 5.0 + seed);
+
+        slot.emitTimer += dt;
+        if (slot.emitTimer >= 0.09) {
+          slot.emitTimer = 0;
+          // Delicate rising pale cyan-white spirit mist off victim's chest
+          const invDist = dist > 1e-4 ? 1 / dist : 0;
+          const pullVx = dx * invDist * 0.95 + (Math.random() - 0.5) * 0.55;
+          const pullVz = dz * invDist * 0.95 + (Math.random() - 0.5) * 0.55;
+          this.spawnParticle(
+            p0x + (Math.random() - 0.5) * 0.28,
+            p0y + (Math.random() - 0.5) * 0.16,
+            p0z + (Math.random() - 0.5) * 0.28,
+            pullVx,
+            1.15 + Math.random() * 0.75,
+            pullVz,
+            0.55 + Math.random() * 0.2,
+            0.11,
+            0.015,
+            -0.25,
+            1.4,
+            Math.random() < 0.55 ? 0x9efcff : 0xe8ffff,
+          );
+          // Glowing crimson-gold absorption spark swirling into Ondeko's torso
+          const ang = Math.random() * Math.PI * 2;
+          const rad = 0.35 + Math.random() * 0.32;
+          const absorb = this.spawnParticle(
+            p3x + Math.cos(ang) * rad,
+            p3y + (Math.random() - 0.5) * 0.38,
+            p3z + Math.sin(ang) * rad,
+            -Math.cos(ang) * 1.2,
+            0.35 + Math.random() * 0.5,
+            -Math.sin(ang) * 1.2,
+            0.42,
+            0.1,
+            0.01,
+            0,
+            2.1,
+            Math.random() < 0.65 ? 0xff3850 : 0xffd25a,
+          );
+          absorb.swirlCenterX = p3x;
+          absorb.swirlCenterZ = p3z;
+          absorb.swirlOmega = 6.2;
+        }
+      }
+    }
+
+    for (let i = usedSlots; i < MAX_SOUL_DRAINS; i++) {
+      const sd = this.soulDrains[i]!;
+      if (sd.active) {
+        sd.active = false;
+        sd.emitTimer = 0;
+        sd.group.visible = false;
+      }
+    }
+  }
+
+  private evalSoulBezier(
+    u: number,
+    p0x: number,
+    p0y: number,
+    p0z: number,
+    p1x: number,
+    p1y: number,
+    p1z: number,
+    p2x: number,
+    p2y: number,
+    p2z: number,
+    p3x: number,
+    p3y: number,
+    p3z: number,
+    outPos: THREE.Vector3,
+    outLookTarget: THREE.Vector3,
+  ): void {
+    const omu = 1 - u;
+    const b0 = omu * omu * omu;
+    const b1 = 3 * omu * omu * u;
+    const b2 = 3 * omu * u * u;
+    const b3 = u * u * u;
+    const px = b0 * p0x + b1 * p1x + b2 * p2x + b3 * p3x;
+    const py = b0 * p0y + b1 * p1y + b2 * p2y + b3 * p3y;
+    const pz = b0 * p0z + b1 * p1z + b2 * p2z + b3 * p3z;
+    outPos.set(px, py, pz);
+
+    const d0 = 3 * omu * omu;
+    const d1 = 6 * omu * u;
+    const d2 = 3 * u * u;
+    const tx = d0 * (p1x - p0x) + d1 * (p2x - p1x) + d2 * (p3x - p2x);
+    const ty = d0 * (p1y - p0y) + d1 * (p2y - p1y) + d2 * (p3y - p2y);
+    const tz = d0 * (p1z - p0z) + d1 * (p2z - p1z) + d2 * (p3z - p2z);
+    const tLen = Math.hypot(tx, ty, tz);
+    if (tLen > 1e-5) {
+      outLookTarget.set(px + tx / tLen, py + ty / tLen, pz + tz / tLen);
+    } else {
+      outLookTarget.set(px, py + 1, pz);
+    }
+  }
+
+  private evalSoulGradientColor(u: number, outColor: THREE.Color): void {
+    if (u < 0.22) {
+      outColor.copy(this.soulColorPale).lerp(this.soulColorCyan, u / 0.22);
+    } else if (u < 0.55) {
+      const k = (u - 0.22) / 0.33;
+      outColor.copy(this.soulColorCyan).lerp(this.soulColorViolet, k);
+      outColor.lerp(this.soulColorGold, 0.28 * Math.sin(k * Math.PI));
+    } else {
+      const k = (u - 0.55) / 0.45;
+      outColor.copy(this.soulColorViolet).lerp(this.soulColorCrimson, k);
+      outColor.lerp(this.soulColorGold, 0.22 * (1 - k));
+    }
+  }
+
+  private updateSoulRibbonGeometry(
+    ribbon: SoulDrainRibbon,
+    p0x: number,
+    p0y: number,
+    p0z: number,
+    p1x: number,
+    p1y: number,
+    p1z: number,
+    p2x: number,
+    p2y: number,
+    p2z: number,
+    p3x: number,
+    p3y: number,
+    p3z: number,
+    t: number,
+    phaseOffset: number,
+    seed: number,
+  ): void {
+    const posArr = ribbon.posArr;
+    const colArr = ribbon.colArr;
+
+    for (let s = 0; s <= SOUL_RIBBON_SEGMENTS; s++) {
+      const u = s / SOUL_RIBBON_SEGMENTS;
+      const omu = 1 - u;
+      const b0 = omu * omu * omu;
+      const b1 = 3 * omu * omu * u;
+      const b2 = 3 * omu * u * u;
+      const b3 = u * u * u;
+
+      const px = b0 * p0x + b1 * p1x + b2 * p2x + b3 * p3x;
+      const py = b0 * p0y + b1 * p1y + b2 * p2y + b3 * p3y;
+      const pz = b0 * p0z + b1 * p1z + b2 * p2z + b3 * p3z;
+
+      const d0 = 3 * omu * omu;
+      const d1 = 6 * omu * u;
+      const d2 = 3 * u * u;
+      let tx = d0 * (p1x - p0x) + d1 * (p2x - p1x) + d2 * (p3x - p2x);
+      let ty = d0 * (p1y - p0y) + d1 * (p2y - p1y) + d2 * (p3y - p2y);
+      let tz = d0 * (p1z - p0z) + d1 * (p2z - p1z) + d2 * (p3z - p2z);
+      const tLen = Math.hypot(tx, ty, tz);
+      if (tLen > 1e-5) {
+        tx /= tLen;
+        ty /= tLen;
+        tz /= tLen;
+      } else {
+        tx = 0;
+        ty = 1;
+        tz = 0;
+      }
+
+      // Orthonormal frame (right, up) around tangent T
+      let rx: number;
+      let ry: number;
+      let rz: number;
+      if (Math.abs(ty) > 0.96) {
+        // cross(T, (1, 0, 0)) = (0, tz, -ty)
+        rx = 0;
+        ry = tz;
+        rz = -ty;
+      } else {
+        // cross(T, (0, 1, 0)) = (-tz, 0, tx)
+        rx = -tz;
+        ry = 0;
+        rz = tx;
+      }
+      const rLen = Math.hypot(rx, ry, rz) || 1;
+      rx /= rLen;
+      ry /= rLen;
+      rz /= rLen;
+
+      // up = cross(right, T)
+      const ux = ry * tz - rz * ty;
+      const uy = rz * tx - rx * tz;
+      const uz = rx * ty - ry * tx;
+
+      const phase = t * 9.5 - u * 10.0 + phaseOffset + seed * 2.1;
+      const helixEnv = Math.sin(u * Math.PI);
+      const helixR = 0.032 + 0.18 * helixEnv;
+      const cs = Math.cos(phase);
+      const sn = Math.sin(phase);
+
+      const cx = px + (rx * cs + ux * sn) * helixR;
+      const cy = py + (ry * cs + uy * sn) * helixR;
+      const cz = pz + (rz * cs + uz * sn) * helixR;
+
+      const twistAng = phase * 0.5 + 0.85;
+      const tc = Math.cos(twistAng);
+      const ts = Math.sin(twistAng);
+      const wx = rx * tc + ux * ts;
+      const wy = ry * tc + uy * ts;
+      const wz = rz * tc + uz * ts;
+
+      const pulse = 0.78 + 0.28 * Math.sin(u * 12.0 - t * 11.0 + phaseOffset);
+      const halfW = (0.036 + 0.085 * helixEnv) * pulse;
+
+      const vBase = s * 6;
+      posArr[vBase] = cx - wx * halfW;
+      posArr[vBase + 1] = cy - wy * halfW;
+      posArr[vBase + 2] = cz - wz * halfW;
+      posArr[vBase + 3] = cx + wx * halfW;
+      posArr[vBase + 4] = cy + wy * halfW;
+      posArr[vBase + 5] = cz + wz * halfW;
+
+      this.evalSoulGradientColor(u, this.tmpColor);
+      const tipFade = 0.22 + 0.78 * Math.pow(Math.max(0, helixEnv), 0.45);
+      const flowShimmer = 0.82 + 0.25 * Math.sin(u * 16.0 - t * 12.0 + phaseOffset);
+      const bright = tipFade * flowShimmer;
+      const r = Math.min(1, this.tmpColor.r * bright);
+      const g = Math.min(1, this.tmpColor.g * bright);
+      const b = Math.min(1, this.tmpColor.b * bright);
+
+      colArr[vBase] = r;
+      colArr[vBase + 1] = g;
+      colArr[vBase + 2] = b;
+      colArr[vBase + 3] = r;
+      colArr[vBase + 4] = g;
+      colArr[vBase + 5] = b;
+    }
+
+    (ribbon.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (ribbon.geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
   }
 
   public clear(): void {
@@ -4462,6 +6707,33 @@ export class VfxSystem {
       this.paperCloudMesh.setMatrixAt(i, this.dummy.matrix);
     }
     this.paperCloudMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < MAX_EXPLOSION_CARDS; i++) {
+      this.edoExplosionCards[i]!.active = false;
+      this.edoExplosionMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.edoExplosionMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < MAX_EDO_FLAMES; i++) {
+      this.edoFlames[i]!.active = false;
+      this.edoFlameMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.edoFlameMesh.instanceMatrix.needsUpdate = true;
+
+    for (let i = 0; i < MAX_EDO_BLOOD; i++) {
+      this.edoBloodCards[i]!.active = false;
+      this.edoBloodMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.edoBloodMesh.instanceMatrix.needsUpdate = true;
+
+    for (const d of this.edoBloodDecals) {
+      d.active = false;
+      d.mesh.visible = false;
+    }
+    for (const sr of this.edoShoutRings) {
+      sr.active = false;
+      sr.group.visible = false;
+    }
 
     for (let i = 0; i < MAX_OFUDA; i++) {
       this.ofudaSlots[i]!.active = false;
@@ -4513,7 +6785,6 @@ export class VfxSystem {
       svis.coreMat.dispose();
       svis.coronaMat.dispose();
       svis.groundGlowMat.dispose();
-      (svis.flareRingA.material as THREE.Material).dispose();
     }
     this.solarSunVisuals.clear();
 
@@ -4523,6 +6794,14 @@ export class VfxSystem {
       b.outerMat.dispose();
     }
     this.solarBeams.length = 0;
+
+    for (let i = 0; i < MAX_SOUL_DRAINS; i++) {
+      const sd = this.soulDrains[i]!;
+      sd.active = false;
+      sd.emitTimer = 0;
+      sd.group.visible = false;
+    }
+    this.ondekoById.clear();
   }
 
   private syncSolarSuns(
@@ -4631,7 +6910,6 @@ export class VfxSystem {
         vis.coreMat.dispose();
         vis.coronaMat.dispose();
         vis.groundGlowMat.dispose();
-        (vis.flareRingA.material as THREE.Material).dispose();
         this.solarSunVisuals.delete(id);
       }
     }
@@ -4650,6 +6928,21 @@ export class VfxSystem {
       this.sharedSunGroundGeo = new THREE.CircleGeometry(7.2, 28);
       this.sharedSunRayFillMat = new THREE.MeshBasicMaterial({ color: 0xffc824 });
       this.sharedSunRayInkMat = new THREE.MeshBasicMaterial({ color: 0x160c06, side: THREE.BackSide });
+      this.sharedSunFlareMat = new THREE.MeshBasicMaterial({
+        color: 0xffd244,
+        transparent: true,
+        opacity: 0.52,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.sharedSunGroundMat = new THREE.MeshBasicMaterial({
+        color: 0xffcb3c,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
     }
 
     // Fast 2-octave boiling solar photosphere shader (instant compile, zero hitch, crisp boiling plasma!)
@@ -4784,27 +7077,13 @@ export class VfxSystem {
     raysGroup.add(raysCrown2);
     group.add(raysGroup);
 
-    // Swirling solar prominence ring
-    const flareMatA = new THREE.MeshBasicMaterial({
-      color: 0xffd244,
-      transparent: true,
-      opacity: 0.52,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const flareRingA = new THREE.Mesh(this.sharedSunRingGeo!, flareMatA);
+    // Swirling solar prominence ring (uses shared cached material)
+    const flareRingA = new THREE.Mesh(this.sharedSunRingGeo!, this.sharedSunFlareMat!);
     flareRingA.rotation.x = 0.95;
     group.add(flareRingA);
 
-    // ZERO-FREEZE Additive Golden Ground Light Disc (illuminates battlefield beneath Sun without PointLight recompile!)
-    const groundGlowMat = new THREE.MeshBasicMaterial({
-      color: 0xffcb3c,
-      transparent: true,
-      opacity: 0.34,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
+    // ZERO-FREEZE Additive Golden Ground Light Disc (cloned from shared material for per-sun fade)
+    const groundGlowMat = this.sharedSunGroundMat!.clone();
     const groundGlow = new THREE.Mesh(this.sharedSunGroundGeo!, groundGlowMat);
     groundGlow.rotation.x = -Math.PI / 2;
     group.add(groundGlow);
@@ -4829,10 +7108,6 @@ export class VfxSystem {
       b.age += dt;
       if (b.age >= b.life) {
         this.solarBeamGroup.remove(b.group);
-        b.group.traverse((obj) => {
-          const m = obj as THREE.Mesh;
-          if (m.isMesh) m.geometry.dispose();
-        });
         b.coreMat.dispose();
         b.outerMat.dispose();
         this.solarBeams.splice(i, 1);
@@ -4877,41 +7152,40 @@ export class VfxSystem {
 
       if (visible && fade > 0.15) {
         vis.emberTimer += dt;
-        while (vis.emberTimer >= 0.045) {
-          vis.emberTimer -= 0.045;
+        while (vis.emberTimer >= 0.055) {
+          vis.emberTimer -= 0.055;
           const t = Math.random() * grow;
           const px = f.startX + (f.endX - f.startX) * t + (Math.random() - 0.5) * f.width * 0.45;
           const pz = f.startZ + (f.endZ - f.startZ) * t + (Math.random() - 0.5) * f.width * 0.45;
-          const py = this.getGroundHeight(px, pz) + 0.12;
-          // Rising molten embers & fire tongues
+          const py = this.getGroundHeight(px, pz) + 0.10;
+          // Edo woodblock curled flame tongues + rising molten embers + curled paper smoke
+          this.spawnEdoFirePlume(px, py, pz, 0.78 * fade + 0.2, 0xffffff, false);
           this.spawnParticle(
             px,
-            py,
+            py + 0.05,
             pz,
             (Math.random() - 0.5) * 0.85,
             1.9 + Math.random() * 1.8,
             (Math.random() - 0.5) * 0.85,
             0.52,
-            0.34,
+            0.30,
             0.03,
             -0.3,
             0.7,
             Math.random() > 0.35 ? 0xff5212 : 0xffd23a,
           );
-          if (Math.random() < 0.28) {
-            this.spawnParticle(
+          if (Math.random() < 0.32) {
+            this.spawnPaperCloud(
               px,
-              py + 0.2,
+              py + 0.35,
               pz,
               (Math.random() - 0.5) * 0.5,
-              1.3 + Math.random() * 0.8,
+              1.4 + Math.random() * 0.7,
               (Math.random() - 0.5) * 0.5,
-              0.75,
-              0.42,
-              0.85,
-              -0.15,
-              1.2,
-              0x1d161a,
+              0.82,
+              0.36,
+              0.92,
+              0x2b2022,
             );
           }
         }
@@ -5076,6 +7350,31 @@ export class VfxSystem {
     (this.paperCloudMesh.material as THREE.Material).dispose();
     this.paperCloudTex.dispose();
 
+    this.edoExplosionMesh.geometry.dispose();
+    (this.edoExplosionMesh.material as THREE.Material).dispose();
+    this.edoExplosionTex.dispose();
+
+    this.edoFlameMesh.geometry.dispose();
+    (this.edoFlameMesh.material as THREE.Material).dispose();
+    this.edoFlameTex.dispose();
+
+    this.edoBloodMesh.geometry.dispose();
+    (this.edoBloodMesh.material as THREE.Material).dispose();
+    this.edoBloodTex.dispose();
+
+    for (const d of this.edoBloodDecals) {
+      d.mat.dispose();
+    }
+    this.edoBloodDecalGeo.dispose();
+    this.edoBloodDecalTex.dispose();
+
+    for (const sr of this.edoShoutRings) {
+      sr.mat.dispose();
+    }
+    this.edoShoutGroundGeo.dispose();
+    this.edoShoutAirGeo.dispose();
+    this.edoShoutRingTex.dispose();
+
     this.ofudaMesh.geometry.dispose();
     (this.ofudaMesh.material as THREE.Material).dispose();
     this.ofudaTex.dispose();
@@ -5164,5 +7463,60 @@ export class VfxSystem {
     this.kappaWaterCoreMat.dispose();
     this.kappaWaterRingGeo.dispose();
     this.kappaWaterRingMat.dispose();
+    this.spearShaftGeo.dispose();
+    this.spearShaftMat.dispose();
+    this.spearHeadGeo.dispose();
+    this.spearHeadMat.dispose();
+    this.spearTasselGeo.dispose();
+    this.spearTasselMat.dispose();
+    this.solarOrbCoreGeo.dispose();
+    this.solarOrbCoreMat.dispose();
+    this.solarOrbRayGeo.dispose();
+    this.solarOrbRayMat.dispose();
+    this.sharedBeamCoreGeo.dispose();
+    this.sharedBeamOuterGeo.dispose();
+    this.sharedBeamAdditiveMat.dispose();
+
+    this.sharedFireballCoreGeo?.dispose();
+    this.sharedFireballShellGeo?.dispose();
+    this.sharedFireballRingGeo?.dispose();
+    this.sharedFireballCoreMat?.dispose();
+    this.sharedFireballShellMat?.dispose();
+    this.sharedFireballRingMat?.dispose();
+
+    this.sharedSunCoreGeo?.dispose();
+    this.sharedSunCoronaGeo?.dispose();
+    this.sharedSunRayLongGeo?.dispose();
+    this.sharedSunRayShortGeo?.dispose();
+    this.sharedSunRingGeo?.dispose();
+    this.sharedSunGroundGeo?.dispose();
+    this.sharedSunRayFillMat?.dispose();
+    this.sharedSunRayInkMat?.dispose();
+    this.sharedSunFlareMat?.dispose();
+    this.sharedSunGroundMat?.dispose();
+
+    for (let i = 0; i < MAX_SOUL_DRAINS; i++) {
+      const sd = this.soulDrains[i]!;
+      sd.strandA.geo.dispose();
+      sd.strandA.mat.dispose();
+      sd.strandB.geo.dispose();
+      sd.strandB.mat.dispose();
+      sd.soulHeadMat.dispose();
+      sd.soulVeilMat.dispose();
+      for (let b = 0; b < sd.beadMats.length; b++) {
+        sd.beadMats[b]!.dispose();
+      }
+      sd.floorSealMat.dispose();
+    }
+    this.sharedSoulRibbonMat.dispose();
+    this.sharedSoulHeadMat.dispose();
+    this.sharedSoulVeilMat.dispose();
+    this.sharedSoulBeadMat.dispose();
+    this.sharedFloorSealMat.dispose();
+    this.soulHeadGeo.dispose();
+    this.soulVeilGeo.dispose();
+    this.soulBeadGeo.dispose();
+    this.mitsudomoeGeo.dispose();
+    this.mitsudomoeTex.dispose();
   }
 }

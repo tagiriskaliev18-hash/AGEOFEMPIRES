@@ -81,7 +81,7 @@ export class CameraController {
   constructor(options: CameraControllerOptions) {
     this.canvas = options.canvas;
     this.getGroundHeight = options.getGroundHeight ?? (() => 1.8);
-    this.worldHalf = options.worldHalf ?? 126;
+    this.worldHalf = options.worldHalf ?? 150;
     this.edgeScrollEnabled = options.edgeScrollEnabled ?? true;
 
     const aspect = Math.max(1, this.canvas.clientWidth) / Math.max(1, this.canvas.clientHeight);

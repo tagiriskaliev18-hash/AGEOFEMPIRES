@@ -4,14 +4,15 @@ export type Age = 1 | 2 | 3 | 4;
 
 export type PlayableTeamId = 0 | 1 | 2 | 3 | 4;
 
-/** 0..4 = Playable Clans (2-5 players), 5 = Edoia Pacifists (Sunmo Shield), 6 = Shumon Nomads & Bandits, 7 = Quest Samurai & Wife */
-export type TeamId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+/** 0..4 = Playable Clans (2-5 players), 5 = Edoia Pacifists (Sunmo Shield), 6 = Shumon Nomads & Bandits, 7 = Quest Samurai & Wife, 8 = Peaceful Valley Peasants */
+export type TeamId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
 export type PlayerCount = 2 | 3 | 4 | 5;
 
 export const NEUTRAL_TEAM_EDOIA: TeamId = 5;
 export const NEUTRAL_TEAM_SHUMON: TeamId = 6;
 export const NEUTRAL_TEAM_QUEST: TeamId = 7;
+export const NEUTRAL_TEAM_PEASANTS: TeamId = 8;
 
 export function isPlayableTeam(team: TeamId): team is PlayableTeamId {
   return team >= 0 && team <= 4;
@@ -51,13 +52,18 @@ export type UnitKind =
   | 'hero_onijutsu'
   | 'hero_dzumamoto'
   | 'hero_shiro'
+  | 'demon_akuryo'
+  | 'demon_jorogumo'
+  | 'demon_ondeko'
+  | 'demon_suuiba'
   | 'kansai_dragon'
   | 'terracotta_warrior'
   | 'quest_samurai'
   | 'quest_wife'
   | 'bandit_raider'
   | 'edoia_villager'
-  | 'shumon_rider';
+  | 'shumon_rider'
+  | 'peaceful_peasant';
 
 export type BuildingKind =
   | 'town_center'
@@ -74,8 +80,10 @@ export type BuildingKind =
   | 'market'
   | 'watch_tower'
   | 'wall'
+  | 'gate'
   | 'castle'
-  | 'hero_altar';
+  | 'hero_altar'
+  | 'demon_barracks';
 
 export type BuildingModelKey =
   | 'tc'
@@ -92,8 +100,10 @@ export type BuildingModelKey =
   | 'market'
   | 'tower'
   | 'wall'
+  | 'gate'
   | 'castle'
-  | 'hero_altar';
+  | 'hero_altar'
+  | 'demon_barracks';
 
 export type NatureKind =
   | 'tree_sakura'
@@ -160,6 +170,10 @@ export type UnitAnimState =
   | 'Emerge'
   | 'Statue'
   | 'Awaken'
+  | 'Transform'
+  | 'Eat'
+  | 'DanceSpin'
+  | 'Leap'
   | 'Death';
 
 export type UnitStance = 'aggressive' | 'defensive' | 'stand_ground';
@@ -174,7 +188,8 @@ export type UnitArmorClass =
   | 'villager'
   | 'hero'
   | 'monk'
-  | 'gunpowder';
+  | 'gunpowder'
+  | 'demon';
 
 export type BonusTarget = UnitArmorClass | 'building' | 'ashigaru';
 
@@ -252,7 +267,10 @@ export type TechId =
   | 'wall_shogun_bastion'
   | 'stone_base'
   | 'castle_archers'
-  | 'castle_siege_engineers';
+  | 'castle_siege_engineers'
+  | 'hero_vitality_1'
+  | 'hero_mastery_1'
+  | 'hero_ascension_2';
 
 export type AgeTechId = 'age_heian' | 'age_kamakura' | 'age_sengoku';
 
@@ -400,6 +418,45 @@ export interface UnitEntity {
   shiroDismountedTimer?: number;
   /** On separately spawned kansai_dragon: owning hero_shiro unit ID */
   dragonOwnerHeroId?: number | null;
+  /** Home anchor & panic flee timer for peaceful valley peasants (NEUTRAL_TEAM_PEASANTS) */
+  homePos?: Vec2;
+  hurtTimer?: number;
+  /** Demon Akuryo 1-time possession & survival state */
+  possessionUsed?: boolean;
+  possessedByTeam?: TeamId;
+  possessedOriginalTeam?: TeamId;
+  possessedSpiritHp?: number;
+  possessedTimer?: number;
+  /** Demon Jorogumo maiden <-> spider metamorphosis, Eat & venom DoT */
+  jorogumoMutated?: boolean;
+  jorogumoMorphTimer?: number;
+  jorogumoEatTimer?: number;
+  jorogumoCombatCooldown?: number;
+  jorogumoEatVfxTick?: number;
+  poisonTimer?: number;
+  poisonDps?: number;
+  poisonSourceTeam?: TeamId;
+  poisonTickTimer?: number;
+  /** Demon Ondeko cursed dance soul-drain & spinning AoE */
+  danceTranceTimer?: number;
+  danceDrainedById?: number;
+  ondekoSpinning?: boolean;
+  ondekoSpinTick?: number;
+  ondekoDrainTick?: number;
+  ondekoDanceVfxTick?: number;
+  /** Demon Suuiba backline predator leap & blood magic */
+  suuibaLeapCooldown?: number;
+  suuibaLeapTimer?: number;
+  suuibaLeapDuration?: number;
+  suuibaLeapStartX?: number;
+  suuibaLeapStartZ?: number;
+  suuibaLeapEndX?: number;
+  suuibaLeapEndZ?: number;
+  /** Tactical Shumon Nomad raider AI tracking */
+  shumonRaidTeam?: TeamId;
+  shumonStuckTimer?: number;
+  shumonLastX?: number;
+  shumonLastZ?: number;
 }
 
 export interface SolarSunEntity {
@@ -459,6 +516,11 @@ export interface BuildingEntity {
   controlGroup: number | null;
   /** Remaining food for rice paddies / farms */
   foodRemaining?: number;
+  /** True when Demon Barracks Dark Covenant ignites & burns down this shrine */
+  demonBurning?: boolean;
+  /** Castle Gate manual lock state & animated door open progress (0..1) */
+  gateLocked?: boolean;
+  gateOpenProgress?: number;
 }
 
 export interface ResourceNode {
@@ -610,7 +672,18 @@ export type SimEventType =
   | 'sunmo_gift'
   | 'shinobi_stealth'
   | 'farm_occupied'
-  | 'karma_shift';
+  | 'karma_shift'
+  | 'peasant_plunder'
+  | 'demon_possess'
+  | 'demon_possess_emerge'
+  | 'demon_jorogumo_morph'
+  | 'demon_jorogumo_impale'
+  | 'demon_jorogumo_eat'
+  | 'demon_poison_tick'
+  | 'demon_ondeko_dance'
+  | 'demon_ondeko_spin'
+  | 'demon_suuiba_leap'
+  | 'demon_suuiba_blood_nova';
 
 export interface SimEvent {
   type: SimEventType;
@@ -642,6 +715,8 @@ export interface PlayerState {
   /** Unlocked by completing the Edoia Tribe quest (destroying Shumon Nomads): 30s Global Ceasefire, 180s CD */
   sunmoGiftUnlocked?: boolean;
   sunmoGiftCooldown?: number;
+  /** Cooldown (seconds) for praying to Goddess Kitsune at the Hero Altar */
+  altarPrayerCooldown?: number;
   /** Opposing Karma Scale: -500 (Demon Oni 500) .. 0 .. +500 (Goddess Kitsune 500) */
   alignment: number;
   kitsuneGrantedTiers: number[];
@@ -709,13 +784,38 @@ export interface EdoiaQuestState {
   nextRaidTime: number;
 }
 
+export interface PeasantQuestState {
+  id: number;
+  settlementName: string;
+  x: number;
+  z: number;
+  kind: 'donate' | 'hunt';
+  status: 'available' | 'active' | 'completed' | 'failed';
+  requestWood?: number;
+  requestFood?: number;
+  requestStone?: number;
+  rewardKind: 'join_villagers' | 'gift_army' | 'gift_resources';
+  rewardLabel: string;
+  title: string;
+  description: string;
+  peasantUnitIds: number[];
+  buildingIds: number[];
+  predatorAnimalIds: number[];
+  acceptedByTeam?: TeamId;
+  declineCooldown?: number;
+}
+
 export interface QuestDialogPrompt {
   id: number;
   speaker: string;
   title: string;
   text: string;
-  questKind: 'samurai' | 'edoia' | 'shumon' | 'sunmo';
+  questKind: 'samurai' | 'edoia' | 'shumon' | 'sunmo' | 'peasant';
   targetPos?: Vec2;
+  peasantQuestId?: number;
+  acceptLabel?: string;
+  canAccept?: boolean;
+  declineLabel?: string;
 }
 
 export type FogState = 0 | 1 | 2; // 0 = unexplored, 1 = explored/shroud, 2 = visible
@@ -739,6 +839,7 @@ export interface SimSnapshot {
   solarSuns: SolarSunEntity[];
   samuraiQuest: SamuraiQuestState;
   edoiaQuest: EdoiaQuestState;
+  peasantQuests: PeasantQuestState[];
   /** Active Gift of Sunmo global ceasefire timer (0..30s): nobody on map can attack units/buildings except hunting animals! */
   sunmoPeaceTimer: number;
   sunmoPeaceCasterTeam: TeamId | null;

@@ -62,7 +62,7 @@ export interface PickResult {
 }
 
 export interface HoverTarget {
-  type: 'unit' | 'building';
+  type: 'unit' | 'building' | 'resource';
   id: number;
 }
 
@@ -164,11 +164,23 @@ interface UnitVisual {
   horseHidden?: boolean;
   /** Shiro & Dragon Kansai flight altitude lerp and rider/dragon separation mesh groups */
   flightAlt: number;
+  dragonBank?: number;
+  dragonPitch?: number;
+  prevYaw?: number;
+  prevAlt?: number;
   kansaiMeshes?: THREE.Object3D[];
   shiroRiderMeshes?: THREE.Object3D[];
   dragonRegaliaGroup?: THREE.Object3D;
   /** Ozutsu realistic 3-phase artillery firing, muzzle recoil & roll-back physics timer */
   siegeFireElapsed?: number;
+  /** Jorogumo maiden <-> spider metamorphosis node caches & blend */
+  maidenSkirtNodes?: THREE.Object3D[];
+  spiderPartNodes?: THREE.Object3D[];
+  jorogumoVisualMorph?: number;
+  /** Ondeko whirlwind dance spin yaw accumulator */
+  ondekoSpinAngle?: number;
+  /** Akuryo haunting crimson-ash spirit wisp trail timer */
+  akuryoWispTimer?: number;
 }
 
 interface BuildingVisual {
@@ -201,6 +213,8 @@ interface BuildingVisual {
   rallyFlag: THREE.Mesh;
   rallyLine: THREE.Line;
   smokeTimer: number;
+  gateDoorL?: THREE.Object3D;
+  gateDoorR?: THREE.Object3D;
 }
 
 interface ResourceBatch {
@@ -210,6 +224,7 @@ interface ResourceBatch {
     outlineMesh?: THREE.InstancedMesh;
     localMatrix: THREE.Matrix4;
     isCanopy: boolean;
+    baseColors: Float32Array;
   }>;
   instanceIds: number[];
 }
@@ -222,7 +237,28 @@ interface ResourceSlot {
   baseMatrix: THREE.Matrix4;
   visibleInMesh: boolean;
   depleted: boolean;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  highlightR: number;
+  highlightG: number;
+  highlightB: number;
 }
+
+interface ResourceHighlightVisual {
+  group: THREE.Group;
+  innerRing: THREE.Mesh;
+  innerMat: THREE.MeshBasicMaterial;
+  outerRing: THREE.Mesh;
+  outerMat: THREE.MeshBasicMaterial;
+  beacon: THREE.Mesh;
+  beaconMat: THREE.MeshBasicMaterial;
+}
+
+const RESOURCE_HIGHLIGHT_POOL_SIZE = 12;
+const RESOURCE_COMMAND_FLASH_DUR = 1.65;
+const BUILDING_COMMAND_FLASH_DUR = 1.25;
 
 interface FoliageChunkEntry {
   mesh: THREE.InstancedMesh;
@@ -364,6 +400,10 @@ const UNIT_ANIM_FALLBACKS: Record<UnitAnimState, UnitAnimState[]> = {
   Emerge: ['Emerge', 'Statue', 'Idle'],
   Statue: ['Statue', 'Idle'],
   Awaken: ['Awaken', 'Idle'],
+  Transform: ['Transform', 'CastSlam', 'Attack', 'Idle'],
+  Eat: ['Eat', 'CastDevour', 'Attack', 'Idle'],
+  DanceSpin: ['DanceSpin', 'Attack', 'Run', 'Idle'],
+  Leap: ['Leap', 'Run', 'Attack', 'Idle'],
   Death: ['Death'],
 };
 
@@ -376,7 +416,7 @@ const ANIMAL_ANIM_FALLBACKS: Record<AnimalAnimState, AnimalAnimState[]> = {
 };
 
 const MAX_CONTACT_SHADOWS = 512;
-const SHADOW_FRUSTUM_HALF = 34;
+const SHADOW_FRUSTUM_HALF = 56;
 const SAKURA_PETAL_COUNT = 240;
 const SAKURA_BOX_SPAN = 76;
 
@@ -391,6 +431,37 @@ function isTreeResourceKind(kind: ResourceNode['kind']): kind is TreeResourceKin
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Analytical ray-sphere intersection returning the closest positive ray distance `t`, or `-1` on miss.
+ * Assumes `dir` is unit-length (as guaranteed by `THREE.Raycaster.setFromCamera`). Zero allocations.
+ */
+function intersectRaySphereT(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  radius: number,
+): number {
+  const mx = ox - cx;
+  const my = oy - cy;
+  const mz = oz - cz;
+  const c = mx * mx + my * my + mz * mz - radius * radius;
+  const b = mx * dx + my * dy + mz * dz;
+  if (c > 0 && b >= 0) return -1;
+  const disc = b * b - c;
+  if (disc < 0) return -1;
+  const sqrtDisc = Math.sqrt(disc);
+  const t0 = -b - sqrtDisc;
+  if (t0 > 0) return t0;
+  const t1 = -b + sqrtDisc;
+  return t1 > 0 ? (c <= 0 ? 0.001 : t1) : -1;
 }
 
 function hashId(id: number, salt: number): number {
@@ -701,6 +772,27 @@ const NOOP_INDICATOR_RAYCAST = (): void => {};
 const ALLY_GOLD_COLOR = new THREE.Color(0xffe166);
 const ALLY_JADE_COLOR = new THREE.Color(0x68f59a);
 
+function createResourceBeaconTexture(): THREE.CanvasTexture {
+  const width = 16;
+  const height = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, height, 0, 0);
+  grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  grad.addColorStop(0.14, 'rgba(255, 255, 255, 0.85)');
+  grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.36)');
+  grad.addColorStop(0.82, 'rgba(255, 255, 255, 0.08)');
+  grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * Generates a 256x256 hand-painted Japanese calligraphic Ensō (円相) brush circle.
  * Uses pure white/bright ivory strokes with a crisp dark sumi-e outer shadow border
@@ -945,8 +1037,9 @@ export class WorldRenderer {
   public readonly vfx: VfxSystem;
 
   private readonly sunLight: THREE.DirectionalLight;
-  // 36 deg golden-hour sun elevation
-  private readonly sunDirection = new THREE.Vector3(0.6375, 0.5878, 0.4981).normalize();
+  private readonly fillLight: THREE.DirectionalLight;
+  // ~55 deg realistic afternoon sun elevation -> compact natural shadows
+  private readonly sunDirection = new THREE.Vector3(0.52, 0.82, 0.40).normalize();
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly nightLanternLights: THREE.PointLight[] = [];
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
@@ -960,7 +1053,7 @@ export class WorldRenderer {
     uSunsetWeight: { value: 0 },
     uNightWeight: { value: 0 },
     uKyokuPulse: { value: 0 },
-    uSunDir: { value: new THREE.Vector3(0.6375, 0.5878, 0.4981).normalize() },
+    uSunDir: { value: new THREE.Vector3(0.52, 0.82, 0.40).normalize() },
     uKyokuDir: { value: new THREE.Vector3(-0.94, 0.078, -0.32).normalize() },
     uMoonDir: { value: new THREE.Vector3(-0.34, 0.145, -0.93).normalize() },
     uHorizonFogColor: { value: new THREE.Color(0xe6dcc4) },
@@ -978,7 +1071,7 @@ export class WorldRenderer {
   private readonly fogColorTarget = new THREE.Color(0xe6dcc4);
   private fogDensityTarget = 0.0026;
 
-  private shadowMapRes = 1280;
+  private shadowMapRes = 2048;
   private lastShadowCamX = 1e9;
   private lastShadowCamZ = 1e9;
   private shadowFrameSkip = 0;
@@ -1029,6 +1122,8 @@ export class WorldRenderer {
     { t: number; dur: number; isMine: boolean; dirAngle: number }
   >();
   private selectedAnimalId: number | null = null;
+  private selectedResourceId: number | null = null;
+  private hasVillagerSelected = false;
   private localTeam: TeamId = 0;
 
   // Goddess Sunmo Protective Dome Shield over Edoia City + Floating Quest Beacons
@@ -1045,6 +1140,18 @@ export class WorldRenderer {
   public setSelectedAnimalId(id: number | null): void {
     this.selectedAnimalId = id;
   }
+
+  public setSelectedResourceId(id: number | null): void {
+    this.selectedResourceId = id;
+  }
+
+  public flashResourceHighlight(resourceId: number): void {
+    this.resourceCommandFlashes.set(resourceId, RESOURCE_COMMAND_FLASH_DUR);
+  }
+
+  public flashBuildingHighlight(buildingId: number): void {
+    this.buildingCommandFlashes.set(buildingId, BUILDING_COMMAND_FLASH_DUR);
+  }
   private readonly resourceLastAmountRatio = new Map<number, number>();
 
   // Resource InstancedMesh 3x3 spatial chunk batches + falling tree pool
@@ -1053,6 +1160,20 @@ export class WorldRenderer {
   private resourceLayoutKey = '';
   private readonly fallingTreePool: FallingTreeVisual[] = [];
   private readonly fallingTreeActive = new Map<number, FallingTreeVisual>();
+
+  // Resource target highlighting (hover, right-click flash, active villager gather target)
+  private readonly resourceHighlightGroup = new THREE.Group();
+  private readonly resourceHighlightPool: ResourceHighlightVisual[] = [];
+  private readonly resourceOuterRingGeo: THREE.RingGeometry;
+  private readonly resourceBeaconGeo: THREE.CylinderGeometry;
+  private readonly resourceBeaconTex: THREE.CanvasTexture;
+  private readonly resourceCommandFlashes = new Map<number, number>();
+  private readonly buildingCommandFlashes = new Map<number, number>();
+  private readonly activeVillagerResourceIds = new Set<number>();
+  private readonly snapshotSelectedResourceIds = new Set<number>();
+  private readonly highlightedResourceIds = new Set<number>();
+  private readonly desiredResourceHighlights = new Set<number>();
+  private readonly resourceRingAssignedIds = new Set<number>();
 
   // FoliageDecor 3x3 Spatial-Culled InstancedMesh Chunks + Landmarks
   private readonly grassChunks: FoliageChunkEntry[] = [];
@@ -1135,11 +1256,13 @@ export class WorldRenderer {
 
   private readonly uFoliageTime = { value: 0 };
   private readonly uFoliageFogMap = { value: null as unknown as THREE.DataTexture };
-  private readonly uFoliageWorldSize = { value: 252 };
-  private readonly uFoliageWorldHalf = { value: 126 };
+  private readonly uFoliageWorldSize = { value: 300 };
+  private readonly uFoliageWorldHalf = { value: 150 };
 
   private elapsedSeconds = 0;
   private frameCounter = 0;
+  private cachedGpuName = '';
+  private lastResourceFogVersion = -1;
 
   constructor(canvas: HTMLCanvasElement, assetManager: AssetManager) {
     this.assetManager = assetManager;
@@ -1148,7 +1271,11 @@ export class WorldRenderer {
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
+      stencil: false,
+      depth: true,
+      preserveDrawingBuffer: false,
     });
+    this.initGpuName();
     this.assetManager.setMaxAnisotropy(
       Math.min(8, this.renderer.capabilities.getMaxAnisotropy()),
     );
@@ -1159,9 +1286,9 @@ export class WorldRenderer {
       false,
     );
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.10;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
 
@@ -1173,8 +1300,8 @@ export class WorldRenderer {
     this.buildGoldenHourEnvironment();
     this.buildUkiyoESkyBackdrop();
 
-    // Dramatic Golden-Hour Sun Light (36 deg elevation, 2048x2048 hardware PCF, +-44m frustum)
-    this.sunLight = new THREE.DirectionalLight(0xffe7ba, 3.25);
+    // Realistic Sun Light (33-55 deg elevation, soft PCF penumbra, +-56m frustum)
+    this.sunLight = new THREE.DirectionalLight(0xffe7ba, 2.85);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(this.shadowMapRes, this.shadowMapRes);
     this.sunLight.shadow.camera.left = -SHADOW_FRUSTUM_HALF;
@@ -1183,13 +1310,19 @@ export class WorldRenderer {
     this.sunLight.shadow.camera.bottom = -SHADOW_FRUSTUM_HALF;
     this.sunLight.shadow.camera.near = 5;
     this.sunLight.shadow.camera.far = 200;
+    this.sunLight.shadow.radius = 2.6;
     this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.03;
+    this.sunLight.shadow.normalBias = 0.032;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
+    // Soft atmospheric sky-bounce fill light opposite the sun for natural 3-point depth
+    this.fillLight = new THREE.DirectionalLight(0x9bc4f0, 0.48);
+    this.fillLight.castShadow = false;
+    this.scene.add(this.fillLight);
+
     // Cool ukiyo-e sky / warm washi earth HemisphereLight for luminous indigo shadow contrast
-    this.hemiLight = new THREE.HemisphereLight(0x88bef2, 0x5c4f3a, 0.62);
+    this.hemiLight = new THREE.HemisphereLight(0x88bef2, 0x5c4f3a, 0.78);
     this.scene.add(this.hemiLight);
 
     // 3 lightweight pooled PointLights for warm Night Lantern pools (village + 2 Drum Bridges)
@@ -1281,6 +1414,80 @@ export class WorldRenderer {
 
     this.buildJapaneseCranes();
 
+    // Pooled calligraphic Ensō ground rings + soft spirit aura beacons for targeted resources
+    this.resourceOuterRingGeo = new THREE.RingGeometry(0.94, 1.09, 40);
+    this.resourceOuterRingGeo.rotateX(-Math.PI / 2);
+    this.resourceBeaconGeo = new THREE.CylinderGeometry(0.76, 0.92, 2.3, 24, 1, true);
+    this.resourceBeaconGeo.translate(0, 1.15, 0);
+    this.resourceBeaconTex = createResourceBeaconTexture();
+
+    for (let i = 0; i < RESOURCE_HIGHLIGHT_POOL_SIZE; i++) {
+      const group = new THREE.Group();
+      group.visible = false;
+
+      const innerMat = new THREE.MeshBasicMaterial({
+        map: this.selectedEnsoTex,
+        color: 0xffe46b,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const innerRing = new THREE.Mesh(this.ensoPlaneGeo, innerMat);
+      innerRing.renderOrder = 3;
+      innerRing.castShadow = false;
+      innerRing.receiveShadow = false;
+      innerRing.raycast = NOOP_INDICATOR_RAYCAST;
+
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0xffe878,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      });
+      const outerRing = new THREE.Mesh(this.resourceOuterRingGeo, outerMat);
+      outerRing.position.y = 0.02;
+      outerRing.renderOrder = 4;
+      outerRing.castShadow = false;
+      outerRing.receiveShadow = false;
+      outerRing.raycast = NOOP_INDICATOR_RAYCAST;
+
+      const beaconMat = new THREE.MeshBasicMaterial({
+        map: this.resourceBeaconTex,
+        color: 0xffe46b,
+        transparent: true,
+        opacity: 0.25,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const beacon = new THREE.Mesh(this.resourceBeaconGeo, beaconMat);
+      beacon.renderOrder = 5;
+      beacon.castShadow = false;
+      beacon.receiveShadow = false;
+      beacon.raycast = NOOP_INDICATOR_RAYCAST;
+
+      group.add(innerRing, outerRing, beacon);
+      this.resourceHighlightGroup.add(group);
+      this.resourceHighlightPool.push({
+        group,
+        innerRing,
+        innerMat,
+        outerRing,
+        outerMat,
+        beacon,
+        beaconMat,
+      });
+    }
+
     this.ghostGroup.visible = false;
     this.wallGhostGroup.visible = false;
     this.scene.add(
@@ -1289,6 +1496,7 @@ export class WorldRenderer {
       this.unitsGroup,
       this.buildingsGroup,
       this.resourcesGroup,
+      this.resourceHighlightGroup,
       this.stumpsGroup,
       this.treasuresGroup,
       this.animalsGroup,
@@ -1318,7 +1526,7 @@ export class WorldRenderer {
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
     } else {
-      const targetRes = level === 'high' ? 1280 : 1024;
+      const targetRes = level === 'high' ? 2048 : 1024;
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       if (this.shadowMapRes !== targetRes) {
@@ -1447,9 +1655,121 @@ export class WorldRenderer {
     }
   }
 
+  private initGpuName(): void {
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl?.getExtension('WEBGL_debug_renderer_info');
+      const raw = String(
+        (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER)) ?? '',
+      ).trim();
+      if (!raw) {
+        this.cachedGpuName = 'Unknown WebGL GPU';
+        return;
+      }
+      const angleMatch = raw.match(/^ANGLE\s*\(([^)]+)\)$/i);
+      if (angleMatch && angleMatch[1]) {
+        const parts = angleMatch[1]
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const candidate =
+          parts.length >= 3
+            ? parts[1]!
+            : parts.length === 2 && !/^(D3D\d*|OpenGL|Vulkan|Metal)/i.test(parts[1]!)
+              ? parts[1]!
+              : parts[0]!;
+        this.cachedGpuName =
+          candidate.replace(/\s+(?:Direct3D\d+|vs_\d+_\d+|ps_\d+_\d+).*$/i, '').trim() || raw;
+      } else {
+        this.cachedGpuName = raw;
+      }
+    } catch {
+      this.cachedGpuName = 'Unknown WebGL GPU';
+    }
+  }
+
+  public getGpuName(): string {
+    if (!this.cachedGpuName) this.initGpuName();
+    return this.cachedGpuName;
+  }
+
   public prewarm(): void {
     this.assetManager.prewarmTeamMaterials();
-    this.renderer.compile(this.scene, this.cameraController.camera);
+
+    const cam = this.cameraController.camera;
+    cam.updateMatrixWorld(true);
+
+    const prewarmGroup = new THREE.Group();
+    const forward = this.tmpVec3.set(0, 0, -1).applyQuaternion(cam.quaternion);
+    prewarmGroup.position.copy(cam.position).addScaledVector(forward, 6);
+    prewarmGroup.scale.setScalar(0.001);
+
+    const tempInstancedMeshes: THREE.InstancedMesh[] = [];
+    const archetypes = [
+      'models/unit_samurai.glb',
+      'models/unit_cavalry.glb',
+      'models/unit_hero_shiro.glb',
+      'models/demon_akuryo.glb',
+      'models/demon_ondeko.glb',
+      'models/bldg_jp_tc.glb',
+      'models/bldg_jp_demon_barracks.glb',
+      'models/tree_sakura.glb',
+    ] as const;
+
+    for (let i = 0; i < archetypes.length; i++) {
+      const path = archetypes[i]!;
+      const isTree = path.includes('tree_');
+      const cloned = this.assetManager.cloneAnimatedModel(path, isTree ? null : 0);
+      prewarmGroup.add(cloned.scene);
+
+      if (isTree) {
+        const submeshes = this.assetManager.getStaticSubmeshes(path);
+        for (let s = 0; s < submeshes.length; s++) {
+          const sub = submeshes[s]!;
+          const im = new THREE.InstancedMesh(sub.geometry, sub.material, 1);
+          im.setMatrixAt(0, sub.localMatrix);
+          this.tmpColor.setRGB(1, 1, 1);
+          im.setColorAt(0, this.tmpColor);
+          im.castShadow = sub.castShadow;
+          im.receiveShadow = sub.receiveShadow;
+          im.frustumCulled = false;
+          prewarmGroup.add(im);
+          tempInstancedMeshes.push(im);
+
+          const rawMat = Array.isArray(sub.material) ? sub.material[0] : sub.material;
+          const stdMat = rawMat instanceof THREE.MeshStandardMaterial ? rawMat : null;
+          const isAlphaCardCanopy =
+            sub.isCanopy &&
+            (stdMat
+              ? stdMat.alphaTest > 0 || stdMat.transparent || stdMat.side === THREE.DoubleSide
+              : false);
+          if (!isAlphaCardCanopy) {
+            const outlineMat = this.assetManager.createMangaOutlineMaterial(
+              sub.isCanopy ? 0.62 : 0.84,
+              false,
+              null,
+              sub.isCanopy,
+            );
+            const om = new THREE.InstancedMesh(sub.geometry, outlineMat, 1);
+            om.setMatrixAt(0, sub.localMatrix);
+            om.castShadow = false;
+            om.receiveShadow = false;
+            om.frustumCulled = false;
+            prewarmGroup.add(om);
+            tempInstancedMeshes.push(om);
+          }
+        }
+      }
+    }
+
+    this.scene.add(prewarmGroup);
+    prewarmGroup.updateMatrixWorld(true);
+    this.renderer.compile(this.scene, cam);
+    this.scene.remove(prewarmGroup);
+
+    for (let i = 0; i < tempInstancedMeshes.length; i++) {
+      tempInstancedMeshes[i]!.dispose();
+    }
   }
 
   private buildGoldenHourEnvironment(): void {
@@ -1618,18 +1938,30 @@ export class WorldRenderer {
     }
     this.currentComicIntensity = kyokuPulse;
 
-    // Sun / Moon trajectory: low East at Dawn -> high SE at Day -> low West at Sunset -> high Moon at Night
-    const sx = dawnW * 0.89 + dayW * 0.6375 + sunsetW * -0.90 + nightW * 0.52;
-    const sy = dawnW * 0.25 + dayW * 0.5878 + sunsetW * 0.22 + nightW * 0.68;
-    const sz = dawnW * 0.38 + dayW * 0.4981 + sunsetW * 0.38 + nightW * 0.51;
+    // Realistic shadow-casting Sun / Moon trajectory (33-55 deg elevation -> grounded shadows never span the map!)
+    const sx = dawnW * 0.72 + dayW * 0.52 + sunsetW * -0.74 + nightW * 0.44;
+    const sy = dawnW * 0.56 + dayW * 0.82 + sunsetW * 0.54 + nightW * 0.78;
+    const sz = dawnW * 0.36 + dayW * 0.40 + sunsetW * 0.36 + nightW * 0.42;
     this.sunDirection.set(sx, sy, sz).normalize();
+    if (this.sunDirection.y < 0.52) {
+      this.sunDirection.y = 0.52;
+      this.sunDirection.normalize();
+    }
 
     // Directional Sun / Moon light color & intensity
     const sunR = dawnW * 1.00 + dayW * 1.00 + sunsetW * 1.00 + nightW * (0x8f / 255);
     const sunG = dawnW * (0x9c / 255) + dayW * (0xe7 / 255) + sunsetW * (0x68 / 255) + nightW * (0xb8 / 255);
     const sunB = dawnW * (0x6e / 255) + dayW * (0xba / 255) + sunsetW * (0x30 / 255) + nightW * (0xf5 / 255);
     this.sunLight.color.setRGB(sunR, sunG, sunB);
-    this.sunLight.intensity = dawnW * 2.95 + dayW * 3.25 + sunsetW * 3.10 + nightW * 1.55;
+    this.sunLight.intensity = dawnW * 2.55 + dayW * 2.85 + sunsetW * 2.65 + nightW * 1.30;
+
+    // Atmospheric sky-bounce fill light opposite the sun for balanced 3-point lighting
+    this.fillLight.position.set(-this.sunDirection.x, 0.65, -this.sunDirection.z).normalize();
+    const fillR = dawnW * (0xf0 / 255) + dayW * (0x9b / 255) + sunsetW * (0xc8 / 255) + nightW * (0x4a / 255);
+    const fillG = dawnW * (0xb8 / 255) + dayW * (0xc4 / 255) + sunsetW * (0x90 / 255) + nightW * (0x6a / 255);
+    const fillB = dawnW * (0x98 / 255) + dayW * (0xf0 / 255) + sunsetW * (0xa8 / 255) + nightW * (0xa0 / 255);
+    this.fillLight.color.setRGB(fillR, fillG, fillB);
+    this.fillLight.intensity = dawnW * 0.42 + dayW * 0.48 + sunsetW * 0.40 + nightW * 0.36;
 
     // Hemisphere ambient sky/ground colors
     const hSkyR = dawnW * 1.00 + dayW * (0x88 / 255) + sunsetW * (0xd9 / 255) + nightW * (0x3c / 255);
@@ -1641,7 +1973,7 @@ export class WorldRenderer {
     const hGndG = dawnW * (0x3f / 255) + dayW * (0x4f / 255) + sunsetW * (0x2f / 255) + nightW * (0x2b / 255);
     const hGndB = dawnW * (0x42 / 255) + dayW * (0x3a / 255) + sunsetW * (0x45 / 255) + nightW * (0x47 / 255);
     this.hemiLight.groundColor.setRGB(hGndR, hGndG, hGndB);
-    this.hemiLight.intensity = dawnW * 0.66 + dayW * 0.62 + sunsetW * 0.64 + nightW * 0.78;
+    this.hemiLight.intensity = dawnW * 0.76 + dayW * 0.78 + sunsetW * 0.74 + nightW * 0.72;
 
     // Fog & Background
     const fogR = dawnW * (0xf0 / 255) + dayW * (0xe6 / 255) + sunsetW * (0xdf / 255) + nightW * (0x1b / 255);
@@ -1659,7 +1991,7 @@ export class WorldRenderer {
     }
 
     this.renderer.toneMappingExposure =
-      dawnW * 1.06 + dayW * 1.08 + sunsetW * 1.06 + nightW * 1.02;
+      dawnW * 1.04 + dayW * 1.05 + sunsetW * 1.04 + nightW * 1.00;
     this.scene.environmentIntensity = 1.08 - nightW * 0.44;
 
     // Sky reflection color for river water
@@ -3149,12 +3481,42 @@ export class WorldRenderer {
     this.updateSakuraPetals(clampedDt);
 
     if (snapshot) {
+      this.hasVillagerSelected = false;
+      this.activeVillagerResourceIds.clear();
+      for (let i = 0; i < snapshot.units.length; i++) {
+        const u = snapshot.units[i]!;
+        if (
+          u.selected &&
+          u.team === this.localTeam &&
+          u.kind === 'villager' &&
+          u.hp > 0 &&
+          u.garrisonedInId === null
+        ) {
+          this.hasVillagerSelected = true;
+          if (u.order.kind === 'gather' && u.order.targetId != null) {
+            this.activeVillagerResourceIds.add(u.order.targetId);
+          }
+        }
+      }
+
+      for (const [rid, rem] of this.resourceCommandFlashes.entries()) {
+        const next = rem - clampedDt;
+        if (next <= 0) this.resourceCommandFlashes.delete(rid);
+        else this.resourceCommandFlashes.set(rid, next);
+      }
+      for (const [bid, rem] of this.buildingCommandFlashes.entries()) {
+        const next = rem - clampedDt;
+        if (next <= 0) this.buildingCommandFlashes.delete(bid);
+        else this.buildingCommandFlashes.set(bid, next);
+      }
+
       let shadowCount = 0;
       shadowCount = this.syncUnits(clampedDt, snapshot.units, fog, simAlpha, shadowCount, snapshot.players);
       this.processRunawayHorseEvents(snapshot.events);
       this.updateRunawayHorses(clampedDt);
       this.syncBuildings(clampedDt, snapshot.buildings, fog, snapshot.players);
       this.syncResources(clampedDt, snapshot.resources, fog);
+      this.syncResourceHighlights(fog);
       this.syncTreasures(snapshot.treasures ?? [], fog);
       this.syncQuestVisuals(snapshot, fog);
       shadowCount = this.syncAnimals(clampedDt, snapshot.animals, fog, simAlpha, shadowCount);
@@ -3162,17 +3524,21 @@ export class WorldRenderer {
       if (shadowCount > 0) {
         this.contactShadowMesh.instanceMatrix.needsUpdate = true;
       }
+    } else {
+      this.hasVillagerSelected = false;
+      this.activeVillagerResourceIds.clear();
+      this.hideAllResourceHighlights();
     }
 
     this.vfx.update(clampedDt, snapshot, (x, z) => this.sampleFogState(fog, x, z) === 2);
 
-    // Smart shadow-map cadence: halves GPU shadow-pass cost with zero visible stutter!
+    // Smart shadow-map cadence: smooths GPU shadow-pass cost with zero alternating-frame spikes!
     if (this.renderer.shadowMap.enabled) {
       const target = this.cameraController.getTarget();
       const camMoved =
-        Math.abs(target.x - this.lastShadowCamX) > 0.45 ||
-        Math.abs(target.z - this.lastShadowCamZ) > 0.45;
-      const stride = this.quality === 'high' ? 2 : 3;
+        Math.abs(target.x - this.lastShadowCamX) > 1.15 ||
+        Math.abs(target.z - this.lastShadowCamZ) > 1.15;
+      const stride = this.quality === 'high' ? 3 : 4;
       this.shadowFrameSkip++;
       if (camMoved || this.shadowFrameSkip >= stride || this.frameCounter <= 3) {
         this.shadowFrameSkip = 0;
@@ -3229,6 +3595,18 @@ export class WorldRenderer {
       const teamEra: Age = players[u.team]?.age ?? 1;
 
       let vis = this.unitVisuals.get(u.id);
+      if (vis && (vis.kind !== u.kind || vis.team !== u.team)) {
+        this.unitsGroup.remove(vis.group);
+        vis.mixer.stopAllAction();
+        if (vis.siegeCrew) {
+          for (const crew of vis.siegeCrew) crew.mixer.stopAllAction();
+        }
+        (vis.selectionRing.material as THREE.Material).dispose();
+        (vis.selectionCrest.material as THREE.Material).dispose();
+        vis.hpFillMat.dispose();
+        this.unitVisuals.delete(u.id);
+        vis = undefined;
+      }
       if (!vis) {
         vis = this.createUnitVisual(u, teamEra);
         this.unitVisuals.set(u.id, vis);
@@ -3289,6 +3667,9 @@ export class WorldRenderer {
         vis.y = u.y;
         vis.z = u.z;
         vis.rotation = u.rotation;
+        vis.prevYaw = u.rotation;
+        vis.dragonBank = 0;
+        vis.dragonPitch = 0;
       } else {
         vis.x += (targetX - vis.x) * posAlpha;
         vis.y += (u.y - vis.y) * posAlpha;
@@ -3307,6 +3688,8 @@ export class WorldRenderer {
       if (!inFrustum) {
         this.updateUnitAnim(vis, u);
         vis.pendingAnimationDt = 0;
+        vis.prevYaw = vis.rotation;
+        vis.prevAlt = vis.flightAlt;
         vis.hpBarGroup.visible = false;
         vis.selectionRing.visible = false;
         vis.selectionCrest.visible = false;
@@ -3353,8 +3736,7 @@ export class WorldRenderer {
         this.applyOutlineHighlight(vis.outlineEntries, nextHighlight);
       }
 
-      const showUnitOutline =
-        vis.highlightState !== null || (this.outlinesEnabled && distSq <= 58 * 58);
+      const showUnitOutline = vis.highlightState !== null || this.outlinesEnabled;
       if (vis.outlineLodVisible !== showUnitOutline || highlightChanged) {
         vis.outlineLodVisible = showUnitOutline;
         for (let oe = 0; oe < vis.outlineEntries.length; oe++) {
@@ -3405,13 +3787,56 @@ export class WorldRenderer {
       vis.modelRoot.position.z = 0;
       vis.modelRoot.rotation.z = 0;
 
-      // Shiro & Dragon Kansai: Smooth Celestial Flight Altitude + 7s Dragon Separation Mesh Toggle!
+      // Shiro & Dragon Kansai: Smooth Celestial Flight Altitude + Banking, Pitch, Stride Matching & 7s Separation!
       if (u.kind === 'hero_shiro' || u.kind === 'kansai_dragon') {
+        const safeDt = Math.max(0.008, dt);
         const isDismountedShiro = alive && u.kind === 'hero_shiro' && (u.shiroDismountedTimer ?? 0) > 0;
         const shouldFly = alive && (u.kind === 'kansai_dragon' || ((u.flyingTimer ?? 0) > 0 && !isDismountedShiro));
         const targetAlt = shouldFly ? (u.kind === 'kansai_dragon' ? 2.35 : 2.15) : 0;
-        vis.flightAlt += (targetAlt - vis.flightAlt) * Math.min(1, dt * 5.2);
+        const prevAlt = vis.flightAlt;
+        vis.flightAlt += (targetAlt - vis.flightAlt) * Math.min(1, safeDt * 5.2);
         if (Math.abs(vis.flightAlt) < 0.01 && targetAlt === 0) vis.flightAlt = 0;
+
+        const yawVel = clamp(angleDiff(vis.rotation, vis.prevYaw ?? vis.rotation) / safeDt, -5.5, 5.5);
+        const altVel = (vis.flightAlt - (vis.prevAlt ?? prevAlt)) / safeDt;
+        vis.prevYaw = vis.rotation;
+        vis.prevAlt = vis.flightAlt;
+
+        const isAirborne = vis.flightAlt > 0.25 || shouldFly;
+        const groundSpeed = Math.hypot(u.vx, u.vz);
+
+        const maxBank = isAirborne ? 0.28 : 0.11;
+        const targetBank =
+          !alive || isDismountedShiro
+            ? 0
+            : clamp(-yawVel * (isAirborne ? 0.14 : 0.055), -maxBank, maxBank);
+        const bankAlpha = 1 - Math.exp(-8.5 * safeDt);
+        vis.dragonBank = (vis.dragonBank ?? 0) + (targetBank - (vis.dragonBank ?? 0)) * bankAlpha;
+        vis.modelRoot.rotation.z = vis.dragonBank;
+
+        const sprintPitch =
+          alive && !isDismountedShiro
+            ? clamp(groundSpeed / Math.max(1, stats.moveSpeed), 0, 1.25) * (isAirborne ? 0.11 : 0.08)
+            : 0;
+        const climbPitch =
+          alive && !isDismountedShiro
+            ? altVel > 0.05
+              ? -clamp(altVel * 0.065, 0, 0.24)
+              : altVel < -0.05
+                ? -clamp(-altVel * 0.04, 0, 0.12)
+                : 0
+            : 0;
+        const targetPitch = alive && !isDismountedShiro ? sprintPitch + climbPitch : 0;
+        const pitchAlpha = 1 - Math.exp(-7.5 * safeDt);
+        vis.dragonPitch = (vis.dragonPitch ?? 0) + (targetPitch - (vis.dragonPitch ?? 0)) * pitchAlpha;
+        vis.modelRoot.rotation.x += vis.dragonPitch;
+
+        if (alive && vis.activeAction && (vis.currentState === 'Walk' || vis.currentState === 'Run')) {
+          const refSpeed = Math.max(1, stats.moveSpeed);
+          const targetTimeScale = clamp(groundSpeed / refSpeed, 0.72, 1.38);
+          vis.activeAction.timeScale +=
+            (targetTimeScale - vis.activeAction.timeScale) * Math.min(1, safeDt * 10);
+        }
 
         if (u.kind === 'hero_shiro' && vis.kansaiMeshes) {
           const showDragon = !isDismountedShiro;
@@ -3433,7 +3858,10 @@ export class WorldRenderer {
           // Bring dismounted Shiro's samurai boots cleanly down to ground height (Y = 0)!
           vis.modelRoot.position.y = -0.78 * vis.baseScale;
         } else if (vis.flightAlt > 0.01) {
-          const hoverBob = Math.sin(this.elapsedSeconds * 3.8 + u.id) * 0.16;
+          const hoverBlend = Math.min(1, vis.flightAlt / 0.6);
+          const t = this.elapsedSeconds;
+          const hoverBob =
+            (Math.sin(t * 2.5 + u.id) * 0.14 + Math.sin(t * 5.3 + u.id * 1.7) * 0.045) * hoverBlend;
           vis.modelRoot.position.y = vis.flightAlt + hoverBob;
         }
         vis.hpBarGroup.position.y = (u.kind === 'kansai_dragon' ? 3.25 : isDismountedShiro ? 2.55 : 3.65) + Math.max(0, vis.flightAlt);
@@ -3606,8 +4034,87 @@ export class WorldRenderer {
         vis.modelRoot.scale.setScalar(vis.baseScale);
       }
 
-      // Kitsunebi spirit-fire burn wisps & Kappa water slow droplets
-      if (alive && !isStunned && ((u.burnTimer ?? 0) > 0 || (u.slowTimer ?? 0) > 0)) {
+      // Demon Jorogumo Live Maiden <-> Giant Spider Metamorphosis & 1.52x Growth
+      if (u.kind === 'demon_jorogumo') {
+        const targetMorph = alive && u.jorogumoMutated ? 1 : 0;
+        const curMorph = vis.jorogumoVisualMorph ?? targetMorph;
+        const nextMorph = curMorph + (targetMorph - curMorph) * Math.min(1, dt * 3.8);
+        vis.jorogumoVisualMorph = nextMorph;
+
+        const showMaiden = nextMorph < 0.35;
+        const showSpider = nextMorph >= 0.2;
+        if (vis.maidenSkirtNodes) {
+          for (let mi = 0; mi < vis.maidenSkirtNodes.length; mi++) {
+            const node = vis.maidenSkirtNodes[mi]!;
+            node.visible = showMaiden;
+            const out = node.userData?.mangaOutline as THREE.Object3D | undefined;
+            if (out) {
+              out.userData.forceHiddenPart = !showMaiden;
+              out.visible = showMaiden && vis.outlineLodVisible;
+            }
+          }
+        }
+        if (vis.spiderPartNodes) {
+          const legScale = clamp((nextMorph - 0.2) / 0.8, 0.15, 1.0);
+          for (let si = 0; si < vis.spiderPartNodes.length; si++) {
+            const node = vis.spiderPartNodes[si]!;
+            node.visible = showSpider;
+            node.scale.setScalar(legScale);
+            const out = node.userData?.mangaOutline as THREE.Object3D | undefined;
+            if (out) {
+              out.userData.forceHiddenPart = !showSpider;
+              out.visible = showSpider && vis.outlineLodVisible;
+              out.scale.setScalar(legScale);
+            }
+          }
+        }
+        const morphScale = vis.baseScale * (1.0 + 0.52 * nextMorph);
+        if (alive && u.animState === 'Idle') {
+          const breathe = 1 + Math.sin(this.elapsedSeconds * 2.2 + u.idleVariant * 1.7 + u.id) * 0.015;
+          vis.modelRoot.scale.set(morphScale, morphScale * breathe, morphScale);
+        } else {
+          vis.modelRoot.scale.setScalar(morphScale);
+        }
+      }
+
+      // Demon Ondeko Whirlwind Spin
+      if (alive && u.kind === 'demon_ondeko' && u.ondekoSpinning) {
+        vis.ondekoSpinAngle = ((vis.ondekoSpinAngle ?? 0) + dt * 7.5) % (Math.PI * 2);
+        vis.modelRoot.rotation.y = vis.rotation + vis.ondekoSpinAngle;
+      } else if (vis.ondekoSpinAngle) {
+        vis.ondekoSpinAngle = 0;
+      }
+
+      // Ondeko Cursed Dance Trance: involuntary hypnotic spin, arched-back chest lift & eerie levitation as soul is pulled!
+      if (alive && !isDevoured && (u.danceTranceTimer ?? 0) > 0) {
+        const t = this.elapsedSeconds;
+        let faceYaw = vis.rotation;
+        if (u.danceDrainedById != null) {
+          const drainerVis = this.unitVisuals.get(u.danceDrainedById);
+          if (drainerVis) {
+            faceYaw = Math.atan2(drainerVis.x - vis.x, drainerVis.z - vis.z);
+          } else {
+            const drainer = units.find((h) => h.id === u.danceDrainedById);
+            if (drainer) {
+              faceYaw = Math.atan2(drainer.x - vis.x, drainer.z - vis.z);
+            }
+          }
+        }
+        vis.modelRoot.position.y += 0.14 + Math.sin(t * 4.8 + u.id) * 0.08;
+        vis.modelRoot.rotation.x = -0.22 - Math.sin(t * 4.8 + u.id) * 0.10;
+        vis.modelRoot.rotation.z = Math.sin(t * 5.2 + u.id) * 0.16;
+        vis.modelRoot.rotation.y = faceYaw + Math.sin(t * 2.4 + u.id * 0.7) * 0.42;
+      }
+
+      // Kitsunebi burn, Kappa slow, Jorogumo venom, Akuryo possession & Suuiba blood-leap trail!
+      if (
+        alive &&
+        !isStunned &&
+        ((u.burnTimer ?? 0) > 0 ||
+          (u.slowTimer ?? 0) > 0 ||
+          (u.poisonTimer ?? 0) > 0 ||
+          u.possessedByTeam != null)
+      ) {
         vis.dustTimer += dt;
         if (vis.dustTimer >= 0.18) {
           vis.dustTimer = 0;
@@ -3616,6 +4123,46 @@ export class WorldRenderer {
           }
           if ((u.slowTimer ?? 0) > 0) {
             this.vfx.spawnUnitStatusFx('slow', vis.x, vis.y, vis.z);
+          }
+          if ((u.poisonTimer ?? 0) > 0) {
+            this.vfx.spawnUnitStatusFx('venom', vis.x, vis.y, vis.z);
+          }
+          if (u.possessedByTeam != null) {
+            this.vfx.spawnUnitStatusFx('possess', vis.x, vis.y, vis.z);
+          }
+        }
+      }
+
+      // Suuiba Blood-Magic Leap Pounce Tilt + Sprint Crimson Trail
+      if (alive && u.kind === 'demon_suuiba') {
+        if ((u.suuibaLeapTimer ?? 0) > 0) {
+          vis.modelRoot.rotation.x = 0.48;
+          vis.dustTimer += dt;
+          if (vis.dustTimer >= 0.06) {
+            vis.dustTimer = 0;
+            this.vfx.spawnUnitStatusFx('blood', vis.x, vis.y + 0.4, vis.z);
+          }
+        } else if (u.animState === 'Run' || u.animState === 'Walk') {
+          vis.dustTimer += dt;
+          if (vis.dustTimer >= 0.13) {
+            vis.dustTimer = 0;
+            this.vfx.spawnUnitStatusFx('blood', vis.x, vis.y + 0.15, vis.z);
+          }
+        }
+      }
+
+      // Akuryo Evil Spirit: weightless kaidan float-bob, phantom banking roll, forward glide lean & wisp trail
+      if (u.kind === 'demon_akuryo' && u.hp > 0) {
+        if (!isDevoured && !isEmerging && !isStunned && (u.danceTranceTimer ?? 0) <= 0) {
+          vis.modelRoot.position.y = Math.sin(this.elapsedSeconds * 2.8 + u.id) * 0.08;
+          vis.modelRoot.rotation.z = Math.sin(this.elapsedSeconds * 1.9 + u.id) * 0.06;
+          vis.modelRoot.rotation.x += u.animState === 'Walk' || u.animState === 'Run' ? 0.14 : 0;
+        }
+        if (isVisible && vis.group.visible) {
+          vis.akuryoWispTimer = (vis.akuryoWispTimer ?? 0) + dt;
+          if (vis.akuryoWispTimer >= 0.42) {
+            vis.akuryoWispTimer = 0;
+            this.vfx.spawnUnitStatusFx('possess', u.x, u.y + 0.85, u.z);
           }
         }
       }
@@ -3910,7 +4457,9 @@ export class WorldRenderer {
           if (ringMat.map !== this.selectedEnsoTex) {
             ringMat.map = this.selectedEnsoTex;
           }
-          if (u.team === this.localTeam) {
+          if (u.possessedByTeam != null) {
+            ringMat.color.setHex(0x9b1dff);
+          } else if (u.team === this.localTeam) {
             const jadeMix = 0.16 + 0.14 * Math.sin(this.elapsedSeconds * 3.0 + vis.id * 0.5);
             this.tmpColor.copy(ALLY_GOLD_COLOR).lerp(ALLY_JADE_COLOR, jadeMix);
             ringMat.color.copy(this.tmpColor);
@@ -3918,6 +4467,8 @@ export class WorldRenderer {
             ringMat.color.setHex(0x47f0d6);
           } else if (u.team === 7) {
             ringMat.color.setHex(0xffd95a);
+          } else if ((u.team as number) === 8) {
+            ringMat.color.setHex(0xd8bc82);
           } else {
             ringMat.color.setHex(0xff4738);
           }
@@ -3929,7 +4480,17 @@ export class WorldRenderer {
           if (ringMat.map !== this.hoverEnsoTex) {
             ringMat.map = this.hoverEnsoTex;
           }
-          ringMat.color.setHex(u.team === this.localTeam ? 0xfff2c2 : u.team === 5 ? 0x62f5e2 : u.team === 7 ? 0xffe478 : 0xff664d);
+          ringMat.color.setHex(
+            u.team === this.localTeam
+              ? 0xfff2c2
+              : u.team === 5
+                ? 0x62f5e2
+                : u.team === 7
+                  ? 0xffe478
+                  : (u.team as number) === 8
+                    ? 0xd8bc82
+                    : 0xff664d,
+          );
           ringMat.opacity = u.team === this.localTeam ? 0.62 : 0.72;
           const hoverPulse = 1.02 + 0.02 * Math.sin(this.elapsedSeconds * 4.0);
           vis.selectionRing.rotation.y = this.elapsedSeconds * 0.35 + vis.id * 0.6;
@@ -3953,7 +4514,9 @@ export class WorldRenderer {
               ? 0x47f0d6
               : u.team === 7
                 ? 0xffd95a
-                : 0xe04545,
+                : (u.team as number) === 8
+                  ? 0xd8bc82
+                  : 0xe04545,
         );
       }
 
@@ -3967,7 +4530,9 @@ export class WorldRenderer {
         const crestScale = 1.0 + 0.06 * Math.sin(this.elapsedSeconds * 4.0 + vis.id);
         vis.selectionCrest.scale.setScalar(crestScale);
         const crestMat = vis.selectionCrest.material as THREE.MeshBasicMaterial;
-        crestMat.color.setHex(u.team === this.localTeam ? 0xffdf59 : u.team === 5 ? 0x47f0d6 : 0xff4738);
+        crestMat.color.setHex(
+          u.team === this.localTeam ? 0xffdf59 : u.team === 5 ? 0x47f0d6 : (u.team as number) === 8 ? 0xd8bc82 : 0xff4738,
+        );
       }
     }
 
@@ -3990,8 +4555,10 @@ export class WorldRenderer {
 
   private applyVillagerEraVisuals(vis: UnitVisual, era: Age, celebrate: boolean): void {
     vis.appliedEra = era;
+    const stats = UNITS[vis.kind];
+    const unitScaleMult = stats.isAltarHero || stats.armorClasses.includes('demon') ? 0.94 : 0.82;
     const eraScale = era === 1 ? 0.96 : era === 2 ? 1.0 : era === 3 ? 1.04 : 1.08;
-    vis.baseScale = UNITS[vis.kind].scale * eraScale;
+    vis.baseScale = stats.scale * unitScaleMult * eraScale;
     vis.modelRoot.scale.setScalar(vis.baseScale);
     vis.villagerGear = applyVillagerEraGear(
       vis.modelRoot,
@@ -4007,13 +4574,17 @@ export class WorldRenderer {
 
   private createUnitVisual(u: UnitEntity, initialEra: Age = 1): UnitVisual {
     const stats = UNITS[u.kind];
+    const unitScaleMult = stats.isAltarHero || stats.armorClasses.includes('demon') ? 0.94 : 0.82;
+    const baseUnitScale = stats.scale * unitScaleMult;
     const cloned = this.assetManager.cloneAnimatedModel(
       stats.modelPath,
-      stats.isAltarHero || u.kind === 'terracotta_warrior' || u.isDemonCopy ? null : u.team,
+      stats.isAltarHero || u.kind === 'terracotta_warrior' || u.isDemonCopy || stats.armorClasses.includes('demon')
+        ? null
+        : u.team,
     );
     const group = new THREE.Group();
     const modelRoot = cloned.scene;
-    modelRoot.scale.setScalar(stats.scale);
+    modelRoot.scale.setScalar(baseUnitScale);
     modelRoot.rotation.y = u.rotation;
     group.add(modelRoot);
 
@@ -4532,6 +5103,7 @@ export class WorldRenderer {
     let kansaiMeshes: THREE.Object3D[] | undefined;
     let shiroRiderMeshes: THREE.Object3D[] | undefined;
     if (u.kind === 'hero_shiro' || u.kind === 'kansai_dragon') {
+      modelRoot.rotation.order = 'YXZ';
       kansaiMeshes = [];
       shiroRiderMeshes = [];
       modelRoot.traverse((obj) => {
@@ -4554,13 +5126,45 @@ export class WorldRenderer {
       });
     }
 
+    let maidenSkirtNodes: THREE.Object3D[] | undefined;
+    let spiderPartNodes: THREE.Object3D[] | undefined;
+    const jorogumoVisualMorph = u.kind === 'demon_jorogumo' ? (u.jorogumoMutated ? 1 : 0) : undefined;
+    if (u.kind === 'demon_jorogumo') {
+      maidenSkirtNodes = [];
+      spiderPartNodes = [];
+      modelRoot.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || mesh.userData?.isMangaOutline) return;
+        const n = mesh.name || '';
+        if (/MaidenSkirt/i.test(n)) {
+          maidenSkirtNodes!.push(mesh);
+          const showM = (jorogumoVisualMorph ?? 0) < 0.35;
+          mesh.visible = showM;
+          const out = mesh.userData?.mangaOutline as THREE.Object3D | undefined;
+          if (out) {
+            out.userData.forceHiddenPart = !showM;
+            out.visible = showM;
+          }
+        } else if (/SpiderParts/i.test(n)) {
+          spiderPartNodes!.push(mesh);
+          const showS = (jorogumoVisualMorph ?? 0) >= 0.2;
+          mesh.visible = showS;
+          const out = mesh.userData?.mangaOutline as THREE.Object3D | undefined;
+          if (out) {
+            out.userData.forceHiddenPart = !showS;
+            out.visible = showS;
+          }
+        }
+      });
+    }
+
     const vis: UnitVisual = {
       id: u.id,
       kind: u.kind,
       team: u.team,
       group,
       modelRoot,
-      baseScale: stats.scale,
+      baseScale: baseUnitScale,
       mixer,
       actions,
       activeAction: null,
@@ -4596,9 +5200,16 @@ export class WorldRenderer {
       devourHandBone,
       devourMouthBone,
       flightAlt: u.kind === 'kansai_dragon' ? 1.8 : 0,
+      dragonBank: 0,
+      dragonPitch: 0,
+      prevYaw: u.rotation,
+      prevAlt: u.kind === 'kansai_dragon' ? 1.8 : 0,
       kansaiMeshes,
       shiroRiderMeshes,
       dragonRegaliaGroup,
+      maidenSkirtNodes,
+      spiderPartNodes,
+      jorogumoVisualMorph,
     };
 
     if (u.kind === 'villager') {
@@ -4663,10 +5274,23 @@ export class WorldRenderer {
       u.hp > 0 &&
       (u.kind === 'kansai_dragon' ||
         (u.kind === 'hero_shiro' && (u.flyingTimer ?? 0) > 0 && (u.shiroDismountedTimer ?? 0) <= 0));
-    const nextState: UnitAnimState =
+    let nextState: UnitAnimState =
       isAirborneDragon && (u.animState === 'Idle' || u.animState === 'Walk' || u.animState === 'Run')
         ? 'Fly'
         : u.animState;
+    if (u.hp > 0) {
+      if (u.kind === 'demon_jorogumo') {
+        if ((u.jorogumoEatTimer ?? 0) > 0) {
+          nextState = 'Eat';
+        } else if ((u.jorogumoMorphTimer ?? 0) > 0) {
+          nextState = 'Transform';
+        }
+      } else if (u.kind === 'demon_ondeko' && u.ondekoSpinning) {
+        nextState = 'DanceSpin';
+      } else if (u.kind === 'demon_suuiba' && (u.suuibaLeapTimer ?? 0) > 0) {
+        nextState = 'Leap';
+      }
+    }
     const attackRestarted = !initial && u.attackSeq !== vis.lastAttackSeq;
     if (attackRestarted) {
       vis.lastAttackSeq = u.attackSeq;
@@ -4683,7 +5307,8 @@ export class WorldRenderer {
 
     const isAttackState = nextState === 'Attack' || nextState === 'Attack2';
     const isCastState = nextState === 'CastSlam' || nextState === 'CastSummon' || nextState === 'CastDevour';
-    const isRitualOnce = nextState === 'Emerge' || nextState === 'Awaken';
+    const isRitualOnce =
+      nextState === 'Emerge' || nextState === 'Awaken' || nextState === 'Transform' || nextState === 'Leap';
     const stats = UNITS[vis.kind];
     if (isAttackState) {
       const clipDur = Math.max(0.2, nextAction.getClip().duration);
@@ -4723,6 +5348,10 @@ export class WorldRenderer {
       nextAction.clampWhenFinished = false;
     }
 
+    const isDragonUnit = vis.kind === 'hero_shiro' || vis.kind === 'kansai_dragon';
+    const isCombatSnap = isAttackState || isCastState;
+    const fadeDur = isDragonUnit ? (isCombatSnap ? 0.12 : 0.24) : 0.16;
+
     nextAction.reset();
     if (initial) {
       const dur = nextAction.getClip().duration;
@@ -4731,13 +5360,18 @@ export class WorldRenderer {
       }
       nextAction.play();
     } else if (attackRestarted) {
-      if (vis.activeAction && vis.activeAction !== nextAction) {
-        vis.activeAction.stop();
+      if (isDragonUnit && vis.activeAction && vis.activeAction !== nextAction) {
+        nextAction.play();
+        vis.activeAction.crossFadeTo(nextAction, 0.12, false);
+      } else {
+        if (vis.activeAction && vis.activeAction !== nextAction) {
+          vis.activeAction.stop();
+        }
+        nextAction.play();
       }
-      nextAction.play();
     } else if (vis.activeAction && vis.activeAction !== nextAction) {
       nextAction.play();
-      vis.activeAction.crossFadeTo(nextAction, 0.16, true);
+      vis.activeAction.crossFadeTo(nextAction, fadeDur, !isDragonUnit);
     } else {
       nextAction.play();
     }
@@ -4786,7 +5420,6 @@ export class WorldRenderer {
   ): void {
     this.seenBuildingIds.clear();
     const cam = this.cameraController.camera;
-    const camPos = cam.position;
 
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i]!;
@@ -4795,6 +5428,17 @@ export class WorldRenderer {
       const teamEra: Age = players[b.team]?.age ?? 1;
 
       let vis = this.buildingVisuals.get(b.id);
+      if (vis && (vis.kind !== b.kind || vis.team !== b.team)) {
+        this.buildingsGroup.remove(vis.group);
+        this.terrainRenderer?.removeBuildingDecal(b.id);
+        (vis.selectionRing.material as THREE.Material).dispose();
+        (vis.cornerBrackets.material as THREE.Material).dispose();
+        vis.hpFillMat.dispose();
+        vis.rallyLine.geometry.dispose();
+        (vis.rallyLine.material as THREE.Material).dispose();
+        this.buildingVisuals.delete(b.id);
+        vis = undefined;
+      }
       if (!vis) {
         vis = this.createBuildingVisual(b, teamEra);
         this.buildingVisuals.set(b.id, vis);
@@ -4824,6 +5468,12 @@ export class WorldRenderer {
         animateEraDecorBanners(vis.eraBanners, this.elapsedSeconds, vis.id * 0.7);
       }
 
+      if (vis.gateDoorL || vis.gateDoorR) {
+        const open = (b as unknown as { gateOpenProgress?: number }).gateOpenProgress ?? 0;
+        if (vis.gateDoorL) vis.gateDoorL.rotation.y = open * 1.32;
+        if (vis.gateDoorR) vis.gateDoorR.rotation.y = -open * 1.32;
+      }
+
       // Rising construction scaffolding (no flat Y-squash!) & Ishigaki plinth elevation when complete
       if (!b.isConstructed) {
         vis.scaffoldingRoot.visible = true;
@@ -4842,15 +5492,16 @@ export class WorldRenderer {
             b.kind === 'house' ||
             b.kind === 'forge' ||
             b.kind === 'shrine' ||
-            b.kind === 'hero_altar')
+            b.kind === 'hero_altar' ||
+            b.kind === 'demon_barracks')
         ) {
           vis.smokeTimer += dt;
           if (vis.smokeTimer >= 0.44) {
             vis.smokeTimer = 0;
             this.cullSphere.set(this.tmpVec3.set(b.x, b.y + vis.modelHeight * 0.8, b.z), b.radius + 4);
             if (this.frustum.intersectsSphere(this.cullSphere)) {
-              if (b.kind === 'hero_altar') {
-                this.vfx.spawnHeroFireAura(b.x, b.y + 1.4, b.z, 1.35);
+              if (b.kind === 'hero_altar' || b.kind === 'demon_barracks') {
+                this.vfx.spawnHeroFireAura(b.x, b.y + 1.4, b.z, b.kind === 'demon_barracks' ? 1.15 : 1.35);
               } else {
                 const smokeH = vis.modelHeight * 0.92;
                 this.vfx.spawnChimneySmoke(b.x + 0.45, b.y + smokeH, b.z - 0.35);
@@ -4861,15 +5512,19 @@ export class WorldRenderer {
       }
 
       const isHovered = this.hoveredTarget?.type === 'building' && this.hoveredTarget.id === b.id;
+      const bldgFlashRem = this.buildingCommandFlashes.get(b.id) ?? 0;
+      const isFlashing = bldgFlashRem > 0;
       const nextHighlight: OutlineHighlightMode | null = b.selected
         ? isAllyBldg
           ? 'selected_ally'
           : 'selected_enemy'
-        : isHovered
-          ? isAllyBldg
-            ? 'hover_ally'
-            : 'hover_enemy'
-          : null;
+        : isFlashing
+          ? 'selected_ally'
+          : isHovered
+            ? isAllyBldg
+              ? 'hover_ally'
+              : 'hover_enemy'
+            : null;
 
       const highlightChanged = vis.highlightState !== nextHighlight;
       if (highlightChanged) {
@@ -4877,12 +5532,7 @@ export class WorldRenderer {
         this.applyOutlineHighlight(vis.outlineEntries, nextHighlight);
       }
 
-      const dxCam = b.x - camPos.x;
-      const dyCam = b.y - camPos.y;
-      const dzCam = b.z - camPos.z;
-      const distSq = dxCam * dxCam + dyCam * dyCam + dzCam * dzCam;
-      const showBldgOutline =
-        vis.highlightState !== null || (this.outlinesEnabled && distSq <= 58 * 58);
+      const showBldgOutline = vis.highlightState !== null || this.outlinesEnabled;
       if (vis.outlineLodVisible !== showBldgOutline || highlightChanged) {
         vis.outlineLodVisible = showBldgOutline;
         for (let oe = 0; oe < vis.outlineEntries.length; oe++) {
@@ -4893,34 +5543,51 @@ export class WorldRenderer {
         }
       }
 
-      const showRing = b.selected || isHovered;
+      const showRing = b.selected || isHovered || isFlashing;
       vis.selectionRing.visible = showRing;
       if (showRing) {
         const mat = vis.selectionRing.material as THREE.MeshBasicMaterial;
-        if (b.selected) {
+        if (b.selected || isFlashing) {
           if (mat.map !== this.selectedEnsoTex) {
             mat.map = this.selectedEnsoTex;
           }
           if (isAllyBldg) {
-            const jadeMix = 0.16 + 0.14 * Math.sin(this.elapsedSeconds * 3.0 + vis.id * 0.4);
+            const jadeMix = isFlashing
+              ? 0.45 + 0.45 * Math.sin(this.elapsedSeconds * 16.0)
+              : 0.16 + 0.14 * Math.sin(this.elapsedSeconds * 3.0 + vis.id * 0.4);
             this.tmpColor.copy(ALLY_GOLD_COLOR).lerp(ALLY_JADE_COLOR, jadeMix);
             mat.color.copy(this.tmpColor);
           } else if (b.team === 5) {
             mat.color.setHex(0x47f0d6);
           } else if (b.team === 7) {
             mat.color.setHex(0xffd95a);
+          } else if ((b.team as number) === 8) {
+            mat.color.setHex(0xd8bc82);
           } else {
             mat.color.setHex(0xff4738);
           }
-          mat.opacity = 0.94;
-          const pulse = 1.0 + 0.035 * Math.sin(this.elapsedSeconds * 4.0 + vis.id * 0.5);
-          vis.selectionRing.rotation.y = this.elapsedSeconds * 0.55 + vis.id * 0.4;
+          const flashFade = isFlashing ? clamp(bldgFlashRem / BUILDING_COMMAND_FLASH_DUR, 0, 1) : 1;
+          mat.opacity = b.selected ? 0.94 : 0.45 + 0.5 * flashFade;
+          const pulse = isFlashing
+            ? 1.03 + 0.08 * Math.sin((BUILDING_COMMAND_FLASH_DUR - bldgFlashRem) * 14.0)
+            : 1.0 + 0.035 * Math.sin(this.elapsedSeconds * 4.0 + vis.id * 0.5);
+          vis.selectionRing.rotation.y = this.elapsedSeconds * (isFlashing ? 1.8 : 0.55) + vis.id * 0.4;
           vis.selectionRing.scale.setScalar(vis.baseRingScale * pulse);
         } else {
           if (mat.map !== this.hoverEnsoTex) {
             mat.map = this.hoverEnsoTex;
           }
-          mat.color.setHex(isAllyBldg ? 0xfff2c2 : b.team === 5 ? 0x62f5e2 : b.team === 7 ? 0xffe478 : 0xff664d);
+          mat.color.setHex(
+            isAllyBldg
+              ? 0xfff2c2
+              : b.team === 5
+                ? 0x62f5e2
+                : b.team === 7
+                  ? 0xffe478
+                  : (b.team as number) === 8
+                    ? 0xd8bc82
+                    : 0xff664d,
+          );
           mat.opacity = isAllyBldg ? 0.62 : 0.72;
           const hoverPulse = 1.02 + 0.02 * Math.sin(this.elapsedSeconds * 4.0);
           vis.selectionRing.rotation.y = this.elapsedSeconds * 0.35 + vis.id * 0.4;
@@ -4931,7 +5598,9 @@ export class WorldRenderer {
       vis.cornerBrackets.visible = b.selected;
       if (b.selected) {
         const bracketMat = vis.cornerBrackets.material as THREE.MeshBasicMaterial;
-        bracketMat.color.setHex(isAllyBldg ? 0xffe166 : b.team === 5 ? 0x47f0d6 : 0xff4738);
+        bracketMat.color.setHex(
+          isAllyBldg ? 0xffe166 : b.team === 5 ? 0x47f0d6 : (b.team as number) === 8 ? 0xd8bc82 : 0xff4738,
+        );
         const bracketPulse = 1.03 + 0.025 * Math.sin(this.elapsedSeconds * 3.5 + vis.id);
         vis.cornerBrackets.scale.setScalar(vis.baseRingScale * bracketPulse);
       }
@@ -4944,7 +5613,17 @@ export class WorldRenderer {
         vis.hpFill.scale.x = ratio;
         vis.hpFill.position.x = -(1 - ratio) * 0.54;
         vis.hpFillMat.color.setHex(
-          isAllyBldg ? (ratio > 0.4 ? 0x45d963 : 0xf0ad3c) : b.team === 5 ? 0x47f0d6 : b.team === 7 ? 0xffd95a : 0xe04545,
+          isAllyBldg
+            ? ratio > 0.4
+              ? 0x45d963
+              : 0xf0ad3c
+            : b.team === 5
+              ? 0x47f0d6
+              : b.team === 7
+                ? 0xffd95a
+                : (b.team as number) === 8
+                  ? 0xd8bc82
+                  : 0xe04545,
         );
       }
 
@@ -4991,18 +5670,25 @@ export class WorldRenderer {
     const stats = BUILDINGS[kind];
     const rawBox = new THREE.Box3().setFromObject(modelRoot);
     const span = Math.max(0.5, rawBox.max.x - rawBox.min.x, rawBox.max.z - rawBox.min.z);
+    const kindStr = String(kind);
     const mult =
-      kind === 'wall'
-        ? 2.2
+      kindStr === 'wall' || kindStr === 'gate'
+        ? 2.38
         : kind === 'farm'
-          ? 2.05
+          ? 2.22
           : kind === 'watch_tower'
-            ? 1.95
+            ? 2.50
             : kind === 'town_center' || kind === 'castle'
-              ? 2.4
-              : 2.15;
+              ? 3.05
+              : kind === 'dojo' ||
+                  kind === 'archery' ||
+                  kind === 'stable' ||
+                  kind === 'hero_altar' ||
+                  kind === 'demon_barracks'
+                ? 2.72
+                : 2.82;
     const targetSpan = stats.footprintRadius * mult;
-    const fitScale = Math.max(0.45, Math.min(1.45, targetSpan / span));
+    const fitScale = Math.max(0.45, Math.min(2.20, targetSpan / span));
     modelRoot.scale.setScalar(fitScale);
     modelRoot.updateMatrixWorld(true);
     const bbox = new THREE.Box3().setFromObject(modelRoot);
@@ -5026,10 +5712,10 @@ export class WorldRenderer {
       if (!m.isMesh || !m.material) return;
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       for (const mat of mats) {
-        this.assetManager.applyOkamiMaterial(mat);
+        this.assetManager.applyOkamiMaterial(mat, { isBuilding: true });
       }
     });
-    this.assetManager.attachMangaOutlines(fallbackRoot, 1.08, false);
+    this.assetManager.attachMangaOutlines(fallbackRoot, 0.96, false);
     if (!this.outlinesEnabled) {
       fallbackRoot.traverse((obj) => {
         if (obj.userData?.isMangaOutline) obj.visible = false;
@@ -5062,7 +5748,7 @@ export class WorldRenderer {
     decor.group.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (m.isMesh && !m.userData?.isMangaOutline && !m.userData?.mangaOutline) {
-        this.assetManager.attachMangaOutlines(m, 1.05, false);
+        this.assetManager.attachMangaOutlines(m, 0.96, false);
       }
     });
     if (!this.outlinesEnabled) {
@@ -5100,6 +5786,19 @@ export class WorldRenderer {
     const modelHeight = roofHeight;
     modelRoot.rotation.y = b.rotation;
     group.add(modelRoot);
+
+    let gateDoorL: THREE.Object3D | undefined;
+    let gateDoorR: THREE.Object3D | undefined;
+    if (String(b.kind) === 'gate') {
+      modelRoot.traverse((obj) => {
+        if (obj.userData?.isMangaOutline) return;
+        if (!gateDoorL && /GateDoor_L/i.test(obj.name)) {
+          gateDoorL = obj;
+        } else if (!gateDoorR && /GateDoor_R/i.test(obj.name)) {
+          gateDoorR = obj;
+        }
+      });
+    }
 
     const eraDecorGroup = new THREE.Group();
     eraDecorGroup.rotation.y = b.rotation;
@@ -5237,6 +5936,8 @@ export class WorldRenderer {
       rallyFlag,
       rallyLine,
       smokeTimer: (b.id * 0.17) % 0.44,
+      gateDoorL,
+      gateDoorR,
     };
     this.applyBuildingEraVisuals(vis, initialEra, false);
     return vis;
@@ -5245,7 +5946,7 @@ export class WorldRenderer {
   private buildResourceBatches(resources: ResourceNode[]): void {
     this.clearResourceBatches();
 
-    const worldSize = this.map?.worldSize ?? 252;
+    const worldSize = this.map?.worldSize ?? 300;
     const half = worldSize * 0.5;
     const chunkGrid = 3;
 
@@ -5290,12 +5991,7 @@ export class WorldRenderer {
       const bCz = (minZ + maxZ) * 0.5;
       const bRad = Math.hypot(maxX - bCx, maxY - minY + (isTree ? 6.5 : 3.0), maxZ - bCz) + 4.5;
 
-      const batchMeshes: Array<{
-        instancedMesh: THREE.InstancedMesh;
-        outlineMesh?: THREE.InstancedMesh;
-        localMatrix: THREE.Matrix4;
-        isCanopy: boolean;
-      }> = [];
+      const batchMeshes: ResourceBatch['meshes'] = [];
 
       for (let s = 0; s < submeshes.length; s++) {
         const sub = submeshes[s]!;
@@ -5305,6 +6001,27 @@ export class WorldRenderer {
         im.frustumCulled = true;
         im.userData.entityType = 'resource';
         im.userData.instanceIds = instanceIds;
+
+        const rawMat = Array.isArray(sub.material) ? sub.material[0] : sub.material;
+        const stdMat = rawMat instanceof THREE.MeshStandardMaterial ? rawMat : null;
+        const isAlphaCardCanopy =
+          sub.isCanopy &&
+          (stdMat
+            ? stdMat.alphaTest > 0 || stdMat.transparent || stdMat.side === THREE.DoubleSide
+            : false);
+
+        let outlineMesh: THREE.InstancedMesh | undefined;
+        if (!isAlphaCardCanopy) {
+          const outlineMat = this.assetManager.createMangaOutlineMaterial(
+            sub.isCanopy ? 0.62 : 0.84,
+            false,
+            null,
+            sub.isCanopy,
+          );
+          outlineMesh = new THREE.InstancedMesh(sub.geometry, outlineMat, list.length);
+        }
+
+        const baseColors = new Float32Array(list.length * 3);
 
         for (let i = 0; i < list.length; i++) {
           const r = list[i]!;
@@ -5326,6 +6043,9 @@ export class WorldRenderer {
           this.tmpMat4.compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
           this.tmpMat4B.multiplyMatrices(this.tmpMat4, sub.localMatrix);
           im.setMatrixAt(i, this.tmpMat4B);
+          if (outlineMesh) {
+            outlineMesh.setMatrixAt(i, this.tmpMat4B);
+          }
 
           if (isTree && sub.isCanopy) {
             const hCol = hashId(r.id, 3);
@@ -5351,6 +6071,10 @@ export class WorldRenderer {
             this.tmpColor.setRGB(shade, shade, shade);
             im.setColorAt(i, this.tmpColor);
           }
+
+          baseColors[i * 3] = this.tmpColor.r;
+          baseColors[i * 3 + 1] = this.tmpColor.g;
+          baseColors[i * 3 + 2] = this.tmpColor.b;
         }
 
         im.instanceMatrix.needsUpdate = true;
@@ -5360,8 +6084,26 @@ export class WorldRenderer {
         im.updateMatrix();
         this.resourcesGroup.add(im);
 
-        // No duplicate BackSide outlineMesh on chunked resources: applyOkamiMaterial already paints crisp sumi-e ink contours at 0 extra triangles!
-        batchMeshes.push({ instancedMesh: im, localMatrix: sub.localMatrix, isCanopy: sub.isCanopy });
+        if (outlineMesh) {
+          outlineMesh.instanceMatrix.needsUpdate = true;
+          outlineMesh.boundingSphere = im.boundingSphere;
+          outlineMesh.matrixAutoUpdate = false;
+          outlineMesh.updateMatrix();
+          outlineMesh.frustumCulled = true;
+          outlineMesh.castShadow = false;
+          outlineMesh.receiveShadow = false;
+          outlineMesh.raycast = NOOP_INDICATOR_RAYCAST;
+          outlineMesh.visible = this.outlinesEnabled;
+          this.resourcesGroup.add(outlineMesh);
+        }
+
+        batchMeshes.push({
+          instancedMesh: im,
+          outlineMesh,
+          localMatrix: sub.localMatrix,
+          isCanopy: sub.isCanopy,
+          baseColors,
+        });
       }
 
       for (let i = 0; i < list.length; i++) {
@@ -5387,6 +6129,13 @@ export class WorldRenderer {
           baseMatrix,
           visibleInMesh: true,
           depleted: r.depleted,
+          x: r.x,
+          y: r.y,
+          z: r.z,
+          radius: r.radius,
+          highlightR: 1,
+          highlightG: 1,
+          highlightB: 1,
         });
       }
 
@@ -5425,6 +6174,12 @@ export class WorldRenderer {
     this.resourceStumps.clear();
     this.resourceHitShakes.clear();
     this.resourceLastAmountRatio.clear();
+    this.highlightedResourceIds.clear();
+    this.desiredResourceHighlights.clear();
+    this.snapshotSelectedResourceIds.clear();
+    this.resourceCommandFlashes.clear();
+    this.lastResourceFogVersion = -1;
+    this.hideAllResourceHighlights();
   }
 
   public triggerResourceHit(resourceId: number, isMine = false): void {
@@ -5493,25 +6248,39 @@ export class WorldRenderer {
               this.tmpMat4B.multiplyMatrices(slot.baseMatrix, entry.localMatrix);
               entry.instancedMesh.setMatrixAt(slot.batchIndex, this.tmpMat4B);
               entry.instancedMesh.instanceMatrix.needsUpdate = true;
+              if (entry.outlineMesh) {
+                entry.outlineMesh.setMatrixAt(slot.batchIndex, this.tmpMat4B);
+                entry.outlineMesh.instanceMatrix.needsUpdate = true;
+              }
             }
           }
         }
       }
     }
 
+    const fogVer = fog?.version ?? -1;
+    const fogChanged =
+      fogVer === -1 ? (this.frameCounter % 4) === 0 : fogVer !== this.lastResourceFogVersion;
     const scanAllResources =
       this.frameCounter <= 3 ||
-      (this.frameCounter % 3) === 0 ||
+      fogChanged ||
       this.resourceHitShakes.size > 0 ||
-      this.fallingTreeActive.size > 0;
+      this.fallingTreeActive.size > 0 ||
+      this.hoveredTarget?.type === 'resource' ||
+      this.resourceCommandFlashes.size > 0;
+    this.lastResourceFogVersion = fogVer;
     if (!scanAllResources) return;
 
     this.seenFallingIds.clear();
+    this.snapshotSelectedResourceIds.clear();
 
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i]!;
       const slot = this.resourceSlots.get(r.id);
       if (!slot) continue;
+      if ((r as { selected?: boolean }).selected === true) {
+        this.snapshotSelectedResourceIds.add(r.id);
+      }
 
       const isTree = isTreeResourceKind(r.kind);
       const isMine = r.kind === 'gold_mine' || r.kind === 'stone_mine';
@@ -5553,6 +6322,10 @@ export class WorldRenderer {
             if (!shouldShowInBatch) {
               entry.instancedMesh.setMatrixAt(slot.batchIndex, this.zeroScaleMatrix);
               entry.instancedMesh.instanceMatrix.needsUpdate = true;
+              if (entry.outlineMesh) {
+                entry.outlineMesh.setMatrixAt(slot.batchIndex, this.zeroScaleMatrix);
+                entry.outlineMesh.instanceMatrix.needsUpdate = true;
+              }
               continue;
             }
 
@@ -5598,6 +6371,10 @@ export class WorldRenderer {
             this.tmpMat4B.multiplyMatrices(activeBase, entry.localMatrix);
             entry.instancedMesh.setMatrixAt(slot.batchIndex, this.tmpMat4B);
             entry.instancedMesh.instanceMatrix.needsUpdate = true;
+            if (entry.outlineMesh) {
+              entry.outlineMesh.setMatrixAt(slot.batchIndex, this.tmpMat4B);
+              entry.outlineMesh.instanceMatrix.needsUpdate = true;
+            }
           }
         }
       }
@@ -5638,6 +6415,295 @@ export class WorldRenderer {
         falling.resourceId = null;
         this.fallingTreeActive.delete(id);
       }
+    }
+  }
+
+  private hideAllResourceHighlights(): void {
+    for (let i = 0; i < this.resourceHighlightPool.length; i++) {
+      this.resourceHighlightPool[i]!.group.visible = false;
+    }
+  }
+
+  private setResourceSlotHighlightMul(
+    slot: ResourceSlot,
+    mulR: number,
+    mulG: number,
+    mulB: number,
+  ): void {
+    if (
+      Math.abs(slot.highlightR - mulR) <= 0.004 &&
+      Math.abs(slot.highlightG - mulG) <= 0.004 &&
+      Math.abs(slot.highlightB - mulB) <= 0.004
+    ) {
+      return;
+    }
+    slot.highlightR = mulR;
+    slot.highlightG = mulG;
+    slot.highlightB = mulB;
+
+    const batch = this.resourceBatches.get(slot.batchKey);
+    if (!batch) return;
+    const cOff = slot.batchIndex * 3;
+    for (let m = 0; m < batch.meshes.length; m++) {
+      const entry = batch.meshes[m]!;
+      this.tmpColor.setRGB(
+        (entry.baseColors[cOff] ?? 1) * mulR,
+        (entry.baseColors[cOff + 1] ?? 1) * mulG,
+        (entry.baseColors[cOff + 2] ?? 1) * mulB,
+      );
+      entry.instancedMesh.setColorAt(slot.batchIndex, this.tmpColor);
+      if (entry.instancedMesh.instanceColor) {
+        entry.instancedMesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  private getResourceRingColorHex(kind: ResourceNode['kind']): number {
+    if (kind === 'stone_mine') return 0x8ee6ff;
+    if (kind === 'gold_mine') return 0xffdc5e;
+    if (kind === 'berry_bush') return 0xffb55c;
+    return 0x9df77e; // sunlit jade-gold for trees
+  }
+
+  private applyResourceGroundRingVisual(
+    vis: ResourceHighlightVisual,
+    slot: ResourceSlot,
+    isHovered: boolean,
+    isSelected: boolean,
+    isActiveGather: boolean,
+    flashRem: number,
+  ): void {
+    const baseRadius = Math.max(1.35, slot.radius * 1.48);
+    // ensoPlaneGeo is 2.3x2.3 (ring stroke sits around r=0.405*2.3 = 0.9315 at scale 1)
+    const innerBaseScale = baseRadius / 0.93;
+    const isFlashing = flashRem > 0;
+    const strongTarget = isActiveGather || isSelected || (isHovered && this.hasVillagerSelected);
+    const kindHex = this.getResourceRingColorHex(slot.kind);
+
+    vis.group.visible = true;
+    vis.group.position.set(slot.x, slot.y + 0.08, slot.z);
+
+    if (isFlashing) {
+      const elapsed = RESOURCE_COMMAND_FLASH_DUR - flashRem;
+      const fade = clamp(flashRem / RESOURCE_COMMAND_FLASH_DUR, 0, 1);
+      const pulse = 1.0 + 0.09 * Math.sin(elapsed * 14.0);
+      if (vis.innerMat.map !== this.selectedEnsoTex) {
+        vis.innerMat.map = this.selectedEnsoTex;
+      }
+      this.tmpColor.setHex(kindHex).lerp(ALLY_GOLD_COLOR, 0.45 + 0.35 * Math.sin(elapsed * 16.0));
+      vis.innerMat.color.copy(this.tmpColor);
+      vis.innerMat.opacity = 0.72 + 0.26 * fade;
+      vis.innerRing.rotation.y = this.elapsedSeconds * 1.65 + slot.id * 0.4;
+      vis.innerRing.scale.setScalar(innerBaseScale * pulse);
+
+      // Double expanding golden-jade ripple ring on right-click gather command
+      const cycle = (elapsed * 1.55) % 1.0;
+      const rippleScale = baseRadius * (0.96 + cycle * 0.72);
+      vis.outerRing.visible = true;
+      vis.outerRing.scale.setScalar(rippleScale);
+      vis.outerMat.color.copy(this.tmpColor);
+      vis.outerMat.opacity = (1.0 - cycle) * fade * 0.88;
+
+      vis.beacon.visible = true;
+      vis.beacon.scale.set(baseRadius * 0.82, 0.95 + 0.35 * fade, baseRadius * 0.82);
+      vis.beaconMat.color.copy(this.tmpColor);
+      vis.beaconMat.opacity = (0.16 + 0.34 * fade) * (0.78 + 0.22 * Math.sin(elapsed * 14.0));
+      return;
+    }
+
+    if (isActiveGather || isSelected) {
+      if (vis.innerMat.map !== this.selectedEnsoTex) {
+        vis.innerMat.map = this.selectedEnsoTex;
+      }
+      const breathe = 1.0 + 0.04 * Math.sin(this.elapsedSeconds * 3.8 + slot.id * 0.5);
+      vis.innerMat.color.setHex(kindHex);
+      vis.innerMat.opacity = isHovered ? 0.96 : 0.88;
+      vis.innerRing.rotation.y = this.elapsedSeconds * 0.65 + slot.id * 0.4;
+      vis.innerRing.scale.setScalar(innerBaseScale * breathe);
+
+      vis.outerRing.visible = true;
+      vis.outerRing.scale.setScalar(baseRadius * (1.06 + 0.05 * Math.sin(this.elapsedSeconds * 3.8 + slot.id)));
+      vis.outerMat.color.setHex(kindHex);
+      vis.outerMat.opacity = isHovered ? 0.54 : 0.38;
+
+      vis.beacon.visible = true;
+      vis.beacon.scale.set(baseRadius * 0.78, 0.88, baseRadius * 0.78);
+      vis.beaconMat.color.setHex(kindHex);
+      vis.beaconMat.opacity = 0.14 + 0.04 * Math.sin(this.elapsedSeconds * 3.2 + slot.id);
+      return;
+    }
+
+    // Hover-only state
+    if (vis.innerMat.map !== this.hoverEnsoTex) {
+      vis.innerMat.map = this.hoverEnsoTex;
+    }
+    const hoverPulse = strongTarget
+      ? 1.03 + 0.045 * Math.sin(this.elapsedSeconds * 5.2)
+      : 1.01 + 0.02 * Math.sin(this.elapsedSeconds * 4.0);
+    vis.innerMat.color.setHex(strongTarget ? kindHex : 0xfff2c2);
+    vis.innerMat.opacity = strongTarget ? 0.92 : 0.62;
+    vis.innerRing.rotation.y = this.elapsedSeconds * (strongTarget ? 0.95 : 0.45) + slot.id * 0.4;
+    vis.innerRing.scale.setScalar(innerBaseScale * hoverPulse);
+
+    if (strongTarget) {
+      vis.outerRing.visible = true;
+      vis.outerRing.scale.setScalar(baseRadius * (1.08 + 0.06 * Math.sin(this.elapsedSeconds * 5.2)));
+      vis.outerMat.color.setHex(kindHex);
+      vis.outerMat.opacity = 0.46;
+
+      vis.beacon.visible = true;
+      vis.beacon.scale.set(baseRadius * 0.78, 0.85, baseRadius * 0.78);
+      vis.beaconMat.color.setHex(kindHex);
+      vis.beaconMat.opacity = 0.16;
+    } else {
+      vis.outerRing.visible = false;
+      vis.beacon.visible = false;
+    }
+  }
+
+  private syncResourceHighlights(fog: FogLike | null): void {
+    this.desiredResourceHighlights.clear();
+
+    const hoveredResId = this.hoveredTarget?.type === 'resource' ? this.hoveredTarget.id : null;
+    if (hoveredResId !== null) {
+      const slot = this.resourceSlots.get(hoveredResId);
+      if (slot && !slot.depleted && slot.visibleInMesh && this.sampleFogState(fog, slot.x, slot.z) >= 1) {
+        this.desiredResourceHighlights.add(hoveredResId);
+      }
+    }
+
+    if (this.selectedResourceId !== null) {
+      const slot = this.resourceSlots.get(this.selectedResourceId);
+      if (slot && !slot.depleted && slot.visibleInMesh && this.sampleFogState(fog, slot.x, slot.z) >= 1) {
+        this.desiredResourceHighlights.add(this.selectedResourceId);
+      }
+    }
+
+    for (const id of this.snapshotSelectedResourceIds) {
+      const slot = this.resourceSlots.get(id);
+      if (slot && !slot.depleted && slot.visibleInMesh && this.sampleFogState(fog, slot.x, slot.z) >= 1) {
+        this.desiredResourceHighlights.add(id);
+      }
+    }
+
+    for (const id of this.activeVillagerResourceIds) {
+      const slot = this.resourceSlots.get(id);
+      if (slot && !slot.depleted && slot.visibleInMesh && this.sampleFogState(fog, slot.x, slot.z) >= 1) {
+        this.desiredResourceHighlights.add(id);
+      }
+    }
+
+    for (const id of this.resourceCommandFlashes.keys()) {
+      const slot = this.resourceSlots.get(id);
+      if (slot && !slot.depleted && slot.visibleInMesh && this.sampleFogState(fog, slot.x, slot.z) >= 1) {
+        this.desiredResourceHighlights.add(id);
+      } else {
+        this.resourceCommandFlashes.delete(id);
+      }
+    }
+
+    // Restore any previously highlighted resource back to its original instanceColor (mul 1,1,1)
+    for (const id of this.highlightedResourceIds) {
+      if (!this.desiredResourceHighlights.has(id)) {
+        const slot = this.resourceSlots.get(id);
+        if (slot) {
+          this.setResourceSlotHighlightMul(slot, 1, 1, 1);
+        }
+        this.highlightedResourceIds.delete(id);
+      }
+    }
+
+    // Apply HDR luminous tint to all desired resources
+    for (const id of this.desiredResourceHighlights) {
+      const slot = this.resourceSlots.get(id);
+      if (!slot) continue;
+
+      const isHovered = hoveredResId === id;
+      const isSelected = this.selectedResourceId === id || this.snapshotSelectedResourceIds.has(id);
+      const isActiveGather = this.activeVillagerResourceIds.has(id);
+      const flashRem = this.resourceCommandFlashes.get(id) ?? 0;
+
+      let restR = 1;
+      let restG = 1;
+      let restB = 1;
+      if (isActiveGather || isSelected || (isHovered && this.hasVillagerSelected)) {
+        if (slot.kind === 'stone_mine') {
+          restR = 1.38;
+          restG = 1.54;
+          restB = 1.72;
+        } else if (slot.kind === 'gold_mine') {
+          restR = 1.72;
+          restG = 1.52;
+          restB = 0.92;
+        } else if (slot.kind === 'berry_bush') {
+          restR = 1.62;
+          restG = 1.38;
+          restB = 1.08;
+        } else {
+          restR = 1.48;
+          restG = 1.56;
+          restB = 1.12;
+        }
+      } else if (isHovered) {
+        restR = 1.22;
+        restG = 1.24;
+        restB = 1.16;
+      }
+
+      let mulR = restR;
+      let mulG = restG;
+      let mulB = restB;
+      if (flashRem > 0) {
+        const tFlash = clamp(flashRem / RESOURCE_COMMAND_FLASH_DUR, 0, 1);
+        const shimmer = 0.65 + 0.35 * (0.5 + 0.5 * Math.sin((RESOURCE_COMMAND_FLASH_DUR - flashRem) * 15.0));
+        const w = clamp(tFlash * shimmer, 0, 1);
+        mulR = restR + (1.95 - restR) * w;
+        mulG = restG + (1.90 - restG) * w;
+        mulB = restB + (1.32 - restB) * w;
+      }
+
+      this.setResourceSlotHighlightMul(slot, mulR, mulG, mulB);
+      this.highlightedResourceIds.add(id);
+    }
+
+    // Assign pooled calligraphic ground rings + aura beacons in priority order
+    let poolCursor = 0;
+    this.resourceRingAssignedIds.clear();
+
+    const tryAssignRing = (id: number): void => {
+      if (poolCursor >= this.resourceHighlightPool.length) return;
+      if (this.resourceRingAssignedIds.has(id) || !this.desiredResourceHighlights.has(id)) return;
+      const slot = this.resourceSlots.get(id);
+      if (!slot) return;
+      this.resourceRingAssignedIds.add(id);
+      const vis = this.resourceHighlightPool[poolCursor++]!;
+      this.applyResourceGroundRingVisual(
+        vis,
+        slot,
+        hoveredResId === id,
+        this.selectedResourceId === id || this.snapshotSelectedResourceIds.has(id),
+        this.activeVillagerResourceIds.has(id),
+        this.resourceCommandFlashes.get(id) ?? 0,
+      );
+    };
+
+    if (hoveredResId !== null) tryAssignRing(hoveredResId);
+    for (const id of this.resourceCommandFlashes.keys()) {
+      if (poolCursor >= this.resourceHighlightPool.length) break;
+      tryAssignRing(id);
+    }
+    if (this.selectedResourceId !== null) tryAssignRing(this.selectedResourceId);
+    for (const id of this.snapshotSelectedResourceIds) {
+      if (poolCursor >= this.resourceHighlightPool.length) break;
+      tryAssignRing(id);
+    }
+    for (const id of this.activeVillagerResourceIds) {
+      if (poolCursor >= this.resourceHighlightPool.length) break;
+      tryAssignRing(id);
+    }
+
+    for (let i = poolCursor; i < this.resourceHighlightPool.length; i++) {
+      this.resourceHighlightPool[i]!.group.visible = false;
     }
   }
 
@@ -5908,6 +6974,17 @@ export class WorldRenderer {
     const path = ANIMAL_MODEL_PATHS[a.kind] ?? 'models/animal_fox.glb';
     const cloned = this.assetManager.cloneAnimatedModel(path, isMythic ? null : a.team);
     const modelRoot = cloned.scene;
+    const animalKindStr = String(a.kind);
+    if (
+      !isMythic &&
+      !a.isSacred &&
+      (animalKindStr === 'deer' ||
+        animalKindStr === 'fox' ||
+        animalKindStr === 'boar' ||
+        animalKindStr === 'wolf')
+    ) {
+      modelRoot.scale.setScalar(0.68);
+    }
     if (!this.outlinesEnabled) {
       modelRoot.traverse((obj) => {
         if (obj.userData?.isMangaOutline) obj.visible = false;
@@ -6199,15 +7276,51 @@ export class WorldRenderer {
     this.ndcVec.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.ndcVec, this.cameraController.camera);
 
-    if (this.terrainRenderer) {
-      const hits = this.raycaster.intersectObject(this.terrainRenderer.getRaycastTarget(), false);
-      if (hits.length > 0) {
-        const pt = hits[0]!.point;
-        return { x: pt.x, y: pt.y, z: pt.z };
+    const map = this.map;
+    if (map) {
+      const origin = this.raycaster.ray.origin;
+      const dir = this.raycaster.ray.direction;
+
+      if (dir.y < -0.001) {
+        const invNegDirY = 1 / -dir.y;
+        const tMin = Math.max(0.5, (origin.y - 26) * invNegDirY);
+        const tMax = Math.min(420, (origin.y + 8) * invNegDirY);
+        if (tMax >= tMin) {
+          const step = Math.max(2.0, (tMax - tMin) / 80);
+          let tPrev = tMin;
+          for (let i = 0; i <= 80; i++) {
+            const t = Math.min(tMax, tMin + i * step);
+            const rx = origin.x + dir.x * t;
+            const rz = origin.z + dir.z * t;
+            const rayY = origin.y + dir.y * t;
+            const h = map.sampleHeight(rx, rz);
+            if (rayY <= h) {
+              let lo = tPrev;
+              let hi = t;
+              for (let b = 0; b < 7; b++) {
+                const mid = (lo + hi) * 0.5;
+                const mx = origin.x + dir.x * mid;
+                const mz = origin.z + dir.z * mid;
+                const my = origin.y + dir.y * mid;
+                if (my <= map.sampleHeight(mx, mz)) {
+                  hi = mid;
+                } else {
+                  lo = mid;
+                }
+              }
+              const tf = (lo + hi) * 0.5;
+              const fx = origin.x + dir.x * tf;
+              const fz = origin.z + dir.z * tf;
+              return { x: fx, y: map.sampleHeight(fx, fz), z: fz };
+            }
+            if (t >= tMax) break;
+            tPrev = t;
+          }
+        }
       }
     }
 
-    const waterY = this.map ? this.map.waterLevel : 0;
+    const waterY = map ? map.waterLevel : 0;
     this.fallbackPlane.constant = -waterY;
     const hit = this.raycaster.ray.intersectPlane(this.fallbackPlane, this.tmpVec3);
     if (!hit) return null;
@@ -6218,40 +7331,210 @@ export class WorldRenderer {
     this.ndcVec.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.ndcVec, this.cameraController.camera);
 
-    const targets: THREE.Object3D[] = [
-      this.unitsGroup,
-      this.buildingsGroup,
-      this.animalsGroup,
-      this.resourcesGroup,
-    ];
-    const hits = this.raycaster.intersectObjects(targets, true);
-    for (let i = 0; i < hits.length; i++) {
-      const h = hits[i]!;
-      // InstancedMesh resource picking
-      if (h.instanceId !== undefined && h.object.userData?.instanceIds) {
-        const instanceIds = h.object.userData.instanceIds as number[];
-        const resId = instanceIds[h.instanceId];
-        if (resId !== undefined) {
-          const slot = this.resourceSlots.get(resId);
-          if (slot && slot.visibleInMesh && !slot.depleted) {
-            return {
-              type: 'resource',
-              id: resId,
-              point: h.point.clone(),
-            };
+    const origin = this.raycaster.ray.origin;
+    const dir = this.raycaster.ray.direction;
+    const ox = origin.x;
+    const oy = origin.y;
+    const oz = origin.z;
+    const dx = dir.x;
+    const dy = dir.y;
+    const dz = dir.z;
+
+    let bestType: PickEntityType | null = null;
+    let bestId = -1;
+    let bestScore = Infinity;
+    let bestT = Infinity;
+
+    // a. Units (priority bonus 2.5)
+    for (const vis of this.unitVisuals.values()) {
+      if (!vis.group.visible) continue;
+      const stats = UNITS[vis.kind];
+      let r = Math.max(0.85, stats.radius * 1.38);
+      const ac = stats.armorClasses;
+      for (let i = 0; i < ac.length; i++) {
+        const cls = ac[i];
+        if (cls === 'hero' || cls === 'demon' || cls === 'cavalry' || cls === 'siege') {
+          if (r < 1.35) r = 1.35;
+          break;
+        }
+      }
+      const by = vis.y + (vis.flightAlt || 0);
+      const tLow = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, by + 0.85, vis.z, r);
+      if (tLow > 0) {
+        const score = tLow - 2.5;
+        if (score < bestScore) {
+          bestScore = score;
+          bestType = 'unit';
+          bestId = vis.id;
+          bestT = tLow;
+        }
+      }
+      const tHigh = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, by + 1.85, vis.z, r * 0.92);
+      if (tHigh > 0) {
+        const score = tHigh - 2.5;
+        if (score < bestScore) {
+          bestScore = score;
+          bestType = 'unit';
+          bestId = vis.id;
+          bestT = tHigh;
+        }
+      }
+    }
+
+    // b. Animals & Mythic creatures (priority bonus 1.5)
+    for (const vis of this.animalVisuals.values()) {
+      if (!vis.group.visible) continue;
+      const r = vis.isMythic ? 2.0 : 1.15;
+      const cy = vis.y + (vis.isMythic ? 1.5 : 0.8);
+      const t = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, cy, vis.z, r);
+      if (t > 0) {
+        const score = t - 1.5;
+        if (score < bestScore) {
+          bestScore = score;
+          bestType = 'animal';
+          bestId = vis.id;
+          bestT = t;
+        }
+      }
+    }
+
+    // c. Buildings (priority bonus 0.3, farm -1.0)
+    for (const vis of this.buildingVisuals.values()) {
+      if (!vis.group.visible) continue;
+      const stats = BUILDINGS[vis.kind];
+      const bx = vis.group.position.x;
+      const by = vis.group.position.y;
+      const bz = vis.group.position.z;
+
+      if (vis.kind === 'farm') {
+        const r = Math.max(1.8, stats.footprintRadius * 0.85);
+        const t = intersectRaySphereT(ox, oy, oz, dx, dy, dz, bx, by + 0.3, bz, r);
+        if (t > 0) {
+          const score = t + 1.0; // priority bonus -1.0
+          if (score < bestScore) {
+            bestScore = score;
+            bestType = 'building';
+            bestId = vis.id;
+            bestT = t;
           }
         }
         continue;
       }
 
-      const info = this.findPickData(h.object);
-      if (info && this.isEntityGroupVisible(info.type, info.id)) {
-        return {
-          type: info.type,
-          id: info.id,
-          point: h.point.clone(),
-        };
+      let r: number;
+      let h: number;
+      if (vis.kind === 'wall') {
+        r = 1.35;
+        h = 2.6;
+      } else if (vis.kind === 'gate') {
+        r = 1.9;
+        h = 3.8;
+      } else {
+        r = Math.max(1.5, stats.footprintRadius * 0.92);
+        h = Math.max(2.8, vis.modelHeight);
       }
+
+      const tBase = intersectRaySphereT(ox, oy, oz, dx, dy, dz, bx, by + Math.min(h * 0.35, 1.6), bz, r);
+      if (tBase > 0) {
+        const score = tBase - 0.3;
+        if (score < bestScore) {
+          bestScore = score;
+          bestType = 'building';
+          bestId = vis.id;
+          bestT = tBase;
+        }
+      }
+      const tUpper = intersectRaySphereT(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        bx,
+        by + Math.min(h * 0.72, 4.2),
+        bz,
+        r * 0.88,
+      );
+      if (tUpper > 0) {
+        const score = tUpper - 0.3;
+        if (score < bestScore) {
+          bestScore = score;
+          bestType = 'building';
+          bestId = vis.id;
+          bestT = tUpper;
+        }
+      }
+    }
+
+    // d. Resources (trees, mines, berry bushes; priority bonus 0.0)
+    for (const slot of this.resourceSlots.values()) {
+      if (!slot.visibleInMesh || slot.depleted) continue;
+      if (slot.kind.startsWith('tree_')) {
+        const tTrunk = intersectRaySphereT(
+          ox,
+          oy,
+          oz,
+          dx,
+          dy,
+          dz,
+          slot.x,
+          slot.y + 1.5,
+          slot.z,
+          Math.max(0.85, slot.radius * 0.95),
+        );
+        if (tTrunk > 0 && tTrunk < bestScore) {
+          bestScore = tTrunk;
+          bestType = 'resource';
+          bestId = slot.id;
+          bestT = tTrunk;
+        }
+        const tCanopy = intersectRaySphereT(
+          ox,
+          oy,
+          oz,
+          dx,
+          dy,
+          dz,
+          slot.x,
+          slot.y + 3.8,
+          slot.z,
+          Math.max(1.45, slot.radius * 1.45),
+        );
+        if (tCanopy > 0 && tCanopy < bestScore) {
+          bestScore = tCanopy;
+          bestType = 'resource';
+          bestId = slot.id;
+          bestT = tCanopy;
+        }
+      } else {
+        const tNode = intersectRaySphereT(
+          ox,
+          oy,
+          oz,
+          dx,
+          dy,
+          dz,
+          slot.x,
+          slot.y + 0.85,
+          slot.z,
+          Math.max(1.25, slot.radius * 1.15),
+        );
+        if (tNode > 0 && tNode < bestScore) {
+          bestScore = tNode;
+          bestType = 'resource';
+          bestId = slot.id;
+          bestT = tNode;
+        }
+      }
+    }
+
+    if (bestType !== null) {
+      return {
+        type: bestType,
+        id: bestId,
+        point: new THREE.Vector3(ox + dx * bestT, oy + dy * bestT, oz + dz * bestT),
+      };
     }
 
     // Screen-space fallback for small moving units so clicking feels responsive
@@ -6351,34 +7634,6 @@ export class WorldRenderer {
     return ids;
   }
 
-  private isEntityGroupVisible(type: PickEntityType, id: number): boolean {
-    switch (type) {
-      case 'unit':
-        return this.unitVisuals.get(id)?.group.visible ?? false;
-      case 'building':
-        return this.buildingVisuals.get(id)?.group.visible ?? false;
-      case 'resource': {
-        const slot = this.resourceSlots.get(id);
-        return Boolean(slot && slot.visibleInMesh && !slot.depleted);
-      }
-      case 'animal':
-        return this.animalVisuals.get(id)?.group.visible ?? false;
-    }
-  }
-
-  private findPickData(obj: THREE.Object3D | null): { type: PickEntityType; id: number } | null {
-    let cur: THREE.Object3D | null = obj;
-    while (cur) {
-      const t = cur.userData?.entityType as PickEntityType | undefined;
-      const id = cur.userData?.entityId as number | undefined;
-      if (t !== undefined && id !== undefined) {
-        return { type: t, id };
-      }
-      cur = cur.parent;
-    }
-    return null;
-  }
-
   private tagPickable(root: THREE.Object3D, type: PickEntityType, id: number): void {
     root.userData.entityType = type;
     root.userData.entityId = id;
@@ -6449,6 +7704,10 @@ export class WorldRenderer {
 
   public clearVisualPools(): void {
     this.hoveredTarget = null;
+    this.selectedResourceId = null;
+    this.hasVillagerSelected = false;
+    this.buildingCommandFlashes.clear();
+    this.activeVillagerResourceIds.clear();
     for (const vis of this.unitVisuals.values()) {
       this.unitsGroup.remove(vis.group);
       vis.mixer.stopAllAction();
@@ -6518,6 +7777,14 @@ export class WorldRenderer {
     this.brushTargetMesh.geometry.dispose();
     this.brushTargetMat.dispose();
     this.brushTargetTex.dispose();
+    this.resourceOuterRingGeo.dispose();
+    this.resourceBeaconGeo.dispose();
+    this.resourceBeaconTex.dispose();
+    for (const entry of this.resourceHighlightPool) {
+      entry.innerMat.dispose();
+      entry.outerMat.dispose();
+      entry.beaconMat.dispose();
+    }
 
     for (const d of this.craneDisposables) {
       d.dispose();
@@ -6797,7 +8064,7 @@ export class WorldRenderer {
         const cloned = this.assetManager.cloneAnimatedModel(UNITS.cavalry.modelPath, 7);
         const group = new THREE.Group();
         const modelRoot = cloned.scene;
-        modelRoot.scale.setScalar(UNITS.cavalry.scale * 1.06);
+        modelRoot.scale.setScalar(UNITS.cavalry.scale * 1.06 * 0.82);
 
         // Paint the horse snow-white so the departing couple looks mythic and unmistakable
         modelRoot.traverse((obj) => {
@@ -6863,7 +8130,7 @@ export class WorldRenderer {
       const cloned = this.assetManager.cloneAnimatedModel(UNITS.cavalry.modelPath, teamId);
       const group = new THREE.Group();
       const modelRoot = cloned.scene;
-      modelRoot.scale.setScalar(UNITS.cavalry.scale);
+      modelRoot.scale.setScalar(UNITS.cavalry.scale * 0.82);
       // Hide ALL rider meshes so ONLY the frightened riderless horse bolts away!
       this.hideCavalryRiderMeshes(modelRoot);
       const runYaw = awayYaw + (Math.random() - 0.5) * 0.45;

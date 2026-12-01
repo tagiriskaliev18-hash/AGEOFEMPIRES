@@ -1,5 +1,5 @@
 import { TEAM_COLORS } from '../data/civs';
-import type { FogState, SimSnapshot, TeamId, Vec2 } from '../data/types';
+import { NEUTRAL_TEAM_PEASANTS, type FogState, type SimSnapshot, type TeamId, type Vec2 } from '../data/types';
 
 export interface MinimapMapData {
   worldSize?: number;
@@ -75,8 +75,8 @@ export class MinimapRenderer {
   private rx = 114;
   private ry = 75;
 
-  private halfW = 126;
-  private halfH = 126;
+  private halfW = 150;
+  private halfH = 150;
   private localTeam: TeamId = 0;
   private mapRef: MinimapMapData | null = null;
 
@@ -227,7 +227,7 @@ export class MinimapRenderer {
       this.halfH = map.halfSize;
       return;
     }
-    const w = map.worldSize ?? map.width ?? map.size ?? 192;
+    const w = map.worldSize ?? map.width ?? map.size ?? 300;
     const h = map.worldSize ?? map.height ?? map.size ?? w;
     this.halfW = Math.max(10, w * 0.5);
     this.halfH = Math.max(10, h * 0.5);
@@ -619,9 +619,11 @@ export class MinimapRenderer {
       ctx.fillStyle =
         b.kind === 'shrine' && b.team === this.localTeam
           ? '#f49bb8'
-          : b.team === this.localTeam
-            ? col.secondary
-            : col.primary;
+          : b.team === NEUTRAL_TEAM_PEASANTS
+            ? '#d8bc82'
+            : b.team === this.localTeam
+              ? col.secondary
+              : col.primary;
       ctx.fillRect(sx - half, sy - half, size, size);
     }
   }
@@ -644,7 +646,13 @@ export class MinimapRenderer {
         u.kind === 'kansai_dragon';
       const radius = isHero ? 3.2 : u.kind === 'daimyo' || u.kind === 'ozutsu' ? 2.5 : 1.7;
       const col = TEAM_COLORS[u.team] ?? TEAM_COLORS[1];
-      ctx.fillStyle = isHero ? '#ffd84d' : u.team === this.localTeam ? col.secondary : col.primary;
+      ctx.fillStyle = isHero
+        ? '#ffd84d'
+        : u.team === NEUTRAL_TEAM_PEASANTS
+          ? '#d8bc82'
+          : u.team === this.localTeam
+            ? col.secondary
+            : col.primary;
       ctx.beginPath();
       ctx.arc(sx, sy, radius, 0, Math.PI * 2);
       ctx.fill();

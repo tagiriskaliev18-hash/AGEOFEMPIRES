@@ -33,12 +33,14 @@ import { GameSimulation } from './sim/simulation';
 import { HudController, type HudCallbacks, type QualityPreset, type TimeOfDayPhase } from './ui/HudController';
 
 const FIXED_DT = 0.05;
-const MAX_STEPS_PER_FRAME = 4;
+const MAX_STEPS_PER_FRAME = 2;
 const SPEED_STEPS = [1, 1.5, 2] as const;
 
 export interface AoeDebugApi {
   getStats: () => {
     fps: number;
+    avgFrameMs: number;
+    maxFrameMs: number;
     render: {
       calls: number;
       triangles: number;
@@ -243,6 +245,11 @@ async function bootstrap(): Promise<void> {
   let fpsFrames = 0;
   let fpsAccum = 0;
   let currentFps = 60;
+  const frameTimeRing = new Float32Array(30);
+  let frameTimeIdx = 0;
+  let frameTimeCount = 0;
+  let avgFrameMs = 0;
+  let maxFrameMs = 0;
 
   // Unlock WebAudio on first user gesture
   const unlockAudio = (): void => {
@@ -375,6 +382,19 @@ async function bootstrap(): Promise<void> {
         return true;
       case 'cancel_building':
         return ownsBuilding(cmd.buildingId) ? sim.cancelIncompleteBuilding(cmd.buildingId) : false;
+      case 'demolish_building':
+        return ownsBuilding(cmd.buildingId) ? sim.demolishBuilding(team, cmd.buildingId) : false;
+      case 'toggle_gate_lock':
+        return ownsBuilding(cmd.buildingId) ? sim.toggleGateLock(team, cmd.buildingId) : false;
+      case 'convert_wall_to_gate':
+        return ownsBuilding(cmd.wallBuildingId) ? sim.convertWallToGate(team, cmd.wallBuildingId) : false;
+      case 'accept_peasant_quest':
+        return sim.acceptPeasantQuest(team, cmd.questId);
+      case 'decline_peasant_quest':
+        sim.declinePeasantQuest(cmd.questId);
+        return true;
+      case 'pray_at_altar':
+        return ownsBuilding(cmd.buildingId) ? sim.prayAtAltar(team, cmd.buildingId) : false;
       case 'market_trade':
         return sim.marketTrade(team, cmd.action, cmd.kind);
       case 'set_stance': {
@@ -452,6 +472,7 @@ async function bootstrap(): Promise<void> {
       solarSuns: state.solarSuns,
       samuraiQuest: state.samuraiQuest,
       edoiaQuest: state.edoiaQuest,
+      peasantQuests: state.peasantQuests ?? baseSnap.peasantQuests,
       sunmoPeaceTimer: state.sunmoPeaceTimer,
       activeDialog: dlg,
       events: state.events,
@@ -594,6 +615,47 @@ async function bootstrap(): Promise<void> {
       if (!isRemoteClient()) {
         sim.dismissActiveDialog();
       } else if (remoteSnapshot) {
+        remoteSnapshot.activeDialog = null;
+      }
+      hud.markDirty();
+    },
+    onAcceptPeasantQuest: (questId: number) => {
+      if (isRemoteClient()) {
+        const snap = getActiveSnapshot();
+        const q = snap.peasantQuests.find((x) => x.id === questId);
+        const player = snap.players[localTeam];
+        if (q && q.kind === 'donate' && player) {
+          const res = player.resources;
+          if (
+            res.wood < (q.requestWood ?? 0) ||
+            res.food < (q.requestFood ?? 0) ||
+            res.stone < (q.requestStone ?? 0)
+          ) {
+            sound.playError();
+            hud.showToast('Недостаточно ресурсов', 'Не хватает ресурсов для помощи хутору.', 'danger');
+            return;
+          }
+        }
+        dispatchLocalCommand({ type: 'accept_peasant_quest', questId });
+        sound.playUiClick();
+        if (remoteSnapshot?.activeDialog?.peasantQuestId === questId) {
+          remoteSnapshot.activeDialog = null;
+        }
+        hud.markDirty();
+        return;
+      }
+      const ok = dispatchLocalCommand({ type: 'accept_peasant_quest', questId });
+      if (ok) {
+        sound.playUiClick();
+      } else {
+        sound.playError();
+        hud.showToast('Недостаточно ресурсов', 'Не хватает ресурсов для помощи хутору.', 'danger');
+      }
+      hud.markDirty();
+    },
+    onDeclinePeasantQuest: (questId: number) => {
+      dispatchLocalCommand({ type: 'decline_peasant_quest', questId });
+      if (isRemoteClient() && remoteSnapshot?.activeDialog?.peasantQuestId === questId) {
         remoteSnapshot.activeDialog = null;
       }
       hud.markDirty();
@@ -761,6 +823,120 @@ async function bootstrap(): Promise<void> {
     },
     onUngarrison: (buildingId: number) => {
       dispatchLocalCommand({ type: 'ungarrison', buildingId });
+    },
+    onDemolishBuilding: (buildingId: number) => {
+      if (isRemoteClient()) {
+        const snap = getActiveSnapshot();
+        const b = snap.buildings.find((x) => x.id === buildingId && x.team === localTeam);
+        if (
+          b?.kind === 'town_center' &&
+          snap.buildings.filter((x) => x.team === localTeam && x.kind === 'town_center' && x.hp > 0).length <= 1
+        ) {
+          sound.playError();
+          hud.showToast('Снос запрещён', 'Нельзя снести последнюю Главную усадьбу!', 'danger');
+          return;
+        }
+        dispatchLocalCommand({ type: 'demolish_building', buildingId });
+        input.clearSelection();
+        sound.playUiClick();
+        hud.markDirty();
+        return;
+      }
+      const ok = dispatchLocalCommand({ type: 'demolish_building', buildingId });
+      if (ok) {
+        input.clearSelection();
+        sound.playUiClick();
+      } else {
+        sound.playError();
+      }
+      hud.markDirty();
+    },
+    onToggleGateLock: (buildingId: number) => {
+      if (isRemoteClient()) {
+        dispatchLocalCommand({ type: 'toggle_gate_lock', buildingId });
+        sound.playUiClick();
+        hud.markDirty();
+        return;
+      }
+      const ok = dispatchLocalCommand({ type: 'toggle_gate_lock', buildingId });
+      if (ok) {
+        const b = sim.getSnapshot().buildings.find((item) => item.id === buildingId);
+        sound.playUiClick();
+        hud.showToast(
+          b?.gateLocked ? '🔒 Ворота заперты' : '🔓 Ворота открыты',
+          b?.gateLocked
+            ? 'Проход закрыт для всех отрядов, включая союзников.'
+            : 'Ворота автоматически открываются перед вашими войсками.',
+          'info'
+        );
+      } else {
+        sound.playError();
+      }
+      hud.markDirty();
+    },
+    onConvertWallToGate: (wallBuildingId: number) => {
+      if (isRemoteClient()) {
+        const res = getActiveSnapshot().players[localTeam]?.resources;
+        if (!res || res.wood < 30 || res.stone < 30) {
+          sound.playError();
+          hud.showToast('Недостаточно ресурсов', 'Для перестройки стены в ворота нужно 30 дерева и 30 камня.', 'danger');
+          return;
+        }
+        dispatchLocalCommand({ type: 'convert_wall_to_gate', wallBuildingId });
+        sound.playUiClick();
+        hud.showToast(
+          '🏯 Стена перестроена в ворота',
+          'Крепостные ворота готовы и открываются перед вашими войсками.',
+          'gold'
+        );
+        hud.markDirty();
+        return;
+      }
+      const ok = dispatchLocalCommand({ type: 'convert_wall_to_gate', wallBuildingId });
+      if (ok) {
+        sound.playUiClick();
+        hud.showToast(
+          '🏯 Стена перестроена в ворота',
+          'Крепостные ворота готовы и открываются перед вашими войсками.',
+          'gold'
+        );
+      } else {
+        sound.playError();
+        hud.showToast('Недостаточно ресурсов', 'Для перестройки стены в ворота нужно 30 дерева и 30 камня.', 'danger');
+      }
+      hud.markDirty();
+    },
+    onPrayAtAltar: (buildingId: number) => {
+      if (isRemoteClient()) {
+        const snap = getActiveSnapshot();
+        const player = snap.players[localTeam];
+        if (snap.buildings.some((b) => b.team === localTeam && b.hp > 0 && b.kind === 'demon_barracks')) {
+          sound.playError();
+          hud.showToast('👹 Алтарь осквернён', 'Казарма Демонов осквернила земли — Богиня Кицунэ не принимает молитвы!', 'danger');
+          return;
+        }
+        if ((player?.altarPrayerCooldown ?? 0) > 0.2) {
+          sound.playError();
+          hud.showToast('Молитва перезаряжается', `Осталось ${Math.ceil(player?.altarPrayerCooldown ?? 0)}с`, 'info');
+          return;
+        }
+        if (!player || player.resources.gold < 45 || player.resources.food < 35) {
+          sound.playError();
+          hud.showToast('Недостаточно ресурсов', 'Для молитвы Богине Кицунэ нужно 35 риса и 45 золота.', 'danger');
+          return;
+        }
+        dispatchLocalCommand({ type: 'pray_at_altar', buildingId });
+        sound.playUiClick();
+        hud.markDirty();
+        return;
+      }
+      const ok = dispatchLocalCommand({ type: 'pray_at_altar', buildingId });
+      if (ok) {
+        sound.playUiClick();
+      } else {
+        sound.playError();
+      }
+      hud.markDirty();
     },
     onStopUnits: () => {
       const ids = getSelectedPlayerUnitIds(getActiveSnapshot(), localTeam, input.getSelection());
@@ -1033,7 +1209,8 @@ async function bootstrap(): Promise<void> {
     },
     onBlockedActionHint: (message) => {
       sound.playError();
-      hud.showToast('Щит Богини Суньмо', message, 'spirit');
+      const title = message.includes('Дракон') ? '🐉 Небесный полёт' : 'Щит Богини Суньмо';
+      hud.showToast(title, message, 'spirit');
     },
     onBrushModeChanged: (power) => {
       activeBrushPower = power;
@@ -1137,6 +1314,33 @@ async function bootstrap(): Promise<void> {
           hud.markDirty();
         }
       }
+    },
+    onDemolishBuilding: (buildingId: number) => {
+      if (isRemoteClient()) {
+        const snap = getActiveSnapshot();
+        const b = snap.buildings.find((x) => x.id === buildingId && x.team === localTeam);
+        if (
+          b?.kind === 'town_center' &&
+          snap.buildings.filter((x) => x.team === localTeam && x.kind === 'town_center' && x.hp > 0).length <= 1
+        ) {
+          sound.playError();
+          hud.showToast('Снос запрещён', 'Нельзя снести последнюю Главную усадьбу!', 'danger');
+          return;
+        }
+        dispatchLocalCommand({ type: 'demolish_building', buildingId });
+        input.clearSelection();
+        sound.playUiClick();
+        hud.markDirty();
+        return;
+      }
+      const ok = dispatchLocalCommand({ type: 'demolish_building', buildingId });
+      if (ok) {
+        input.clearSelection();
+        sound.playUiClick();
+      } else {
+        sound.playError();
+      }
+      hud.markDirty();
     },
   };
 
@@ -1310,6 +1514,8 @@ async function bootstrap(): Promise<void> {
               hud.showToast('👹 Дар Демона Они!', msg, 'danger');
             } else if (kindTag === 'oni_down') {
               hud.showToast('⚠ Откат шкалы Они', msg, 'info');
+            } else if (kindTag === 'prayer_blocked') {
+              hud.showToast('👹 Алтарь осквернён', msg, 'danger');
             }
             hud.markDirty();
           }
@@ -1324,6 +1530,13 @@ async function bootstrap(): Promise<void> {
         }
         case 'building_destroyed':
           camera.addShake(0.55);
+          if (ev.team === localTeam && isMatchActive && ev.detail) {
+            if (ev.detail === 'blocked_last_tc') {
+              hud.showToast('Снос запрещён', 'Нельзя снести последнюю Главную усадьбу!', 'danger');
+            } else if (ev.detail.startsWith('demolished|')) {
+              hud.showToast('Постройка снесена', ev.detail.slice('demolished|'.length), 'info');
+            }
+          }
           break;
         case 'wood_chop':
           if (ev.entityId !== undefined) {
@@ -1356,7 +1569,16 @@ async function bootstrap(): Promise<void> {
           break;
         case 'amaterasu_blessing':
           if (ev.team === localTeam && isMatchActive) {
-            hud.showToast('☀ Благословение Аматэрасу', 'Белая волчица одарила ваш клан светом и духом!', 'spirit');
+            if (ev.detail?.startsWith('altar_prayer|')) {
+              const gain = ev.detail.split('|')[1] ?? '24';
+              hud.showToast(
+                '🙏 Молитва Богине Кицунэ',
+                `Богиня услышала ваш клан: +${gain} к Милости Кицунэ!`,
+                'spirit'
+              );
+            } else {
+              hud.showToast('☀ Благословение Аматэрасу', 'Белая волчица одарила ваш клан светом и духом!', 'spirit');
+            }
             hud.markDirty();
           }
           break;
@@ -1414,6 +1636,17 @@ async function bootstrap(): Promise<void> {
             hud.triggerAttackPing(ev.pos.x, ev.pos.z);
           }
           break;
+        case 'peasant_plunder':
+          if (ev.team === localTeam && isMatchActive && ev.detail) {
+            const isHomestead = ev.detail.includes('Усадьба разграблена');
+            hud.showToast(
+              isHomestead ? '🔥 Усадьба разграблена!' : '🔥 Разбой!',
+              ev.detail,
+              'danger'
+            );
+            hud.markDirty();
+          }
+          break;
         default:
           break;
       }
@@ -1465,6 +1698,8 @@ async function bootstrap(): Promise<void> {
       const player = snap.players[0];
       return {
         fps: Math.round(currentFps),
+        avgFrameMs: Number(avgFrameMs.toFixed(2)),
+        maxFrameMs: Number(maxFrameMs.toFixed(2)),
         render: { ...worldRenderer.renderer.info.render },
         unitCount: snap.units.filter((u) => u.hp > 0).length,
         buildingCount: snap.buildings.filter((b) => b.hp > 0).length,
@@ -1542,6 +1777,7 @@ async function bootstrap(): Promise<void> {
   const showcaseParam = params.get('showcase') === '1';
   const closeupParam = params.get('closeup') === '1';
   const qaParam = params.get('qa') === '1';
+  const introParam = params.get('intro') === '1';
   const civParam = parseCivParam(params.get('civ'));
   const difficultyParam = parseDifficultyParam(params.get('difficulty'));
   const ageParam = parseAgeParam(params.get('age'));
@@ -1563,7 +1799,7 @@ async function bootstrap(): Promise<void> {
   if (qaParam) {
     qaTelemetryEl = document.createElement('div');
     qaTelemetryEl.id = 'qa-telemetry';
-    qaTelemetryEl.textContent = 'FPS: -- | Calls: -- | Tris: -- | GLBs: --/-- (Fallbacks: --) | Time: --';
+    qaTelemetryEl.textContent = 'FPS: -- | Frame: --ms (max --ms) | Calls: -- | Tris: -- | GLBs: --/-- (Fallbacks: --) | Time: --';
     document.body.appendChild(qaTelemetryEl);
   }
 
@@ -1619,6 +1855,9 @@ async function bootstrap(): Promise<void> {
     await applySimulation(previewSim, false);
     hud.hideLoading();
     hud.showMainMenu();
+    if (introParam || !qaParam) {
+      hud.showIntroSplash();
+    }
   }
 
   // 3. Start main render + fixed-timestep simulation loop
@@ -1632,8 +1871,24 @@ async function bootstrap(): Promise<void> {
   const reusableCamBounds = { corners: reusableCorners };
 
   worldRenderer.renderer.setAnimationLoop((nowMs: number) => {
-    const rawDt = Math.max(0, (nowMs - lastTimeMs) / 1000);
+    const rawDtMs = Math.max(0, nowMs - lastTimeMs);
+    const rawDt = rawDtMs / 1000;
     lastTimeMs = nowMs;
+
+    if (rawDtMs > 0) {
+      frameTimeRing[frameTimeIdx] = rawDtMs;
+      frameTimeIdx = (frameTimeIdx + 1) % frameTimeRing.length;
+      if (frameTimeCount < frameTimeRing.length) frameTimeCount++;
+      let sumMs = 0;
+      let peakMs = 0;
+      for (let fi = 0; fi < frameTimeCount; fi++) {
+        const v = frameTimeRing[fi]!;
+        sumMs += v;
+        if (v > peakMs) peakMs = v;
+      }
+      avgFrameMs = sumMs / frameTimeCount;
+      maxFrameMs = peakMs;
+    }
 
     fpsFrames++;
     fpsAccum += rawDt;
@@ -1657,8 +1912,12 @@ async function bootstrap(): Promise<void> {
           .map(([k, v]) => `${k}:${v}`)
           .join(' ');
         const tod = worldRenderer.getTimeOfDayState();
+        const avgMs = avgFrameMs.toFixed(1);
+        const maxMs = maxFrameMs.toFixed(1);
+        const gpuName = (worldRenderer as unknown as { getGpuName?: () => string }).getGpuName?.() ?? '';
+        const gpuSuffix = gpuName ? ` | GPU: ${gpuName}` : '';
         qaTelemetryEl.textContent =
-          `FPS: ${Math.round(currentFps)} | Calls: ${info.calls} | Tris: ${info.triangles} | GLBs: ${animStats.loadedReal}/${totalAssets} (Fallbacks: ${animStats.fallbacks}) | Time: ${tod.phase}\n` +
+          `FPS: ${Math.round(currentFps)} | Frame: ${avgMs}ms (max ${maxMs}ms) | Calls: ${info.calls} | Tris: ${info.triangles} | GLBs: ${animStats.loadedReal}/${totalAssets} (Fallbacks: ${animStats.fallbacks}) | Time: ${tod.phase}${gpuSuffix}\n` +
           `Anim: ${animBreakdown || 'None'}`;
       }
     }

@@ -124,12 +124,23 @@ try {
             '--start-fullscreen',
             '--no-first-run',
             '--no-default-browser-check',
-            '--disable-features=Translate',
-            '--use-angle=d3d11',
-            '--enable-webgl',
             '--ignore-gpu-blocklist',
-            '--enable-gpu-rasterization'
+            '--enable-gpu-rasterization',
+            '--enable-zero-copy',
+            '--enable-webgl',
+            '--use-angle=d3d11',
+            '--force-high-performance-gpu',
+            '--enable-accelerated-2d-canvas',
+            '--disable-background-timer-throttling',
+            '--disable-renderer-backgrounding',
+            '--disable-backgrounding-occluded-windows',
+            '--disable-features=Translate,msEdgeSidebarV2,CalculateNativeWinOcclusion,UseEcoQoSForBackgroundProcess'
         )
+
+        $env:SHIM_MCCOMPAT = '0x800000001'
+        $env:DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1 = '1'
+        $env:GPU_MAX_ALLOC_PERCENT = '100'
+        $env:GPU_USE_SYNC_OBJECTS = '1'
 
         Write-Host '[LAUNCH] Opening Age of Empires: Millennium in fullscreen GPU mode...'
         $browserProc = Start-Process -FilePath $browserExe -ArgumentList $browserArgs -PassThru -Wait

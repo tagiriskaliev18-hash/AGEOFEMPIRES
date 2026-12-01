@@ -21,6 +21,8 @@ export interface BuildingStats {
   cost: Resources;
   buildTime: number;
   ageReq: Age;
+  /** Minimum Demon Oni Karma required to unlock & construct this building (0 = always available) */
+  requiredOniKarma?: number;
   popProvide: number;
   attack: number;
   range: number;
@@ -449,6 +451,35 @@ export const BUILDINGS: Record<BuildingKind, BuildingStats> = {
     los: 8,
     isWall: true,
   },
+  gate: {
+    kind: 'gate',
+    name: 'Крепостные ворота',
+    nameEn: 'Castle Gate (Yagura-mon · 城門)',
+    description:
+      'Укреплённые ворота в стене. Автоматически открываются перед своими войсками и блокируют врагов; можно запереть вручную. Клавиша [R] поворачивает ворота при установке.',
+    hp: 1650,
+    meleeArmor: 4,
+    pierceArmor: 9,
+    footprintRadius: 1.95,
+    gridSize: { w: 2, h: 2 },
+    cost: { wood: 30, food: 0, gold: 0, stone: 45 },
+    buildTime: 18,
+    ageReq: 1,
+    popProvide: 0,
+    attack: 0,
+    range: 0,
+    minRange: 0,
+    attackRate: 0,
+    arrowCount: 0,
+    garrisonCap: 0,
+    dropoffKinds: [],
+    trainableUnits: [],
+    researchableTechs: [],
+    modelKey: 'gate',
+    iconPath: 'icons/bldg_jp_gate.png',
+    decalRadius: 2.8,
+    los: 10,
+  },
   castle: {
     kind: 'castle',
     name: 'Замок Сёгуна',
@@ -509,7 +540,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingStats> = {
     garrisonCap: 0,
     dropoffKinds: [],
     trainableUnits: ['hero_onijutsu', 'hero_dzumamoto', 'hero_shiro'],
-    researchableTechs: [],
+    researchableTechs: ['hero_vitality_1', 'hero_mastery_1', 'hero_ascension_2'],
     modelKey: 'hero_altar',
     iconPath: 'icons/bldg_jp_hero_altar.png',
     decalRadius: 4.8,
@@ -517,6 +548,36 @@ export const BUILDINGS: Record<BuildingKind, BuildingStats> = {
     spiritRate: 0.9,
     healRadius: 9.0,
     healRate: 2.5,
+  },
+  demon_barracks: {
+    kind: 'demon_barracks',
+    name: 'Казармы Демонов',
+    nameEn: 'Demon Barracks (Oni-Heisha · 鬼兵舎)',
+    description:
+      'Проклятая обитель ёкаев. Открывается только при карме Демона Они ≥ 200 (по умолчанию закрыта). Обучает уникальных демонов: Акрё, Дзёрогумо, Ондэко и Сууиба — только демоны получают бонус урона от кармы Они! ⚠ Постройка убьёт всех ваших священников и сожжёт святилища; в Алтаре останется доступен лишь Онидзюцу.',
+    hp: 1550,
+    meleeArmor: 3,
+    pierceArmor: 7,
+    footprintRadius: 3.1,
+    gridSize: { w: 3, h: 3 },
+    cost: { wood: 175, food: 0, gold: 90, stone: 85 },
+    buildTime: 36,
+    ageReq: 1,
+    requiredOniKarma: 200,
+    popProvide: 0,
+    attack: 0,
+    range: 0,
+    minRange: 0,
+    attackRate: 0,
+    arrowCount: 0,
+    garrisonCap: 10,
+    dropoffKinds: [],
+    trainableUnits: ['demon_akuryo', 'demon_jorogumo', 'demon_ondeko', 'demon_suuiba'],
+    researchableTechs: [],
+    modelKey: 'demon_barracks',
+    iconPath: 'icons/bldg_jp_demon_barracks.png',
+    decalRadius: 4.5,
+    los: 16,
   },
 };
 
@@ -535,6 +596,8 @@ export const BUILDING_LIST: BuildingStats[] = [
   BUILDINGS.market,
   BUILDINGS.watch_tower,
   BUILDINGS.wall,
+  BUILDINGS.gate,
   BUILDINGS.castle,
   BUILDINGS.hero_altar,
+  BUILDINGS.demon_barracks,
 ];

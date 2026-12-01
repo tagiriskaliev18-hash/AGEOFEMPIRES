@@ -1,6 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import net from 'node:net';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -20,10 +23,115 @@ const MIME_TYPES = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
   '.ttf': 'font/ttf',
   '.svg': 'image/svg+xml',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
+
+let mpChild = null;
+let mpPort = null;
+
+function getLanIps() {
+  const ips = [];
+  const ifaces = os.networkInterfaces();
+  for (const entries of Object.values(ifaces)) {
+    if (!entries) continue;
+    for (const info of entries) {
+      if (info.family === 'IPv4' && !info.internal && !ips.includes(info.address)) {
+        ips.push(info.address);
+      }
+    }
+  }
+  if (!ips.includes('127.0.0.1')) {
+    ips.push('127.0.0.1');
+  }
+  return ips;
+}
+
+function waitForPort(port, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    let settled = false;
+    let timer = null;
+
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      resolve(ok);
+    };
+
+    const probe = () => {
+      if (settled) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        finish(false);
+        return;
+      }
+
+      const socket = net.createConnection({ host: '127.0.0.1', port });
+      socket.setTimeout(Math.min(remaining, 250));
+
+      const retry = () => {
+        socket.destroy();
+        if (settled) return;
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          finish(false);
+        } else {
+          timer = setTimeout(probe, Math.min(80, left));
+        }
+      };
+
+      socket.once('connect', () => {
+        socket.destroy();
+        finish(true);
+      });
+      socket.once('timeout', retry);
+      socket.once('error', retry);
+    };
+
+    probe();
+  });
+}
+
+function killMpChild() {
+  if (mpChild && !mpChild.killed) {
+    try {
+      mpChild.kill();
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+  mpChild = null;
+  mpPort = null;
+}
+
+process.on('exit', killMpChild);
+process.on('SIGINT', () => {
+  killMpChild();
+  process.exit(0);
+});
+process.on('SIGTERM', () => {
+  killMpChild();
+  process.exit(0);
+});
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(body);
+}
 
 function sendError(res, statusCode, message) {
   res.writeHead(statusCode, {
@@ -33,24 +141,80 @@ function sendError(res, statusCode, message) {
   res.end(message);
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   if (!req.url) {
     sendError(res, 400, 'Bad Request');
     return;
   }
 
-  const method = req.method || 'GET';
-  if (method !== 'GET' && method !== 'HEAD') {
-    sendError(res, 405, 'Method Not Allowed');
-    return;
-  }
-
+  let reqUrl;
   let pathname;
   try {
-    const reqUrl = new URL(req.url, `http://${HOST}:${PORT}`);
+    reqUrl = new URL(req.url, `http://${HOST}:${PORT}`);
     pathname = decodeURIComponent(reqUrl.pathname);
   } catch {
     sendError(res, 400, 'Invalid URL');
+    return;
+  }
+
+  const method = req.method || 'GET';
+
+  if (method === 'POST' && pathname === '/api/mp/host') {
+    const rawPort = Number(reqUrl.searchParams.get('port'));
+    const port = Math.max(
+      1024,
+      Math.min(65535, Number.isFinite(rawPort) && rawPort > 0 ? Math.trunc(rawPort) : 7777)
+    );
+
+    if (mpChild && !mpChild.killed && mpPort !== port) {
+      killMpChild();
+    }
+
+    let listening = await waitForPort(port, 160);
+    if (!listening) {
+      const child = spawn(
+        process.execPath,
+        [path.resolve(__dirname, 'server', 'mp-server.mjs'), String(port)],
+        { stdio: 'ignore' }
+      );
+      mpChild = child;
+      mpPort = port;
+      child.once('exit', () => {
+        if (mpChild === child) {
+          mpChild = null;
+          mpPort = null;
+        }
+      });
+      child.once('error', () => {
+        if (mpChild === child) {
+          mpChild = null;
+          mpPort = null;
+        }
+      });
+
+      listening = await waitForPort(port, 3000);
+      if (!listening) {
+        killMpChild();
+        sendJson(res, 200, {
+          ok: false,
+          error: `Multiplayer server failed to open port ${port} within 3000ms.`,
+        });
+        return;
+      }
+    }
+
+    sendJson(res, 200, { ok: true, port, ips: getLanIps() });
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/mp/stop') {
+    killMpChild();
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (method !== 'GET' && method !== 'HEAD') {
+    sendError(res, 405, 'Method Not Allowed');
     return;
   }
 

@@ -23,7 +23,7 @@ export interface FogLike {
 
 const TERRAIN_LAYERS = ['grass', 'mud', 'road', 'rock', 'sand'] as const;
 const TEXTURE_ARRAY_SIZE = 512;
-const SKIRT_HALF_EXTENT = 180; // 360m x 360m outer skirt
+const SKIRT_HALF_EXTENT = 235; // 470m x 470m outer skirt
 const SKIRT_RINGS = 12;
 
 export class TerrainRenderer {
@@ -48,8 +48,8 @@ export class TerrainRenderer {
   private readonly uRoughArray = { value: null as unknown as THREE.DataArrayTexture };
   private readonly uBiomeMap = { value: null as unknown as THREE.DataTexture };
   private readonly uFogMap = { value: null as unknown as THREE.DataTexture };
-  private readonly uWorldSize = { value: 252 };
-  private readonly uWorldHalf = { value: 126 };
+  private readonly uWorldSize = { value: 300 };
+  private readonly uWorldHalf = { value: 150 };
   private readonly uWaterLevel = { value: 0 };
 
   private decalTexture: THREE.CanvasTexture | null = null;
@@ -589,6 +589,16 @@ export class TerrainRenderer {
           );
         }
 
+        float terrainSumiStroke( vec2 p ) {
+          vec2 dUv = vec2( p.x * 0.78 + p.y * 0.62, -p.x * 0.62 + p.y * 0.78 );
+          float press = terrainMacroNoise( vec2( dUv.x * 0.85, dUv.y * 2.25 ) );
+          float phase = dUv.y * 2.35 + ( terrainMacroNoise( vec2( dUv.x * 1.25, dUv.y * 1.05 ) ) - 0.5 ) * 0.56;
+          float ribbon = abs( fract( phase ) - 0.5 ) * 2.0;
+          float bristle = terrainMacroNoise( vec2( dUv.x * 1.75, dUv.y * 7.80 ) );
+          float width = mix( 0.12, 0.42, smoothstep( 0.24, 0.82, press ) );
+          return ( 1.0 - smoothstep( width * 0.40, width + 0.16, ribbon ) ) * smoothstep( 0.24, 0.72, bristle + press * 0.34 );
+        }
+
         void computeTerrainWeights(
           out float wGrass,
           out float wMud,
@@ -710,16 +720,28 @@ export class TerrainRenderer {
           blendedAlbedo += albSand * twSand;
         }
 
-        // Anti-aliased hand-brushed topographic ink strokes on steep slopes & cliff ridges
+        // Anti-aliased multi-scale hand-brushed topographic ink strokes on steep slopes & cliff ridges
+        float tCamDist = length( vViewPosition );
+        float tFarBlend = smoothstep( 36.0, 96.0, tCamDist );
         float tSlope = 1.0 - clamp( vTerrainWorldNormal.y, 0.0, 1.0 );
-        float topoCoord = vTerrainWorldPos.y * 1.15 + ( brushBristle - 0.5 ) * 0.22;
-        float topoFw = clamp( fwidth( topoCoord ), 0.02, 0.45 );
-        float topoWave = fract( topoCoord );
-        float topoDist = abs( topoWave - 0.5 ) * 2.0;
-        float topoInkLine = ( 1.0 - smoothstep( 0.05, 0.16 + topoFw * 1.2, topoDist ) )
-                          * smoothstep( 0.20, 0.34, tSlope )
-                          * ( 1.0 - smoothstep( 0.24, 0.45, topoFw ) );
-        blendedAlbedo = mix( blendedAlbedo, vec3( 0.022, 0.018, 0.032 ), topoInkLine * 0.64 );
+        float tSlopeMask = smoothstep( 0.20, 0.34, tSlope );
+
+        float topoCoordNear = vTerrainWorldPos.y * 1.15 + ( brushBristle - 0.5 ) * 0.22;
+        float topoFwNear = clamp( fwidth( topoCoordNear ), 0.02, 0.48 );
+        float topoDistNear = abs( fract( topoCoordNear ) - 0.5 ) * 2.0;
+        float topoInkNear = ( 1.0 - smoothstep( 0.05, 0.16 + topoFwNear * 1.2, topoDistNear ) )
+                          * tSlopeMask
+                          * ( 1.0 - smoothstep( 0.26, 0.46, topoFwNear ) );
+
+        float topoCoordMacro = vTerrainWorldPos.y * 0.48 + ( brushBristle - 0.5 ) * 0.35;
+        float topoFwMacro = clamp( fwidth( topoCoordMacro ), 0.02, 0.48 );
+        float topoDistMacro = abs( fract( topoCoordMacro ) - 0.5 ) * 2.0;
+        float topoInkMacro = ( 1.0 - smoothstep( 0.06, 0.19 + topoFwMacro * 1.25, topoDistMacro ) )
+                           * tSlopeMask
+                           * ( 1.0 - smoothstep( 0.32, 0.47, topoFwMacro ) );
+
+        float topoInkLine = clamp( mix( topoInkNear, max( topoInkNear * 0.35, topoInkMacro ), tFarBlend ), 0.0, 1.0 );
+        blendedAlbedo = mix( blendedAlbedo, vec3( 0.022, 0.018, 0.032 ), topoInkLine * mix( 0.62, 0.52, tFarBlend ) );
 
         float wetBank = 1.0 - smoothstep( uWaterLevel - 0.15, uWaterLevel + 0.35, vTerrainWorldPos.y );
         vec3 wetTint = mix( vec3( 1.0 ), vec3( 0.56, 0.60, 0.66 ), wetBank * 0.72 );
@@ -781,6 +803,18 @@ export class TerrainRenderer {
           outgoingLight * vec3( 0.64, 0.68, 0.82 ) + vec3( 0.010, 0.012, 0.022 ),
           tShadowBrush * 0.42
         );
+        // Restrained multi-scale diagonal sumi-e brush hatching on shadowed terrain slopes & cliff faces
+        float tHatchFar = smoothstep( 38.0, 105.0, length( vViewPosition ) );
+        float tHatchNear = terrainSumiStroke( vTerrainWorldPos.xz * 0.65 );
+        float tHatchMacro = terrainSumiStroke( vTerrainWorldPos.xz * 0.28 );
+        float tSumiHatch = mix( tHatchNear, tHatchMacro, tHatchFar );
+        float tSlopeShade = max( smoothstep( 0.16, 0.36, tSlope ), smoothstep( 0.30, 0.78, tShadowFactor ) * 0.85 );
+        float tHatchStrength = tSumiHatch * tSlopeShade * mix( 0.30, 0.18, tHatchFar );
+        outgoingLight = mix(
+          outgoingLight,
+          outgoingLight * vec3( 0.52, 0.54, 0.64 ) + vec3( 0.008, 0.009, 0.018 ),
+          tHatchStrength
+        );
         #include <opaque_fragment>`,
       );
 
@@ -817,7 +851,7 @@ export class TerrainRenderer {
         gl_FragColor.rgb = mix( shroudScroll, litOrMemory, exploredT );`,
       );
     };
-    mat.customProgramCacheKey = () => 'okami-shinshu-terrain-brush-v5';
+    mat.customProgramCacheKey = () => 'okami-shinshu-terrain-brush-v6';
     return mat;
   }
 

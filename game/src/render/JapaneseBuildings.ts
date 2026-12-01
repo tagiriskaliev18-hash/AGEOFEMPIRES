@@ -20,7 +20,10 @@ export class JapaneseBuildings {
   private build(kind: BuildingKind, team: TeamId | null): THREE.Group {
     const root = new THREE.Group();
     const parts = new Map<string, THREE.BufferGeometry[]>();
-    const colors: Record<string, number> = { plaster: 0xe9dbbc, wood: 0x45302a, roof: 0x3c5053, trim: 0x8d382f, stone: 0x847c6b, field: 0x9a8b50, banner: team === 1 ? 0xa4392f : 0x426882 };
+    const isDemonBarracks = kind === 'demon_barracks';
+    const colors: Record<string, number> = isDemonBarracks
+      ? { plaster: 0x3b1214, wood: 0x1b1216, roof: 0x240b0e, trim: 0xd9301c, stone: 0x2d2428, field: 0x9a8b50, banner: 0xb81d18 }
+      : { plaster: 0xe9dbbc, wood: 0x45302a, roof: 0x3c5053, trim: 0x8d382f, stone: 0x847c6b, field: 0x9a8b50, banner: team === 1 ? 0xa4392f : 0x426882 };
     const add = (key: string, geo: THREE.BufferGeometry, x: number, y: number, z: number, ry = 0) => {
       geo.rotateY(ry); geo.translate(x, y, z);
       const list = parts.get(key) ?? []; list.push(geo); parts.set(key, list);
@@ -46,6 +49,20 @@ export class JapaneseBuildings {
       box('stone', 0, .2, 0, 4.9, .4, .75);
       box('roof', 0, 2.02, 0, 5.0, .22, .9);
       for (const x of [-2.25, 0, 2.25]) box('wood', x, 1, 0, .16, 2, .65);
+    } else if (kind === 'gate') {
+      for (const sx of [-1.7, 1.7]) {
+        box('stone', sx, 0.9, 0, 1.3, 1.8, 1.5);
+        box('plaster', sx, 2.05, 0, 1.05, 0.65, 1.2);
+        box('wood', sx, 1.8, 0, 1.15, 0.14, 1.3);
+      }
+      box('wood', 0, 2.15, 0, 2.3, 0.32, 1.05);
+      box('plaster', 0, 2.65, 0, 3.6, 0.72, 1.15);
+      box('wood', 0, 2.32, 0, 3.7, 0.12, 1.25);
+      box('wood', -0.52, 1.0, 0, 0.98, 1.95, 0.24);
+      box('wood', 0.52, 1.0, 0, 0.98, 1.95, 0.24);
+      box('trim', -0.52, 1.05, 0.13, 0.76, 0.12, 0.04);
+      box('trim', 0.52, 1.05, 0.13, 0.76, 0.12, 0.04);
+      roof(3.0, 4.8, 2.1, 0.9);
     } else {
       const tall = kind === 'castle' || kind === 'watch_tower';
       const grand = kind === 'town_center' || kind === 'castle' || kind === 'shrine';
@@ -71,9 +88,17 @@ export class JapaneseBuildings {
         for (const x of [-w*.27,w*.27]) for (const z of [-d*.27,d*.27]) box('wood',x,y+.65,z,.12,1.3,.12);
         roof(y+1.3, w*.78, d*.78, .7);
       }
-      if (grand || kind === 'dojo') {
+      if (grand || kind === 'dojo' || isDemonBarracks) {
         box('wood', -w*.37, 1.05, d/2+.22, .07, 1.9, .07);
         box('banner', -w*.37, 1.45, d/2+.27, .55, .65, .06);
+      }
+      if (isDemonBarracks) {
+        // Curved Oni horns & twin crimson shrine pillars framing Demon Barracks entrance
+        for (const sx of [-1, 1]) {
+          add('trim', new THREE.ConeGeometry(0.14, 0.85, 6), sx * 0.42, h + 1.45, 0, 0);
+          box('trim', sx * 0.85, 1.15, d / 2 + 0.35, 0.16, 2.2, 0.16);
+        }
+        box('trim', 0, 2.25, d / 2 + 0.35, 2.15, 0.18, 0.22);
       }
     }
     for (const [key, list] of parts) {

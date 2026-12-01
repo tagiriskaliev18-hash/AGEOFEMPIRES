@@ -130,6 +130,12 @@ export interface TechEffects {
   shinobiMoveMultiplier?: number;
   removeBuildingMinRange?: boolean;
   castleExtraArrows?: number;
+  heroHpBonus?: number;
+  heroArmorBonus?: [number, number];
+  heroAttackMultiplier?: number;
+  heroCooldownMultiplier?: number;
+  heroMoveMultiplier?: number;
+  heroRegenBonus?: number;
 }
 
 export interface TechDefinition {
@@ -877,6 +883,45 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchedAt: 'castle',
     iconPath: 'icons/tech_siege_gunpowder.png',
     effects: { siegeAttackBonus: 4, siegeRangeBonus: 2, siegeMoveMultiplier: 1.15, daimyoHpBonus: 45 },
+  },
+
+  // === HERO ALTAR (Алтарь Героев) ERA II–IV ===
+  hero_vitality_1: {
+    id: 'hero_vitality_1',
+    name: 'Закалка Духа Героя',
+    nameEn: 'Hero Spirit Tempering',
+    description: 'Увеличивает макс. здоровье Героя Алтаря на +160 ОЗ и даёт +2/+2 к броне.',
+    cost: { wood: 0, food: 140, gold: 160, stone: 0 },
+    researchTime: 26,
+    ageReq: 2,
+    researchedAt: 'hero_altar',
+    iconPath: 'icons/tech_bushido.png',
+    effects: { heroHpBonus: 160, heroArmorBonus: [2, 2] },
+  },
+  hero_mastery_1: {
+    id: 'hero_mastery_1',
+    name: 'Мастерство Легенды',
+    nameEn: 'Legend Mastery',
+    description: 'Увеличивает урон атак Героя Алтаря на +25% и ускоряет перезарядку всех умений на 20%.',
+    cost: { wood: 0, food: 160, gold: 220, stone: 0 },
+    researchTime: 30,
+    ageReq: 3,
+    researchedAt: 'hero_altar',
+    iconPath: 'icons/tech_tamahagane.png',
+    effects: { heroAttackMultiplier: 1.25, heroCooldownMultiplier: 0.80 },
+  },
+  hero_ascension_2: {
+    id: 'hero_ascension_2',
+    name: 'Вознесение Ками',
+    nameEn: 'Kami Ascension',
+    description: 'Дарует Герою Алтаря +240 ОЗ, +15% к скорости передвижения и +4 ОЗ/с регенерации.',
+    cost: { wood: 0, food: 240, gold: 320, stone: 100 },
+    researchTime: 36,
+    ageReq: 4,
+    prereq: 'hero_vitality_1',
+    researchedAt: 'hero_altar',
+    iconPath: 'icons/tech_shinto_blessing.png',
+    effects: { heroHpBonus: 240, heroMoveMultiplier: 1.15, heroRegenBonus: 4.0 },
   },
 };
 

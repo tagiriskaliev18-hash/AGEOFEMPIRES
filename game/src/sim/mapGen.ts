@@ -9,11 +9,11 @@ import type {
   Vec2,
 } from '../data/types.ts';
 
-// Enlarged 252x252m Shinshu Valley (+72% area!) to richly fit 2-5 Clans, Edoia City, Shumon Village, Samurai Homestead & Bandit Camp!
-export const MAP_HALF = 126;
-export const MAP_WORLD_SIZE = 252;
-export const MAP_GRID_SIZE = 168;
-export const MAP_CELL_SIZE = 1.5; // 168 * 1.5 = 252m
+// Enlarged 300x300m Shinshu Valley (+42% area over 252m) with spacious rural margins for lone homesteads & isolated cottages!
+export const MAP_HALF = 150;
+export const MAP_WORLD_SIZE = 300;
+export const MAP_GRID_SIZE = 200;
+export const MAP_CELL_SIZE = 1.5; // 200 * 1.5 = 300m
 export const WATER_LEVEL = 0.0;
 
 export interface InitialBuildingSpawn {
@@ -74,6 +74,22 @@ export interface QuestZones {
   shumonVillage: Vec2;
 }
 
+export interface PeasantSettlementBuilding {
+  kind: 'house' | 'farm' | 'mill';
+  x: number;
+  z: number;
+  rotation: number;
+}
+
+export interface PeasantSettlement {
+  id: number;
+  kind: 'homestead' | 'cottage';
+  name: string;
+  center: Vec2;
+  buildings: PeasantSettlementBuilding[];
+  peasantSpawns: Array<{ x: number; z: number; rotation: number }>;
+}
+
 export interface MapData {
   seed: number;
   playerCount: PlayerCount;
@@ -91,6 +107,7 @@ export interface MapData {
   aiBase: Vec2;
   playerBases: Partial<Record<PlayableTeamId, Vec2>>;
   questZones: QuestZones;
+  peasantSettlements: PeasantSettlement[];
   fords: Array<{ x: number; z: number; angle: number }>;
   toriiSpots: Array<{ x: number; z: number; angle: number }>;
   initialBuildings: InitialBuildingSpawn[];
@@ -241,18 +258,18 @@ interface TopologyLayout {
 
 function buildTopology(playerCount: PlayerCount, riverPhase: number): TopologyLayout {
   if (playerCount === 2) {
-    // 2 PLAYERS — "Долина Реки · 1×1" (Classic symmetrical river valley with 3 Drum Bridges)
-    const b0: Vec2 = { x: -74, z: 72 };
-    const b1: Vec2 = { x: 74, z: -72 };
-    const ford1 = diagRiverPointAt(-54, riverPhase);
+    // 2 PLAYERS — "Долина Реки · 1×1" (Classic symmetrical 300x300m river valley with 3 Drum Bridges)
+    const b0: Vec2 = { x: -88, z: 86 };
+    const b1: Vec2 = { x: 88, z: -86 };
+    const ford1 = diagRiverPointAt(-66, riverPhase);
     const fordMid = diagRiverPointAt(0, riverPhase);
-    const ford2 = diagRiverPointAt(54, riverPhase);
+    const ford2 = diagRiverPointAt(66, riverPhase);
     const fords = [ford1, fordMid, ford2];
 
     const roads: Vec2[][] = [
-      [b0, { x: -58, z: 22 }, { x: ford1.x - 8, z: ford1.z + 8 }, ford1, { x: ford1.x + 8, z: ford1.z - 8 }, { x: 18, z: -56 }, b1],
-      [b0, { x: -24, z: 24 }, fordMid, { x: 24, z: -24 }, b1],
-      [b0, { x: -18, z: 58 }, { x: ford2.x - 8, z: ford2.z + 8 }, ford2, { x: ford2.x + 8, z: ford2.z - 8 }, { x: 58, z: -22 }, b1],
+      [b0, { x: -69, z: 26 }, { x: ford1.x - 9, z: ford1.z + 9 }, ford1, { x: ford1.x + 9, z: ford1.z - 9 }, { x: 22, z: -67 }, b1],
+      [b0, { x: -29, z: 29 }, fordMid, { x: 29, z: -29 }, b1],
+      [b0, { x: -22, z: 69 }, { x: ford2.x - 9, z: ford2.z + 9 }, ford2, { x: ford2.x + 9, z: ford2.z - 9 }, { x: 69, z: -26 }, b1],
     ];
 
     return {
@@ -264,35 +281,35 @@ function buildTopology(playerCount: PlayerCount, riverPhase: number): TopologyLa
       fords,
       roads,
       questZones: {
-        samuraiHouse: { x: -26, z: 86 },   // Close & inviting southern homestead!
-        banditCamp: { x: 24, z: -86 },     // Northern bandit hideout across the valley
-        edoiaCity: { x: -72, z: -64 },     // Peaceful Western Sanctuary of Goddess Sunmo
-        shumonVillage: { x: 74, z: 66 },   // Eastern Steppe Camp of Shumon Nomads
+        samuraiHouse: { x: -32, z: 102 },   // Close & inviting southern homestead!
+        banditCamp: { x: 30, z: -102 },     // Northern bandit hideout across the valley
+        edoiaCity: { x: -86, z: -76 },     // Peaceful Western Sanctuary of Goddess Sunmo
+        shumonVillage: { x: 88, z: 78 },   // Eastern Steppe Camp of Shumon Nomads
       },
       riverDist: (x, z) => diagRiverMetrics(x, z, riverPhase).dist,
       goldSpots: [
-        { x: -14, z: 36 },
-        { x: 14, z: -36 },
-        { x: -42, z: -26 },
-        { x: 42, z: 26 },
+        { x: -17, z: 43 },
+        { x: 17, z: -43 },
+        { x: -50, z: -31 },
+        { x: 50, z: 31 },
       ],
       stoneSpots: [
-        { x: -40, z: 4 },
-        { x: 40, z: -4 },
-        { x: -4, z: 44 },
-        { x: 4, z: -44 },
+        { x: -48, z: 5 },
+        { x: 48, z: -5 },
+        { x: -5, z: 52 },
+        { x: 5, z: -52 },
       ],
       berrySpots: [
-        { x: -48, z: -18 },
-        { x: 48, z: 18 },
+        { x: -57, z: -22 },
+        { x: 57, z: 22 },
       ],
-      shrineAnchor: { x: -30, z: -12 },
+      shrineAnchor: { x: -36, z: -14 },
     };
   }
 
   if (playerCount === 3) {
     // 3 PLAYERS — "Тройное Кольцо · 3 угла" (Equilateral 120° triangle + 3-branch river star!)
-    const R = 84;
+    const R = 100;
     const baseAngles = [Math.PI * 0.75, -Math.PI * 0.58, Math.PI * 0.08]; // SW, N-NE, E-SE — balanced 120°!
     const bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = baseAngles.map((a, idx) => ({
       team: idx as PlayableTeamId,
@@ -302,8 +319,8 @@ function buildTopology(playerCount: PlayerCount, riverPhase: number): TopologyLa
     // 3 river arms bisecting the 3 clans (shifted by +60° from bases!)
     const armAngles = baseAngles.map((a) => a + Math.PI / 3);
     const fords: FordInfo[] = armAngles.map((a) => ({
-      x: Math.cos(a) * 46,
-      z: Math.sin(a) * 46,
+      x: Math.cos(a) * 55,
+      z: Math.sin(a) * 55,
       angle: Math.atan2(-Math.sin(a), Math.cos(a)), // bridge crosses perpendicular to river ray
     }));
 
@@ -322,46 +339,46 @@ function buildTopology(playerCount: PlayerCount, riverPhase: number): TopologyLa
       fords,
       roads,
       questZones: {
-        samuraiHouse: { x: Math.cos(armAngles[2]!) * 82, z: Math.sin(armAngles[2]!) * 82 },
-        banditCamp: { x: Math.cos(armAngles[0]!) * 82, z: Math.sin(armAngles[0]!) * 82 },
-        edoiaCity: { x: Math.cos(armAngles[1]!) * 84, z: Math.sin(armAngles[1]!) * 84 },
+        samuraiHouse: { x: Math.cos(armAngles[2]!) * 98, z: Math.sin(armAngles[2]!) * 98 },
+        banditCamp: { x: Math.cos(armAngles[0]!) * 98, z: Math.sin(armAngles[0]!) * 98 },
+        edoiaCity: { x: Math.cos(armAngles[1]!) * 100, z: Math.sin(armAngles[1]!) * 100 },
         shumonVillage: { x: 0, z: -2 }, // Rich disputed center steppe plateau!
       },
       riverDist: (x, z) => {
         const r = Math.hypot(x, z);
-        if (r < 22) return 100; // Keep central plateau dry for Shumon & central clash!
+        if (r < 26) return 100; // Keep central plateau dry for Shumon & central clash!
         let minD = 999;
         for (const a of armAngles) {
           const ax = Math.cos(a);
           const az = Math.sin(a);
           const proj = x * ax + z * az;
-          if (proj < 22) continue;
-          const perp = Math.abs(-x * az + z * ax - Math.sin(proj * 0.05 + riverPhase) * 5.0);
+          if (proj < 26) continue;
+          const perp = Math.abs(-x * az + z * ax - Math.sin(proj * 0.045 + riverPhase) * 5.0);
           if (perp < minD) minD = perp;
         }
         return minD;
       },
-      goldSpots: armAngles.map((a) => ({ x: Math.cos(a) * 32, z: Math.sin(a) * 32 })),
-      stoneSpots: baseAngles.map((a) => ({ x: Math.cos(a) * 44, z: Math.sin(a) * 44 })),
-      berrySpots: armAngles.map((a) => ({ x: Math.cos(a) * 62, z: Math.sin(a) * 62 })),
-      shrineAnchor: { x: -16, z: 16 },
+      goldSpots: armAngles.map((a) => ({ x: Math.cos(a) * 38, z: Math.sin(a) * 38 })),
+      stoneSpots: baseAngles.map((a) => ({ x: Math.cos(a) * 52, z: Math.sin(a) * 52 })),
+      berrySpots: armAngles.map((a) => ({ x: Math.cos(a) * 74, z: Math.sin(a) * 74 })),
+      shrineAnchor: { x: -19, z: 19 },
     };
   }
 
   if (playerCount === 4) {
     // 4 PLAYERS — "Крест Сэнгоку · 4 угла" (4 symmetrical corners + Cross river channels & 4 bridges!)
     const bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = [
-      { team: 0, pos: { x: -80, z: 80 } },  // SW
-      { team: 1, pos: { x: 80, z: -80 } },  // NE
-      { team: 2, pos: { x: -80, z: -80 } }, // NW
-      { team: 3, pos: { x: 80, z: 80 } },   // SE
+      { team: 0, pos: { x: -95, z: 95 } },  // SW
+      { team: 1, pos: { x: 95, z: -95 } },  // NE
+      { team: 2, pos: { x: -95, z: -95 } }, // NW
+      { team: 3, pos: { x: 95, z: 95 } },   // SE
     ];
 
     const fords: FordInfo[] = [
-      { x: -46, z: 0, angle: 0 },               // West bridge (SW <-> NW)
-      { x: 46, z: 0, angle: 0 },                // East bridge (SE <-> NE)
-      { x: 0, z: -46, angle: Math.PI * 0.5 },   // North bridge (NW <-> NE)
-      { x: 0, z: 46, angle: Math.PI * 0.5 },    // South bridge (SW <-> SE)
+      { x: -55, z: 0, angle: 0 },               // West bridge (SW <-> NW)
+      { x: 55, z: 0, angle: 0 },                // East bridge (SE <-> NE)
+      { x: 0, z: -55, angle: Math.PI * 0.5 },   // North bridge (NW <-> NE)
+      { x: 0, z: 55, angle: Math.PI * 0.5 },    // South bridge (SW <-> SE)
     ];
 
     const roads: Vec2[][] = [
@@ -379,42 +396,42 @@ function buildTopology(playerCount: PlayerCount, riverPhase: number): TopologyLa
       fords,
       roads,
       questZones: {
-        samuraiHouse: { x: -20, z: 94 },
-        banditCamp: { x: 20, z: -94 },
-        edoiaCity: { x: -92, z: -18 },
-        shumonVillage: { x: 92, z: 18 },
+        samuraiHouse: { x: -24, z: 110 },
+        banditCamp: { x: 24, z: -110 },
+        edoiaCity: { x: -108, z: -22 },
+        shumonVillage: { x: 108, z: 22 },
       },
       riverDist: (x, z) => {
         const r = Math.hypot(x, z);
-        if (r < 24) return 100; // Central dry gold citadel plateau!
-        const meanderX = Math.sin(x * 0.045 + riverPhase) * 4.5;
-        const meanderZ = Math.sin(z * 0.045 - riverPhase) * 4.5;
-        const dH = Math.abs(x) > 22 && Math.abs(x) < 76 ? Math.abs(z - meanderX) : 999;
-        const dV = Math.abs(z) > 22 && Math.abs(z) < 76 ? Math.abs(x - meanderZ) : 999;
+        if (r < 28) return 100; // Central dry gold citadel plateau!
+        const meanderX = Math.sin(x * 0.04 + riverPhase) * 4.5;
+        const meanderZ = Math.sin(z * 0.04 - riverPhase) * 4.5;
+        const dH = Math.abs(x) > 26 && Math.abs(x) < 90 ? Math.abs(z - meanderX) : 999;
+        const dV = Math.abs(z) > 26 && Math.abs(z) < 90 ? Math.abs(x - meanderZ) : 999;
         return Math.min(dH, dV);
       },
       goldSpots: [
-        { x: -12, z: -12 },
-        { x: 12, z: 12 },
-        { x: -12, z: 12 },
-        { x: 12, z: -12 },
+        { x: -14, z: -14 },
+        { x: 14, z: 14 },
+        { x: -14, z: 14 },
+        { x: 14, z: -14 },
       ],
       stoneSpots: [
-        { x: -34, z: 34 },
-        { x: 34, z: -34 },
-        { x: -34, z: -34 },
-        { x: 34, z: 34 },
+        { x: -41, z: 41 },
+        { x: 41, z: -41 },
+        { x: -41, z: -41 },
+        { x: 41, z: 41 },
       ],
       berrySpots: [
-        { x: -50, z: 24 },
-        { x: 50, z: -24 },
+        { x: -60, z: 29 },
+        { x: 60, z: -29 },
       ],
       shrineAnchor: { x: 0, z: 0 },
     };
   }
 
   // 5 PLAYERS — "Великое Кольцо Сёгуната · 5 Кланов" (Regular Pentagon + Circular Moat River with 5 Symmetric Bridges!)
-  const R = 92;
+  const R = 106;
   const bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = [];
   const fords: FordInfo[] = [];
   const roads: Vec2[][] = [];
@@ -422,9 +439,9 @@ function buildTopology(playerCount: PlayerCount, riverPhase: number): TopologyLa
     const ang = Math.PI * 0.72 + (i * Math.PI * 2) / 5;
     const pos = { x: Math.cos(ang) * R, z: Math.sin(ang) * R };
     bases.push({ team: i as PlayableTeamId, pos });
-    // Symmetric Drum Bridge crossing circular river ring at radius 54m directly in front of each clan!
-    const fx = Math.cos(ang) * 54;
-    const fz = Math.sin(ang) * 54;
+    // Symmetric Drum Bridge crossing circular river ring at radius 64m directly in front of each clan!
+    const fx = Math.cos(ang) * 64;
+    const fz = Math.sin(ang) * 64;
     fords.push({
       x: fx,
       z: fz,
@@ -443,27 +460,27 @@ function buildTopology(playerCount: PlayerCount, riverPhase: number): TopologyLa
     fords,
     roads,
     questZones: {
-      samuraiHouse: { x: -24, z: 26 },   // Inner sanctuary south-west clearing
-      banditCamp: { x: 26, z: -26 },     // Inner sanctuary north-east grove
-      edoiaCity: { x: -26, z: -24 },     // Inner sanctuary north-west Temple of Sunmo
-      shumonVillage: { x: 24, z: 24 },   // Inner sanctuary south-east Steppe Camp
+      samuraiHouse: { x: -28, z: 30 },   // Inner sanctuary south-west clearing
+      banditCamp: { x: 30, z: -30 },     // Inner sanctuary north-east grove
+      edoiaCity: { x: -30, z: -28 },     // Inner sanctuary north-west Temple of Sunmo
+      shumonVillage: { x: 28, z: 28 },   // Inner sanctuary south-east Steppe Camp
     },
     riverDist: (x, z) => {
       const r = Math.hypot(x, z);
       const wave = Math.sin(Math.atan2(z, x) * 5.0 + riverPhase) * 3.0;
-      return Math.abs(r - (54 + wave));
+      return Math.abs(r - (64 + wave));
     },
     goldSpots: [0, 1, 2, 3, 4].map((i) => {
       const a = Math.PI * 0.72 + ((i + 0.5) * Math.PI * 2) / 5;
-      return { x: Math.cos(a) * 76, z: Math.sin(a) * 76 };
+      return { x: Math.cos(a) * 88, z: Math.sin(a) * 88 };
     }),
     stoneSpots: [0, 1, 2, 3, 4].map((i) => {
       const a = Math.PI * 0.72 + ((i + 0.5) * Math.PI * 2) / 5;
-      return { x: Math.cos(a) * 36, z: Math.sin(a) * 36 };
+      return { x: Math.cos(a) * 42, z: Math.sin(a) * 42 };
     }),
     berrySpots: [
-      { x: 0, z: -38 },
-      { x: 0, z: 38 },
+      { x: 0, z: -45 },
+      { x: 0, z: 45 },
     ],
     shrineAnchor: { x: 0, z: 0 },
   };
@@ -731,6 +748,8 @@ export function generateMap(
     return null;
   };
 
+  const peasantSettlements: PeasantSettlement[] = [];
+
   const isTooCloseToSettlement = (x: number, z: number, basePad = 14.5, questPad = 12.5): boolean => {
     for (const b of topo.bases) {
       if (dist2D(x, z, b.pos.x, b.pos.z) < basePad) return true;
@@ -739,6 +758,11 @@ export function generateMap(
     if (dist2D(x, z, questZones.banditCamp.x, questZones.banditCamp.z) < questPad) return true;
     if (dist2D(x, z, questZones.edoiaCity.x, questZones.edoiaCity.z) < questPad + 3.5) return true;
     if (dist2D(x, z, questZones.shumonVillage.x, questZones.shumonVillage.z) < questPad + 3.5) return true;
+    for (let pi = 0; pi < peasantSettlements.length; pi++) {
+      const ps = peasantSettlements[pi]!;
+      const pPad = ps.kind === 'homestead' ? 11.5 : 8.5;
+      if (dist2D(x, z, ps.center.x, ps.center.z) < pPad) return true;
+    }
     return false;
   };
 
@@ -959,19 +983,198 @@ export function generateMap(
     }
   }
 
-  // 5. Scenic Forest Groves across the enlarged 252x252m Shinshu Valley
+  // 4.5. 9 Picturesque Peaceful Rural Peasant Settlements (5 Lone Homesteads + 4 Isolated Cottages)
+  // Strictly clear of clan TCs, river water, steep mountain rims, Edoia town, and Shumon bandit camps!
+  const isSpotClearForPeasantSite = (cx: number, cz: number, minSiteSpacing: number, checkRadius: number): boolean => {
+    if (Math.abs(cx) > MAP_HALF - 30 || Math.abs(cz) > MAP_HALF - 30) return false;
+    if (topo.riverDist(cx, cz) < 14.5) return false;
+    if (isTooCloseToSettlement(cx, cz, 26, 20)) return false;
+    if (dist2D(cx, cz, topo.shrineAnchor.x, topo.shrineAnchor.z) < 16) return false;
+    if (isOnRoadOrFord(cx, cz, 8.5)) return false;
+    if (isNearExisting(cx, cz, 7.5)) return false;
+
+    for (const ps of peasantSettlements) {
+      if (dist2D(cx, cz, ps.center.x, ps.center.z) < minSiteSpacing) return false;
+    }
+
+    // Verify center + surrounding building footprint points are flat, dry, and clear of river/roads
+    const probes: Array<[number, number]> = [
+      [0, 0],
+      [checkRadius, 0],
+      [-checkRadius, 0],
+      [0, checkRadius],
+      [0, -checkRadius],
+    ];
+    for (const [ox, oz] of probes) {
+      const px = cx + ox;
+      const pz = cz + oz;
+      if (!isTerrainValidForSpawn(px, pz, 0.38, 0.86)) return false;
+      if (topo.riverDist(px, pz) < 11.0) return false;
+      if (isOnRoadOrFord(px, pz, 5.2)) return false;
+      if (isNearExisting(px, pz, 4.5)) return false;
+    }
+    return true;
+  };
+
+  const ruralCandidateAnchors: Vec2[] = [
+    { x: -112, z: 32 },
+    { x: 112, z: -32 },
+    { x: -34, z: -112 },
+    { x: 34, z: 112 },
+    { x: -114, z: -48 },
+    { x: 114, z: 48 },
+    { x: 48, z: 114 },
+    { x: -48, z: -114 },
+    { x: -64, z: 54 },
+    { x: 64, z: -54 },
+    { x: -58, z: -56 },
+    { x: 58, z: 56 },
+    { x: -110, z: 108 },
+    { x: 110, z: -108 },
+    { x: -108, z: -110 },
+    { x: 108, z: 110 },
+    { x: -16, z: 74 },
+    { x: 16, z: -74 },
+    { x: -78, z: -6 },
+    { x: 78, z: 6 },
+    { x: -6, z: -78 },
+    { x: 6, z: 78 },
+  ];
+
+  // Deterministic site plan: 5 Homesteads + 4 Isolated Cottages = 9 rural sites
+  const siteTemplates: Array<{
+    kind: 'homestead' | 'cottage';
+    name: string;
+    farmCount: number;
+    hasMill: boolean;
+    peasantCount: number;
+  }> = [
+    { kind: 'homestead', name: 'Хутор Тихой Реки', farmCount: 2, hasMill: true, peasantCount: 3 },
+    { kind: 'cottage', name: 'Лесная хижина Сакуры', farmCount: 0, hasMill: false, peasantCount: 2 },
+    { kind: 'homestead', name: 'Рисовая усадьба Долины', farmCount: 2, hasMill: false, peasantCount: 2 },
+    { kind: 'cottage', name: 'Уединённый домик у рощи', farmCount: 0, hasMill: false, peasantCount: 1 },
+    { kind: 'homestead', name: 'Дальнее хозяйство с амбаром', farmCount: 2, hasMill: true, peasantCount: 3 },
+    { kind: 'cottage', name: 'Хижина на тропе бамбука', farmCount: 0, hasMill: false, peasantCount: 2 },
+    { kind: 'homestead', name: 'Южная пашня крестьян', farmCount: 1, hasMill: false, peasantCount: 2 },
+    { kind: 'cottage', name: 'Скромный кров у холмов', farmCount: 0, hasMill: false, peasantCount: 1 },
+    { kind: 'homestead', name: 'Северное подворье долины', farmCount: 1, hasMill: false, peasantCount: 2 },
+  ];
+
+  const findRuralSiteCenter = (kind: 'homestead' | 'cottage', startIdx: number): Vec2 | null => {
+    const checkRad = kind === 'homestead' ? 6.2 : 3.2;
+    for (const spacing of [34, 26, 20]) {
+      for (let c = 0; c < ruralCandidateAnchors.length; c++) {
+        const base = ruralCandidateAnchors[(startIdx * 3 + c) % ruralCandidateAnchors.length]!;
+        for (let r = 0; r <= 18; r += 3) {
+          const steps = r === 0 ? 1 : 8;
+          for (let s = 0; s < steps; s++) {
+            const ang = (s / steps) * Math.PI * 2 + rng() * 0.4;
+            const cx = base.x + Math.cos(ang) * r;
+            const cz = base.z + Math.sin(ang) * r;
+            if (isSpotClearForPeasantSite(cx, cz, spacing, checkRad)) {
+              return { x: cx, z: cz };
+            }
+          }
+        }
+      }
+    }
+    return null;
+  };
+
+  for (let si = 0; si < siteTemplates.length; si++) {
+    const tpl = siteTemplates[si]!;
+    const center = findRuralSiteCenter(tpl.kind, si);
+    if (!center) continue;
+
+    const rot = rng() * Math.PI * 2;
+    const fwdX = Math.sin(rot);
+    const fwdZ = Math.cos(rot);
+    const rightX = Math.cos(rot);
+    const rightZ = -Math.sin(rot);
+
+    const buildings: PeasantSettlementBuilding[] = [
+      { kind: 'house', x: center.x, z: center.z, rotation: rot },
+    ];
+
+    if (tpl.kind === 'homestead') {
+      const farmOffsets: Array<{ f: number; r: number }> =
+        tpl.farmCount >= 2
+          ? [
+              { f: 5.4, r: -2.4 },
+              { f: 5.4, r: 3.4 },
+            ]
+          : [{ f: 5.4, r: 0.6 }];
+      for (const fo of farmOffsets) {
+        const fx = center.x + fwdX * fo.f + rightX * fo.r;
+        const fz = center.z + fwdZ * fo.f + rightZ * fo.r;
+        if (isTerrainValidForSpawn(fx, fz, 0.3, 0.82)) {
+          buildings.push({ kind: 'farm', x: fx, z: fz, rotation: rot });
+        }
+      }
+      if (tpl.hasMill) {
+        const mx = center.x - rightX * 5.6 - fwdX * 0.8;
+        const mz = center.z - rightZ * 5.6 - fwdZ * 0.8;
+        if (isTerrainValidForSpawn(mx, mz, 0.3, 0.84)) {
+          buildings.push({ kind: 'mill', x: mx, z: mz, rotation: rot + Math.PI * 0.5 });
+        }
+      }
+    }
+
+    const peasantSpawns: Array<{ x: number; z: number; rotation: number }> = [];
+    for (let p = 0; p < tpl.peasantCount; p++) {
+      const pAng = rot + 0.7 + (p / Math.max(1, tpl.peasantCount)) * Math.PI * 1.6;
+      const pRad = tpl.kind === 'homestead' ? 3.2 + (p % 2) * 1.1 : 2.9 + p * 0.7;
+      const px = center.x + Math.cos(pAng) * pRad;
+      const pz = center.z + Math.sin(pAng) * pRad;
+      const validP = findValidSpotNear(px, pz, 0.32, 3.5) ?? { x: center.x + 2.4, z: center.z + 2.4 };
+      peasantSpawns.push({ x: validP.x, z: validP.z, rotation: pAng + Math.PI });
+    }
+
+    peasantSettlements.push({
+      id: si + 1,
+      kind: tpl.kind,
+      name: tpl.name,
+      center,
+      buildings,
+      peasantSpawns,
+    });
+  }
+
+  // 5. Scenic Forest Groves across the enlarged 300x300m Shinshu Valley
   groveCenters.push(
-    { x: -24, z: 32, radius: 11, count: 16, weights: [0.55, 0.45, 0.0, 0.0] },
-    { x: 24, z: -32, radius: 11, count: 16, weights: [0.55, 0.45, 0.0, 0.0] },
-    { x: -96, z: 26, radius: 14, count: 20, weights: [0.15, 0.35, 0.35, 0.15] },
-    { x: 96, z: -26, radius: 14, count: 20, weights: [0.15, 0.35, 0.35, 0.15] },
-    { x: -26, z: -98, radius: 13, count: 18, weights: [0.2, 0.3, 0.35, 0.15] },
-    { x: 26, z: 98, radius: 13, count: 18, weights: [0.2, 0.3, 0.35, 0.15] },
-    { x: -98, z: 98, radius: 14, count: 20, weights: [0.05, 0.1, 0.35, 0.5] },
-    { x: 98, z: -98, radius: 14, count: 20, weights: [0.05, 0.1, 0.35, 0.5] },
-    { x: -98, z: -98, radius: 14, count: 18, weights: [0.05, 0.15, 0.35, 0.45] },
-    { x: 98, z: 98, radius: 14, count: 18, weights: [0.05, 0.15, 0.35, 0.45] },
+    { x: -29, z: 38, radius: 13, count: 18, weights: [0.55, 0.45, 0.0, 0.0] },
+    { x: 29, z: -38, radius: 13, count: 18, weights: [0.55, 0.45, 0.0, 0.0] },
+    { x: -114, z: 30, radius: 16, count: 24, weights: [0.15, 0.35, 0.35, 0.15] },
+    { x: 114, z: -30, radius: 16, count: 24, weights: [0.15, 0.35, 0.35, 0.15] },
+    { x: -30, z: -116, radius: 15, count: 22, weights: [0.2, 0.3, 0.35, 0.15] },
+    { x: 30, z: 116, radius: 15, count: 22, weights: [0.2, 0.3, 0.35, 0.15] },
+    { x: -116, z: 116, radius: 16, count: 24, weights: [0.05, 0.1, 0.35, 0.5] },
+    { x: 116, z: -116, radius: 16, count: 24, weights: [0.05, 0.1, 0.35, 0.5] },
+    { x: -116, z: -116, radius: 16, count: 22, weights: [0.05, 0.15, 0.35, 0.45] },
+    { x: 116, z: 116, radius: 16, count: 22, weights: [0.05, 0.15, 0.35, 0.45] },
   );
+
+  // Tuck small bamboo/sakura groves right beside isolated cottages
+  for (const ps of peasantSettlements) {
+    if (ps.kind !== 'cottage') continue;
+    for (let t = 0; t < 3; t++) {
+      const ang = t * 1.9 + rng() * 0.7;
+      const dist = 6.8 + rng() * 2.5;
+      const tx = ps.center.x + Math.cos(ang) * dist;
+      const tz = ps.center.z + Math.sin(ang) * dist;
+      if (isOnRoadOrFord(tx, tz, 4.2)) continue;
+      if (!isTerrainValidForSpawn(tx, tz, 0.3, 0.85)) continue;
+      if (isNearExisting(tx, tz, 2.5)) continue;
+      initialResources.push({
+        kind: t % 2 === 0 ? 'tree_sakura' : 'tree_bamboo',
+        x: tx,
+        z: tz,
+        rotation: rng() * Math.PI * 2,
+        scale: 0.9 + rng() * 0.25,
+        amount: 100,
+      });
+    }
+  }
 
   let treeCount = 0;
   for (const grove of groveCenters) {
@@ -1002,9 +1205,9 @@ export function generateMap(
     }
   }
 
-  // Fallback fill to ~270 trees proportional to enlarged 252x252m valley
+  // Fallback fill to ~360 trees proportional to enlarged 300x300m valley
   let fallbackAttempts = 0;
-  while (treeCount < 270 && fallbackAttempts < 900) {
+  while (treeCount < 360 && fallbackAttempts < 1200) {
     fallbackAttempts++;
     const tx = (rng() * 2 - 1) * (MAP_HALF - 8);
     const tz = (rng() * 2 - 1) * (MAP_HALF - 8);
@@ -1029,8 +1232,8 @@ export function generateMap(
 
   // Kitsune Fox groups + Sacred White Wolf Amaterasu
   for (const fc of [
-    { x: -58, z: -26 },
-    { x: 58, z: 26 },
+    { x: -68, z: -31 },
+    { x: 68, z: 31 },
   ]) {
     const center = findValidSpotNear(fc.x, fc.z, 0.25, 4);
     if (!center) continue;
@@ -1072,6 +1275,7 @@ export function generateMap(
     aiBase,
     playerBases,
     questZones,
+    peasantSettlements,
     fords,
     toriiSpots,
     initialBuildings,

@@ -13,6 +13,7 @@ import type {
   FormationKind,
   GameConfig,
   GameMode,
+  MythGuardianKind,
   PlayerState,
   ProjectileEntity,
   ProjectileKind,
@@ -24,6 +25,8 @@ import type {
   SimSnapshot,
   TeamId,
   TechId,
+  TreasureEntity,
+  TreasureKind,
   UnitEntity,
   UnitKind,
   UnitStance,
@@ -39,7 +42,7 @@ import { computeSeparationVelocity, NavGrid } from './pathfinding.ts';
 
 export const FIXED_TIMESTEP = 0.05; // 20 Hz simulation
 const DEATH_DESPAWN_SECONDS = 3.5;
-const TREE_FALL_SECONDS = 1.4;
+const TREE_FALL_SECONDS = 1.85;
 const BASE_SPIRIT_REGEN = 1.5;
 const SOHEI_SPIRIT_RATE = 0.4;
 const AMATERASU_BLESSING_COOLDOWN = 20.0;
@@ -128,6 +131,7 @@ export class GameSimulation implements SimCommandHost {
   private buildings: BuildingEntity[] = [];
   private resources: ResourceNode[] = [];
   private animals: AnimalEntity[] = [];
+  private treasures: TreasureEntity[] = [];
   private projectiles: ProjectileEntity[] = [];
   private events: SimEvent[] = [];
 
@@ -307,6 +311,191 @@ export class GameSimulation implements SimCommandHost {
     for (const u of this.map.initialUnits) {
       this.spawnUnitEntity(u.team, u.kind, u.x, u.z, u.rotation);
     }
+
+    // Japanese Mythological Treasure Shrines & Yokai Guardians (Oni, Tengu, Kitsune, Kappa)
+    this.spawnTreasuresAndGuardians();
+  }
+
+  private spawnTreasuresAndGuardians(): void {
+    const specs: Array<{
+      kind: TreasureKind;
+      name: string;
+      kanji: string;
+      description: string;
+      gx: number;
+      gz: number;
+      guardians: MythGuardianKind[];
+      rewardResources: Resources;
+      rewardSpirit?: number;
+      rewardUnit?: UnitKind;
+      rewardUnitCount?: number;
+    }> = [
+      {
+        kind: 'chest_koban',
+        name: 'Сундук Кобан',
+        kanji: '小判箱',
+        description: 'Древняя казна с золотыми монетами: +260 золота и +100 дерева.',
+        gx: -24,
+        gz: 28,
+        guardians: ['kappa'],
+        rewardResources: { wood: 100, food: 0, gold: 260, stone: 0 },
+      },
+      {
+        kind: 'sacred_sakura_reliquary',
+        name: 'Реликварий Сакуры',
+        kanji: '桜の社',
+        description: 'Священный ларец цветения: +240 риса и +75 Небесного Духа.',
+        gx: -48,
+        gz: 2,
+        guardians: ['kitsune'],
+        rewardResources: { wood: 0, food: 240, gold: 0, stone: 0 },
+        rewardSpirit: 75,
+      },
+      {
+        kind: 'shogun_armory',
+        name: 'Арсенал Сёгуна',
+        kanji: '武具庫',
+        description: 'Тайник с доспехами и оружием: +160 золота, +140 камня и 2 самурая.',
+        gx: 2,
+        gz: -4,
+        guardians: ['oni', 'tengu'],
+        rewardResources: { wood: 0, food: 0, gold: 160, stone: 140 },
+        rewardUnit: 'samurai',
+        rewardUnitCount: 2,
+      },
+      {
+        kind: 'kami_talisman',
+        name: 'Алтарь Офуда',
+        kanji: '御札壇',
+        description: 'Храм горных духов: +110 Небесного Духа и +180 золота.',
+        gx: 28,
+        gz: 36,
+        guardians: ['tengu'],
+        rewardResources: { wood: 0, food: 0, gold: 180, stone: 0 },
+        rewardSpirit: 110,
+      },
+      {
+        kind: 'jade_pagoda',
+        name: 'Нефритовая ступа',
+        kanji: '翡翠塔',
+        description: 'Реликвия древней династии: +180 дерева, +180 риса и +180 золота.',
+        gx: -26,
+        gz: -36,
+        guardians: ['oni'],
+        rewardResources: { wood: 180, food: 180, gold: 180, stone: 0 },
+      },
+      {
+        kind: 'chest_koban',
+        name: 'Сокровищница у переправы',
+        kanji: '秘宝蔵',
+        description: 'Забытый клад речного стража: +220 золота, +120 камня и +50 Духа.',
+        gx: 26,
+        gz: -26,
+        guardians: ['kitsune', 'kappa'],
+        rewardResources: { wood: 0, food: 0, gold: 220, stone: 120 },
+        rewardSpirit: 50,
+      },
+    ];
+
+    const GUARDIAN_STATS: Record<
+      MythGuardianKind,
+      { hp: number; radius: number; dmg: number; range: number }
+    > = {
+      oni: { hp: 230, radius: 0.9, dmg: 24, range: 2.1 },
+      tengu: { hp: 155, radius: 0.72, dmg: 16, range: 8.5 },
+      kitsune: { hp: 140, radius: 0.68, dmg: 15, range: 9.2 },
+      kappa: { hp: 135, radius: 0.65, dmg: 16, range: 1.85 },
+    };
+
+    for (let idx = 0; idx < specs.length; idx++) {
+      const spec = specs[idx]!;
+      // Find clean walkable dry land near desired anchor
+      let tx = spec.gx;
+      let tz = spec.gz;
+      let found = false;
+      for (let rad = 0; rad <= 22 && !found; rad += 2.5) {
+        const steps = rad === 0 ? 1 : 12;
+        for (let s = 0; s < steps; s++) {
+          const ang = (s / steps) * Math.PI * 2 + idx * 0.7;
+          const cx = clamp(spec.gx + Math.cos(ang) * rad, -MAP_HALF + 10, MAP_HALF - 10);
+          const cz = clamp(spec.gz + Math.sin(ang) * rad, -MAP_HALF + 10, MAP_HALF - 10);
+          if (this.map.isWater(cx, cz) || this.map.sampleHeight(cx, cz) < 0.35) continue;
+          const n = this.map.sampleNormal(cx, cz);
+          if (n.y < 0.85) continue;
+          const nearBldg = this.buildings.some((b) => Math.hypot(b.x - cx, b.z - cz) < 11);
+          const nearRes = this.resources.some((r) => Math.hypot(r.x - cx, r.z - cz) < 3.6);
+          const nearTr = this.treasures.some((t) => Math.hypot(t.x - cx, t.z - cz) < 18);
+          if (!nearBldg && !nearRes && !nearTr) {
+            tx = cx;
+            tz = cz;
+            found = true;
+            break;
+          }
+        }
+      }
+      if (!found) continue;
+
+      const treasureId = this.nextId++;
+      const guardianIds: number[] = [];
+      for (let g = 0; g < spec.guardians.length; g++) {
+        const gKind = spec.guardians[g]!;
+        const gStats = GUARDIAN_STATS[gKind];
+        const gAng = idx * 1.1 + g * 2.4;
+        const gx = clamp(tx + Math.cos(gAng) * 2.8, -MAP_HALF + 6, MAP_HALF - 6);
+        const gz = clamp(tz + Math.sin(gAng) * 2.8, -MAP_HALF + 6, MAP_HALF - 6);
+        const gy = this.map.sampleHeight(gx, gz);
+        const gid = this.nextId++;
+        guardianIds.push(gid);
+        this.animals.push({
+          id: gid,
+          kind: gKind,
+          team: null,
+          x: gx,
+          y: gy,
+          z: gz,
+          vx: 0,
+          vz: 0,
+          rotation: gAng + Math.PI,
+          hp: gStats.hp,
+          maxHp: gStats.hp,
+          foodRemaining: 0,
+          radius: gStats.radius,
+          isHostile: true,
+          isSacred: false,
+          isMythic: true,
+          treasureId,
+          attackDamage: gStats.dmg,
+          attackRange: gStats.range,
+          hitFlashTimer: 0,
+          animState: 'Idle',
+          attackCooldown: 0,
+          homePos: { x: tx, z: tz },
+          targetPos: null,
+          targetUnitId: null,
+          dead: false,
+        });
+      }
+
+      this.treasures.push({
+        id: treasureId,
+        kind: spec.kind,
+        name: spec.name,
+        kanji: spec.kanji,
+        description: spec.description,
+        x: tx,
+        y: this.map.sampleHeight(tx, tz),
+        z: tz,
+        rotation: (idx * 1.37) % (Math.PI * 2),
+        radius: 1.55,
+        guardianIds,
+        claimed: false,
+        claimedBy: null,
+        rewardResources: cloneResources(spec.rewardResources),
+        rewardSpirit: spec.rewardSpirit,
+        rewardUnit: spec.rewardUnit,
+        rewardUnitCount: spec.rewardUnitCount,
+      });
+    }
   }
 
   private spawnUnitEntity(team: TeamId, kind: UnitKind, x: number, z: number, rotation = 0): UnitEntity {
@@ -437,7 +626,13 @@ export class GameSimulation implements SimCommandHost {
     });
   }
 
-  public sandboxPlaceBuilding(kind: BuildingKind, x: number, z: number, team: TeamId = 0): number | null {
+  public sandboxPlaceBuilding(
+    kind: BuildingKind,
+    x: number,
+    z: number,
+    team: TeamId = 0,
+    rotation = 0,
+  ): number | null {
     const check = this.canPlaceBuilding(team, kind, x, z, true);
     if (!check.valid) return null;
 
@@ -454,7 +649,7 @@ export class GameSimulation implements SimCommandHost {
       x,
       y,
       z,
-      rotation: 0,
+      rotation,
       hp: maxHp,
       maxHp,
       radius: stats.footprintRadius,
@@ -470,7 +665,7 @@ export class GameSimulation implements SimCommandHost {
       targetEntityId: null,
       selected: false,
       controlGroup: null,
-      foodRemaining: stats.isFarm ? stats.farmFoodAmount : undefined,
+      foodRemaining: stats.isFarm ? this.computeFarmFoodAmount(team) : undefined,
     };
 
     this.buildings.push(building);
@@ -489,6 +684,62 @@ export class GameSimulation implements SimCommandHost {
     });
 
     return building.id;
+  }
+
+  public sandboxPlaceWallLine(
+    segments: ReadonlyArray<{ x: number; z: number; rotation: number }>,
+    team: TeamId = 0,
+  ): number[] {
+    const placedIds: number[] = [];
+    const player = this.players[team];
+    const stats = BUILDINGS.wall;
+    const maxHp = this.computeBuildingMaxHp(team, 'wall');
+    for (const seg of segments) {
+      const check = this.canPlaceBuilding(team, 'wall', seg.x, seg.z, true);
+      if (!check.valid) continue;
+      const y = this.map.sampleHeight(seg.x, seg.z);
+      const building: BuildingEntity = {
+        id: this.nextId++,
+        kind: 'wall',
+        team,
+        civ: player.civ,
+        x: seg.x,
+        y,
+        z: seg.z,
+        rotation: seg.rotation,
+        hp: maxHp,
+        maxHp,
+        radius: stats.footprintRadius,
+        isConstructed: true,
+        buildProgress: 1,
+        queue: [],
+        rallyPoint: null,
+        garrisonedUnitIds: [],
+        attackCooldown: 0,
+        targetEntityId: null,
+        selected: false,
+        controlGroup: null,
+      };
+      this.buildings.push(building);
+      player.stats.buildingsBuilt++;
+      placedIds.push(building.id);
+    }
+    if (placedIds.length > 0) {
+      this.navDirty = false;
+      this.nav.rebuildObstacles(this.buildings, this.resources);
+      this.fog.update(0, this.units, this.buildings, true);
+      const mid = this.buildings.find((b) => b.id === placedIds[Math.floor(placedIds.length / 2)]);
+      if (mid) {
+        this.events.push({
+          type: 'building_complete',
+          team,
+          pos: { x: mid.x, y: mid.y, z: mid.z },
+          entityId: mid.id,
+          detail: 'wall',
+        });
+      }
+    }
+    return placedIds;
   }
 
   public sandboxSpawnUnit(kind: UnitKind, x: number, z: number, team: TeamId = 0): number | null {
@@ -701,6 +952,7 @@ export class GameSimulation implements SimCommandHost {
       buildings: this.buildings,
       resources: this.resources,
       animals: this.animals,
+      treasures: this.treasures,
       projectiles: this.projectiles,
       events: this.events,
     };
@@ -994,7 +1246,13 @@ export class GameSimulation implements SimCommandHost {
 
     for (const b of this.buildings) {
       if (b.hp <= 0) continue;
-      const minSep = stats.footprintRadius + b.radius + (stats.isWall && b.kind === 'wall' ? -0.4 : 0.6);
+      const wallToWall = stats.isWall && b.kind === 'wall';
+      const wallToDefense = stats.isWall && (b.kind === 'watch_tower' || b.kind === 'castle');
+      const minSep = wallToWall
+        ? 2.15
+        : wallToDefense
+          ? stats.footprintRadius + b.radius - 0.55
+          : stats.footprintRadius + b.radius + 0.6;
       if (Math.hypot(x - b.x, z - b.z) < minSep) {
         return { valid: false, reason: 'Blocked by existing building' };
       }
@@ -1011,7 +1269,13 @@ export class GameSimulation implements SimCommandHost {
     return { valid: true };
   }
 
-  public issueBuild(unitIds: number[], kind: BuildingKind, x: number, z: number): BuildingEntity | null {
+  public issueBuild(
+    unitIds: number[],
+    kind: BuildingKind,
+    x: number,
+    z: number,
+    rotation = 0,
+  ): BuildingEntity | null {
     const builders = this.getAliveUnitsByIds(unitIds).filter((u) => UNITS[u.kind].canBuild);
     if (builders.length === 0) return null;
 
@@ -1037,7 +1301,7 @@ export class GameSimulation implements SimCommandHost {
       x,
       y,
       z,
-      rotation: 0,
+      rotation,
       hp: Math.max(15, Math.round(maxHp * 0.1)),
       maxHp,
       radius: stats.footprintRadius,
@@ -1053,7 +1317,7 @@ export class GameSimulation implements SimCommandHost {
       targetEntityId: null,
       selected: false,
       controlGroup: null,
-      foodRemaining: stats.isFarm ? stats.farmFoodAmount : undefined,
+      foodRemaining: stats.isFarm ? this.computeFarmFoodAmount(team) : undefined,
     };
 
     this.buildings.push(building);
@@ -1073,6 +1337,76 @@ export class GameSimulation implements SimCommandHost {
     }
 
     return building;
+  }
+
+  public issueBuildWallLine(
+    unitIds: number[],
+    segments: ReadonlyArray<{ x: number; z: number; rotation: number }>,
+  ): BuildingEntity[] {
+    const builders = this.getAliveUnitsByIds(unitIds).filter((u) => UNITS[u.kind].canBuild);
+    if (builders.length === 0 || segments.length === 0) return [];
+
+    const team = builders[0]!.team;
+    const player = this.players[team];
+    const stats = BUILDINGS.wall;
+    const cost = this.getBuildingCost(team, 'wall');
+    const maxHp = this.computeBuildingMaxHp(team, 'wall');
+    const created: BuildingEntity[] = [];
+
+    for (const seg of segments) {
+      const check = this.canPlaceBuilding(team, 'wall', seg.x, seg.z);
+      if (!check.valid) continue;
+      if (this.mode !== 'training') {
+        if (!this.canAfford(player.resources, cost)) break;
+        this.deductResources(player.resources, cost);
+      }
+      const y = this.map.sampleHeight(seg.x, seg.z);
+      const building: BuildingEntity = {
+        id: this.nextId++,
+        kind: 'wall',
+        team,
+        civ: player.civ,
+        x: seg.x,
+        y,
+        z: seg.z,
+        rotation: seg.rotation,
+        hp: Math.max(15, Math.round(maxHp * 0.1)),
+        maxHp,
+        radius: stats.footprintRadius,
+        isConstructed: false,
+        buildProgress: 0.01,
+        queue: [],
+        rallyPoint: null,
+        garrisonedUnitIds: [],
+        attackCooldown: 0,
+        targetEntityId: null,
+        selected: false,
+        controlGroup: null,
+      };
+      this.buildings.push(building);
+      created.push(building);
+    }
+
+    if (created.length === 0) return [];
+    this.navDirty = true;
+    this.nav.rebuildObstacles(this.buildings, this.resources);
+
+    // Distribute builders across the start/middle of the wall line so construction is snappy & natural
+    for (let i = 0; i < builders.length; i++) {
+      const u = builders[i]!;
+      if (u.team !== team) continue;
+      const targetSeg = created[Math.min(created.length - 1, Math.floor((i * created.length) / Math.max(1, builders.length)))]!;
+      this.cancelPendingAttack(u);
+      u.gatherTool = null;
+      u.order = {
+        kind: 'build',
+        targetId: targetSeg.id,
+        targetPos: { x: targetSeg.x, z: targetSeg.z },
+      };
+      u.waypoints = this.findUnitPath(u, targetSeg.x, targetSeg.z);
+    }
+
+    return created;
   }
 
   public issueRepair(unitIds: number[], buildingId: number): void {
@@ -1452,14 +1786,20 @@ export class GameSimulation implements SimCommandHost {
     return true;
   }
 
-  public getMarketRates(kind: 'wood' | 'food' | 'stone'): { buyCost: number; sellYield: number } {
+  public getMarketRates(kind: 'wood' | 'food' | 'stone', team: TeamId = 0): { buyCost: number; sellYield: number } {
     const shift = this.marketTradesCount[kind] * 3;
     const baseBuy = kind === 'stone' ? 150 : 130;
     const baseSell = kind === 'stone' ? 90 : 70;
-    return {
-      buyCost: clamp(baseBuy + shift, 80, 260),
-      sellYield: clamp(baseSell - Math.floor(shift * 0.5), 25, 130),
-    };
+    const player = this.players[team];
+    let bonus = 0;
+    if (player) {
+      for (const tid of player.researchedTechs) {
+        bonus += TECHS[tid]?.effects.marketRateBonus ?? 0;
+      }
+    }
+    const buyCost = clamp(Math.round((baseBuy + shift) * (1 - bonus * 0.55)), 65, 260);
+    const sellYield = clamp(Math.round((baseSell - Math.floor(shift * 0.5)) * (1 + bonus)), 25, 165);
+    return { buyCost, sellYield };
   }
 
   public marketTrade(team: TeamId, action: 'buy' | 'sell', kind: 'wood' | 'food' | 'stone'): boolean {
@@ -1467,7 +1807,7 @@ export class GameSimulation implements SimCommandHost {
     if (!hasMarket) return false;
 
     const player = this.players[team];
-    const rates = this.getMarketRates(kind);
+    const rates = this.getMarketRates(kind, team);
 
     if (action === 'buy') {
       if (player.resources.gold < rates.buyCost) return false;
@@ -1524,6 +1864,7 @@ export class GameSimulation implements SimCommandHost {
 
     // 5. Update Wildlife (Nara Deer, Kitsune Foxes, Sacred White Wolf Amaterasu blessing)
     this.updateAnimals(dt);
+    this.updateTreasures();
 
     // 6. Update Projectiles (ballistic flight & splash impact)
     this.updateProjectiles(dt);
@@ -1567,8 +1908,9 @@ export class GameSimulation implements SimCommandHost {
       }
 
       rate *= CIVS[player.civ].modifiers.spiritGenMultiplier;
-      if (player.researchedTechs.includes('shinto_blessing')) {
-        rate *= TECHS.shinto_blessing.effects.spiritGenMultiplier ?? 1.5;
+      for (const tid of player.researchedTechs) {
+        const mult = TECHS[tid]?.effects.spiritGenMultiplier;
+        if (mult) rate *= mult;
       }
 
       player.spirit = Math.min(player.maxSpirit, player.spirit + rate * dt);
@@ -1600,12 +1942,25 @@ export class GameSimulation implements SimCommandHost {
         }
       }
 
-      // Shinto Shrine passive healing aura (boosted by Tokugawa +35% & shinto_blessing tech)
+      // Market passive trade gold generation (Za Merchant Guilds / Koban Mint)
+      if (b.kind === 'market') {
+        let goldRate = 0;
+        for (const tid of player.researchedTechs) {
+          goldRate += TECHS[tid]?.effects.marketGoldPerSec ?? 0;
+        }
+        if (goldRate > 0) {
+          player.resources.gold += goldRate * dt;
+        }
+      }
+
+      // Shinto Shrine passive healing aura (boosted by Tokugawa +35% & Shrine techs)
       if (stats.healRadius && stats.healRate) {
         const civHealMult = player.civ === 'tokugawa' ? 1.35 : 1.0;
-        const techHealMult = player.researchedTechs.includes('shinto_blessing')
-          ? (TECHS.shinto_blessing.effects.shrineHealMultiplier ?? 1.5)
-          : 1.0;
+        let techHealMult = 1.0;
+        for (const tid of player.researchedTechs) {
+          const hm = TECHS[tid]?.effects.shrineHealMultiplier;
+          if (hm) techHealMult *= hm;
+        }
         const healAmount = dt * stats.healRate * civHealMult * techHealMult;
         const rSq = stats.healRadius * stats.healRadius;
         let healedAny = false;
@@ -1641,6 +1996,12 @@ export class GameSimulation implements SimCommandHost {
             speedMult = 1.15;
           }
         }
+        if (item.kind === 'unit') {
+          for (const tid of player.researchedTechs) {
+            const tm = TECHS[tid]?.effects.trainSpeedMultiplier;
+            if (tm) speedMult *= tm;
+          }
+        }
         item.progress += dt * speedMult;
 
         if (item.progress >= item.totalTime) {
@@ -1667,19 +2028,36 @@ export class GameSimulation implements SimCommandHost {
       if (stats.attack > 0) {
         b.attackCooldown = Math.max(0, b.attackCooldown - dt);
         if (b.attackCooldown <= 0) {
-          const hasYumiArchery = player.researchedTechs.includes('yumi_archery');
           const hasCastleArchers = player.researchedTechs.includes('castle_archers');
-          const effRange = stats.range + (hasYumiArchery ? (TECHS.yumi_archery.effects.rangedRangeBonus ?? 1) : 0);
+          let rangedAtkB = 0;
+          let rangedRngB = 0;
+          let towerAtkB = 0;
+          let towerRngB = 0;
+          let towerExtra = 0;
+          let tcExtra = 0;
+          for (const tid of player.researchedTechs) {
+            const ef = TECHS[tid]?.effects;
+            if (!ef) continue;
+            if (ef.rangedAttackBonus) rangedAtkB += ef.rangedAttackBonus;
+            if (ef.rangedRangeBonus) rangedRngB += ef.rangedRangeBonus;
+            if (b.kind === 'watch_tower') {
+              if (ef.towerAttackBonus) towerAtkB += ef.towerAttackBonus;
+              if (ef.towerRangeBonus) towerRngB += ef.towerRangeBonus;
+              if (ef.towerExtraArrows) towerExtra += ef.towerExtraArrows;
+            }
+            if (b.kind === 'town_center' && ef.tcExtraArrows) tcExtra += ef.tcExtraArrows;
+          }
+          const effRange = stats.range + rangedRngB + towerRngB;
           const effMinRange =
             hasCastleArchers && TECHS.castle_archers.effects.removeBuildingMinRange ? 0 : stats.minRange;
-          const effAtk = stats.attack + (hasYumiArchery ? (TECHS.yumi_archery.effects.rangedAttackBonus ?? 1) : 0);
+          const effAtk = stats.attack + rangedAtkB + towerAtkB;
           const garrisonExtra = Math.min(
             4,
             Math.floor(b.garrisonedUnitIds.length / 2) + (b.garrisonedUnitIds.length > 0 ? 1 : 0)
           );
           const castleBonusArrows =
             b.kind === 'castle' && hasCastleArchers ? (TECHS.castle_archers.effects.castleExtraArrows ?? 2) : 0;
-          const arrowCount = stats.arrowCount + garrisonExtra + castleBonusArrows;
+          const arrowCount = stats.arrowCount + garrisonExtra + castleBonusArrows + towerExtra + tcExtra;
 
           const enemyTeam: TeamId = b.team === 0 ? 1 : 0;
           const target = this.findNearestEnemyUnitInRange(b.x, b.z, enemyTeam, effRange, effMinRange);
@@ -1768,31 +2146,51 @@ export class GameSimulation implements SimCommandHost {
     player.techsInProgress = player.techsInProgress.filter((t) => t !== techId);
 
     const effects = TECHS[techId].effects;
-    if (effects.villagerHpBonus) {
-      for (const u of this.units) {
-        if (u.team === bldg.team && u.kind === 'villager' && u.hp > 0) {
-          u.maxHp += effects.villagerHpBonus;
-          u.hp += effects.villagerHpBonus;
-        }
+    // Retroactively apply unit HP increases
+    for (const u of this.units) {
+      if (u.team !== bldg.team || u.hp <= 0) continue;
+      let deltaHp = 0;
+      if (u.kind === 'villager' && effects.villagerHpBonus) deltaHp += effects.villagerHpBonus;
+      if (u.kind === 'cavalry' && effects.cavalryHpBonus) deltaHp += effects.cavalryHpBonus;
+      if (u.kind === 'ashigaru' && effects.ashigaruHpBonus) deltaHp += effects.ashigaruHpBonus;
+      if (u.kind === 'samurai' && effects.samuraiHpBonus) deltaHp += effects.samuraiHpBonus;
+      if (u.kind === 'sohei' && effects.soheiHpBonus) deltaHp += effects.soheiHpBonus;
+      if (u.kind === 'daimyo' && effects.daimyoHpBonus) deltaHp += effects.daimyoHpBonus;
+      if (effects.infantryHpBonus && UNITS[u.kind].armorClasses.includes('infantry')) {
+        deltaHp += effects.infantryHpBonus;
+      }
+      if (deltaHp > 0) {
+        u.maxHp += deltaHp;
+        u.hp += deltaHp;
       }
     }
-    if (effects.cavalryHpBonus) {
-      for (const u of this.units) {
-        if (u.team === bldg.team && u.kind === 'cavalry' && u.hp > 0) {
-          u.maxHp += effects.cavalryHpBonus;
-          u.hp += effects.cavalryHpBonus;
-        }
-      }
-    }
-    if (effects.buildingHpMultiplier) {
+    // Retroactively apply building HP multipliers & farm food bonuses
+    if (
+      effects.buildingHpMultiplier ||
+      effects.houseHpMultiplier ||
+      effects.wallHpMultiplier ||
+      effects.towerHpMultiplier
+    ) {
       for (const b of this.buildings) {
         if (b.team === bldg.team && b.hp > 0) {
           const newMax = this.computeBuildingMaxHp(bldg.team, b.kind);
-          const ratio = b.hp / b.maxHp;
-          b.maxHp = newMax;
-          b.hp = Math.min(newMax, Math.max(1, Math.round(newMax * ratio)));
+          if (newMax !== b.maxHp) {
+            const ratio = b.hp / b.maxHp;
+            b.maxHp = newMax;
+            b.hp = Math.min(newMax, Math.max(1, Math.round(newMax * ratio)));
+          }
         }
       }
+    }
+    if (effects.farmFoodBonus) {
+      for (const b of this.buildings) {
+        if (b.team === bldg.team && b.kind === 'farm' && b.hp > 0) {
+          b.foodRemaining = (b.foodRemaining ?? 0) + effects.farmFoodBonus;
+        }
+      }
+    }
+    if (effects.housePopBonus) {
+      this.recomputePopulation(bldg.team);
     }
 
     this.events.push({
@@ -2164,7 +2562,11 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private tickUnitGather(u: UnitEntity, dt: number): void {
-    const cap = UNITS[u.kind].carryCapacity ?? 10;
+    let cap = UNITS[u.kind].carryCapacity ?? 10;
+    const gPlayer = this.players[u.team];
+    for (const tid of gPlayer.researchedTechs) {
+      cap += TECHS[tid]?.effects.villagerCarryBonus ?? 0;
+    }
     const targetId = u.order.targetId;
     if (targetId === undefined) {
       u.gatherTool = null;
@@ -2336,14 +2738,32 @@ export class GameSimulation implements SimCommandHost {
     }
 
     u.gatherTimer += dt;
-    if (u.gatherTimer >= 1.1) {
+    if (u.gatherTimer >= 0.95) {
       u.gatherTimer = 0;
       if (u.animState === 'Chop') {
-        this.events.push({ type: 'wood_chop', team: u.team, pos: { x: node.x, y: node.y + 1, z: node.z }, entityId: node.id });
+        this.events.push({
+          type: 'wood_chop',
+          team: u.team,
+          pos: { x: node.x, y: node.y + 1, z: node.z },
+          entityId: node.id,
+          detail: node.kind,
+        });
       } else if (u.animState === 'Mine') {
-        this.events.push({ type: 'mine_hit', team: u.team, pos: { x: node.x, y: node.y + 0.8, z: node.z }, entityId: node.id });
+        this.events.push({
+          type: 'mine_hit',
+          team: u.team,
+          pos: { x: node.x, y: node.y + 0.8, z: node.z },
+          entityId: node.id,
+          detail: node.resourceKind,
+        });
       } else if (u.animState === 'Forage') {
-        this.events.push({ type: 'forage_gather', team: u.team, pos: { x: node.x, y: node.y + 0.6, z: node.z }, entityId: node.id });
+        this.events.push({
+          type: 'forage_gather',
+          team: u.team,
+          pos: { x: node.x, y: node.y + 0.6, z: node.z },
+          entityId: node.id,
+          detail: node.kind,
+        });
       }
     }
 
@@ -2357,6 +2777,15 @@ export class GameSimulation implements SimCommandHost {
       node.depleted = true;
       node.fallProgress = 0;
       this.navDirty = true;
+      if (isTreeResourceKind(node.kind)) {
+        this.events.push({
+          type: 'tree_fell',
+          team: u.team,
+          pos: { x: node.x, y: node.y + 1.2, z: node.z },
+          entityId: node.id,
+          detail: node.kind,
+        });
+      }
     }
 
     if (u.carryAmount >= cap - 1e-4 || node.depleted) {
@@ -2524,6 +2953,27 @@ export class GameSimulation implements SimCommandHost {
 
         if (bldg.kind === 'farm') {
           this.issueGatherFarm([u.id], bldg.id);
+        } else if (bldg.kind === 'wall') {
+          // Auto-chain builder to the next unconstructed wall segment along the fortification line
+          let nextWall: BuildingEntity | null = null;
+          let bestDist = 18;
+          for (const other of this.buildings) {
+            if (other.team === bldg.team && other.kind === 'wall' && !other.isConstructed && other.hp > 0) {
+              const d = Math.hypot(other.x - bldg.x, other.z - bldg.z);
+              if (d < bestDist) {
+                bestDist = d;
+                nextWall = other;
+              }
+            }
+          }
+          if (nextWall) {
+            u.order = { kind: 'build', targetId: nextWall.id, targetPos: { x: nextWall.x, z: nextWall.z } };
+            u.waypoints = this.findUnitPath(u, nextWall.x, nextWall.z);
+          } else {
+            u.gatherTool = null;
+            u.order = { kind: 'idle' };
+            u.animState = 'Idle';
+          }
         } else if (stats.dropoffKinds.length > 0) {
           const nearRes = this.findNearestResourceNode(
             bldg.x,
@@ -2791,29 +3241,40 @@ export class GameSimulation implements SimCommandHost {
     if (targetType === 'animal') {
       const animal = this.animals.find((a) => a.id === targetId && !a.dead);
       if (!animal || animal.isSacred) return;
-      animal.hp -= stats.attack;
+      const { damage } = this.computeUnitAttackOutput(u, null);
 
-      if ((animal.kind === 'deer' || animal.kind === 'fox') && animal.hp > 0) {
-        const dx = animal.x - u.x;
-        const dz = animal.z - u.z;
-        const len = Math.hypot(dx, dz) || 1;
-        animal.targetPos = {
-          x: clamp(animal.x + (dx / len) * 12, -MAP_HALF + 4, MAP_HALF - 4),
-          z: clamp(animal.z + (dz / len) * 12, -MAP_HALF + 4, MAP_HALF - 4),
-        };
+      if (stats.projectileKind) {
+        this.spawnProjectile({
+          kind: stats.projectileKind,
+          team: u.team,
+          damage,
+          damageType: stats.damageType,
+          bonusVsBuilding: 0,
+          splashRadius: 0,
+          startPos: { x: u.x, y: u.y + 1.4, z: u.z },
+          targetPos: { x: animal.x, y: animal.y + 0.9, z: animal.z },
+          targetId: animal.id,
+          targetType: 'animal',
+          speed: stats.projectileSpeed ?? 26,
+          arcHeight: this.getProjectileArcHeight(stats.projectileKind, false),
+        });
+        this.events.push({
+          type:
+            stats.projectileKind === 'musket_ball'
+              ? 'musket_fired'
+              : stats.projectileKind === 'shuriken'
+                ? 'shuriken_fired'
+                : stats.projectileKind === 'boulder'
+                  ? 'ozutsu_fired'
+                  : 'arrow_fired',
+          team: u.team,
+          pos: { x: u.x, y: u.y + 1.4, z: u.z },
+          entityId: u.id,
+        });
+        return;
       }
 
-      if (animal.hp <= 0) {
-        animal.hp = 0;
-        animal.dead = true;
-        animal.animState = 'Death';
-        animal.vx = 0;
-        animal.vz = 0;
-        if (UNITS[u.kind].canGather && animal.foodRemaining > 0) {
-          u.order.kind = 'gather';
-          u.lastGatherNodeId = animal.id;
-        }
-      }
+      this.applyDamageToAnimal(animal, damage, u);
       return;
     }
 
@@ -3245,6 +3706,117 @@ export class GameSimulation implements SimCommandHost {
         continue;
       }
 
+      // Japanese Mythological Yokai Guardians (Oni, Tengu, Kitsune, Kappa) guarding Treasure Shrines
+      if (a.isMythic) {
+        a.hitFlashTimer = Math.max(0, (a.hitFlashTimer ?? 0) - dt);
+        const distHome = Math.hypot(a.x - a.homePos.x, a.z - a.homePos.z);
+        let target: UnitEntity | null =
+          a.targetUnitId !== null
+            ? (this.units.find((u) => u.id === a.targetUnitId && u.hp > 0 && u.garrisonedInId === null) ?? null)
+            : null;
+
+        if (target && Math.hypot(target.x - a.homePos.x, target.z - a.homePos.z) > 16.5) {
+          target = null;
+          a.targetUnitId = null;
+        }
+
+        if (!target && distHome < 13.5) {
+          let bestDist = 9.0;
+          for (let j = 0; j < this.units.length; j++) {
+            const u = this.units[j]!;
+            if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+            const dFromHome = Math.hypot(u.x - a.homePos.x, u.z - a.homePos.z);
+            const dFromSelf = Math.hypot(u.x - a.x, u.z - a.z);
+            if (dFromHome <= 11.5 && dFromSelf < bestDist) {
+              bestDist = dFromSelf;
+              target = u;
+            }
+          }
+          if (target) a.targetUnitId = target.id;
+        }
+
+        if (target) {
+          const atkRange = (a.attackRange ?? 1.9) + a.radius + target.radius;
+          const distT = Math.hypot(target.x - a.x, target.z - a.z);
+          if (distT > atkRange) {
+            const spd = a.kind === 'kitsune' ? 4.8 : a.kind === 'tengu' ? 4.6 : a.kind === 'kappa' ? 4.3 : 3.5;
+            this.moveAnimalToward(a, target.x, target.z, spd, dt, 'Run');
+          } else {
+            a.vx = 0;
+            a.vz = 0;
+            a.rotation = lerpAngle(a.rotation, Math.atan2(target.x - a.x, target.z - a.z), Math.min(1, dt * 12));
+            a.animState = 'Attack';
+            if (a.attackCooldown <= 0) {
+              const dmg = a.attackDamage ?? 16;
+              if (a.kind === 'tengu' || a.kind === 'kitsune') {
+                a.attackCooldown = a.kind === 'tengu' ? 1.55 : 1.45;
+                this.spawnProjectile({
+                  kind: 'spirit_bolt',
+                  team: target.team === 0 ? 1 : 0,
+                  damage: dmg,
+                  damageType: 'spirit',
+                  bonusVsBuilding: 0,
+                  splashRadius: 0,
+                  startPos: { x: a.x, y: a.y + 1.35, z: a.z },
+                  targetPos: { x: target.x, y: target.y + 0.9, z: target.z },
+                  targetId: target.id,
+                  targetType: 'unit',
+                  speed: 22,
+                  arcHeight: 1.2,
+                });
+              } else {
+                a.attackCooldown = a.kind === 'oni' ? 1.85 : 1.25;
+                const oppTeam: TeamId = target.team === 0 ? 1 : 0;
+                this.applyDamageToUnit(target, dmg, 'melee', oppTeam);
+                if (a.kind === 'oni') {
+                  this.applyKnockback(target, a.x, a.z, 5.8);
+                }
+                this.events.push({
+                  type: 'melee_hit',
+                  team: oppTeam,
+                  pos: { x: target.x, y: target.y + 0.9, z: target.z },
+                  entityId: target.id,
+                  detail: a.kind,
+                });
+              }
+            }
+          }
+        } else {
+          // Patrol serenely around Treasure Shrine & gently recover health out of combat
+          if (a.hp < a.maxHp) {
+            a.hp = Math.min(a.maxHp, a.hp + dt * 5.0);
+          }
+          if (distHome > 4.5) {
+            this.moveAnimalToward(a, a.homePos.x, a.homePos.z, 3.0, dt, 'Walk');
+          } else if (a.targetPos) {
+            const d = Math.hypot(a.targetPos.x - a.x, a.targetPos.z - a.z);
+            if (d < 0.6) {
+              a.targetPos = null;
+              a.vx = 0;
+              a.vz = 0;
+              a.animState = 'Idle';
+            } else {
+              this.moveAnimalToward(a, a.targetPos.x, a.targetPos.z, 1.9, dt, 'Walk');
+            }
+          } else {
+            a.vx = 0;
+            a.vz = 0;
+            a.animState = 'Idle';
+            if (this.rng() < 0.018) {
+              const ang = this.rng() * Math.PI * 2;
+              const r = 1.6 + this.rng() * 2.4;
+              const nx = clamp(a.homePos.x + Math.cos(ang) * r, -MAP_HALF + 4, MAP_HALF - 4);
+              const nz = clamp(a.homePos.z + Math.sin(ang) * r, -MAP_HALF + 4, MAP_HALF - 4);
+              if (this.nav.isWorldWalkable(nx, nz)) {
+                a.targetPos = { x: nx, z: nz };
+              }
+            }
+          }
+        }
+        a.y = this.map.sampleHeight(a.x, a.z);
+        continue;
+      }
+
       // Nara Deer & Kitsune Foxes bolt away gently when units approach within 7m
       if (a.kind === 'deer' || a.kind === 'fox') {
         let nearestThreat: UnitEntity | null = null;
@@ -3303,6 +3875,125 @@ export class GameSimulation implements SimCommandHost {
       }
 
       a.y = this.map.sampleHeight(a.x, a.z);
+    }
+  }
+
+  private applyDamageToAnimal(animal: AnimalEntity, damage: number, attacker: UnitEntity | null): void {
+    if (animal.dead || animal.isSacred) return;
+    animal.hp -= damage;
+    animal.hitFlashTimer = 0.18;
+
+    if (animal.isMythic && attacker && animal.hp > 0) {
+      animal.targetUnitId = attacker.id;
+      if (animal.treasureId !== undefined) {
+        for (const sibling of this.animals) {
+          if (sibling.treasureId === animal.treasureId && !sibling.dead && sibling.targetUnitId === null) {
+            sibling.targetUnitId = attacker.id;
+          }
+        }
+      }
+    } else if ((animal.kind === 'deer' || animal.kind === 'fox') && animal.hp > 0 && attacker) {
+      const dx = animal.x - attacker.x;
+      const dz = animal.z - attacker.z;
+      const len = Math.hypot(dx, dz) || 1;
+      animal.targetPos = {
+        x: clamp(animal.x + (dx / len) * 12, -MAP_HALF + 4, MAP_HALF - 4),
+        z: clamp(animal.z + (dz / len) * 12, -MAP_HALF + 4, MAP_HALF - 4),
+      };
+    }
+
+    if (attacker && !UNITS[attacker.kind].projectileKind) {
+      this.events.push({
+        type: 'melee_hit',
+        team: attacker.team,
+        pos: { x: animal.x, y: animal.y + 0.9, z: animal.z },
+        entityId: animal.id,
+      });
+    }
+
+    if (animal.hp <= 0) {
+      animal.hp = 0;
+      animal.dead = true;
+      animal.animState = 'Death';
+      animal.vx = 0;
+      animal.vz = 0;
+      if (animal.isMythic) {
+        this.events.push({
+          type: 'unit_died',
+          team: attacker ? attacker.team : 0,
+          pos: { x: animal.x, y: animal.y + 0.8, z: animal.z },
+          entityId: animal.id,
+          detail: animal.kind,
+        });
+      }
+      if (attacker && UNITS[attacker.kind].canGather && animal.foodRemaining > 0) {
+        attacker.order.kind = 'gather';
+        attacker.lastGatherNodeId = animal.id;
+      }
+    }
+  }
+
+  private updateTreasures(): void {
+    for (let i = 0; i < this.treasures.length; i++) {
+      const tr = this.treasures[i]!;
+      if (tr.claimed) continue;
+
+      const aliveGuardians = tr.guardianIds.some((gid) => {
+        const g = this.animals.find((a) => a.id === gid);
+        return Boolean(g && !g.dead && g.hp > 0);
+      });
+      if (aliveGuardians) continue;
+
+      // Once all mythic guardians are defeated, nearest alive unit within 10m claims the shrine
+      let claimer: UnitEntity | null = null;
+      let bestDist = 10.5;
+      for (let j = 0; j < this.units.length; j++) {
+        const u = this.units[j]!;
+        if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+        const d = Math.hypot(u.x - tr.x, u.z - tr.z);
+        if (d < bestDist) {
+          bestDist = d;
+          claimer = u;
+        }
+      }
+      if (!claimer) continue;
+
+      tr.claimed = true;
+      tr.claimedBy = claimer.team;
+      const player = this.players[claimer.team];
+      const r = tr.rewardResources;
+      player.resources.wood += r.wood;
+      player.resources.food += r.food;
+      player.resources.gold += r.gold;
+      player.resources.stone += r.stone;
+      if (tr.rewardSpirit) {
+        player.spirit = Math.min(player.maxSpirit, player.spirit + tr.rewardSpirit);
+      }
+      if (tr.rewardUnit && tr.rewardUnitCount) {
+        for (let k = 0; k < tr.rewardUnitCount; k++) {
+          const ang = k * 1.8 + 0.5;
+          const sx = clamp(tr.x + Math.cos(ang) * 2.4, -MAP_HALF + 4, MAP_HALF - 4);
+          const sz = clamp(tr.z + Math.sin(ang) * 2.4, -MAP_HALF + 4, MAP_HALF - 4);
+          this.spawnUnitEntity(claimer.team, tr.rewardUnit, sx, sz, ang);
+        }
+        this.recomputePopulation(claimer.team);
+      }
+
+      const parts: string[] = [];
+      if (r.gold > 0) parts.push(`+${r.gold} золота`);
+      if (r.food > 0) parts.push(`+${r.food} риса`);
+      if (r.wood > 0) parts.push(`+${r.wood} дерева`);
+      if (r.stone > 0) parts.push(`+${r.stone} камня`);
+      if (tr.rewardSpirit) parts.push(`+${tr.rewardSpirit} Духа`);
+      if (tr.rewardUnit && tr.rewardUnitCount) parts.push(`+${tr.rewardUnitCount} самурая`);
+
+      this.events.push({
+        type: 'treasure_claimed',
+        team: claimer.team,
+        pos: { x: tr.x, y: tr.y + 1.0, z: tr.z },
+        entityId: tr.id,
+        detail: `${tr.name}|${parts.join(', ')}`,
+      });
     }
   }
 
@@ -3421,6 +4112,12 @@ export class GameSimulation implements SimCommandHost {
       if (bldg) {
         this.applyDamageToBuilding(bldg, p.damage + p.bonusVsBuilding, p.damageType, p.team);
       }
+    } else if (p.targetType === 'animal' && p.targetId !== null) {
+      const animal = this.animals.find((a) => a.id === p.targetId && !a.dead);
+      if (animal) {
+        const attacker = this.units.find((u) => u.team === p.team && u.hp > 0) ?? null;
+        this.applyDamageToAnimal(animal, p.damage, attacker);
+      }
     }
   }
 
@@ -3467,14 +4164,19 @@ export class GameSimulation implements SimCommandHost {
     let bonus = 0;
     let mult = 1.0;
 
-    if (kind === 'villager' && player.researchedTechs.includes('straw_sandals')) {
-      bonus += TECHS.straw_sandals.effects.villagerHpBonus ?? 0;
-    }
     if (kind === 'cavalry') {
       mult *= CIVS[player.civ].modifiers.cavalryHpMultiplier;
-      if (player.researchedTechs.includes('takeda_steeds')) {
-        bonus += TECHS.takeda_steeds.effects.cavalryHpBonus ?? 0;
-      }
+    }
+    for (const tid of player.researchedTechs) {
+      const ef = TECHS[tid]?.effects;
+      if (!ef) continue;
+      if (kind === 'villager' && ef.villagerHpBonus) bonus += ef.villagerHpBonus;
+      if (kind === 'cavalry' && ef.cavalryHpBonus) bonus += ef.cavalryHpBonus;
+      if (kind === 'ashigaru' && ef.ashigaruHpBonus) bonus += ef.ashigaruHpBonus;
+      if (kind === 'samurai' && ef.samuraiHpBonus) bonus += ef.samuraiHpBonus;
+      if (kind === 'sohei' && ef.soheiHpBonus) bonus += ef.soheiHpBonus;
+      if (kind === 'daimyo' && ef.daimyoHpBonus) bonus += ef.daimyoHpBonus;
+      if (ef.infantryHpBonus && stats.armorClasses.includes('infantry')) bonus += ef.infantryHpBonus;
     }
     return Math.round(base * mult + bonus);
   }
@@ -3483,33 +4185,45 @@ export class GameSimulation implements SimCommandHost {
     const player = this.players[team];
     const base = BUILDINGS[kind].hp;
     const ageMult = CIVS[player.civ].modifiers.buildingHpByAge[player.age - 1] ?? 1.0;
-    const stoneBaseMult = player.researchedTechs.includes('stone_base')
-      ? (TECHS.stone_base.effects.buildingHpMultiplier ?? 1.0)
-      : 1.0;
-    return Math.round(base * ageMult * stoneBaseMult);
+    let techMult = 1.0;
+    for (const tid of player.researchedTechs) {
+      const ef = TECHS[tid]?.effects;
+      if (!ef) continue;
+      if (ef.buildingHpMultiplier) techMult *= ef.buildingHpMultiplier;
+      if (kind === 'house' && ef.houseHpMultiplier) techMult *= ef.houseHpMultiplier;
+      if (kind === 'wall' && ef.wallHpMultiplier) techMult *= ef.wallHpMultiplier;
+      if (kind === 'watch_tower' && ef.towerHpMultiplier) techMult *= ef.towerHpMultiplier;
+    }
+    return Math.round(base * ageMult * techMult);
+  }
+
+  private computeFarmFoodAmount(team: TeamId): number {
+    const player = this.players[team];
+    let amount = BUILDINGS.farm.farmFoodAmount ?? 260;
+    for (const tid of player.researchedTechs) {
+      amount += TECHS[tid]?.effects.farmFoodBonus ?? 0;
+    }
+    return amount;
   }
 
   private getEffectiveUnitSpeed(u: UnitEntity): number {
     let speed = UNITS[u.kind].moveSpeed;
     const player = this.players[u.team];
 
-    if (u.kind === 'villager' && player.researchedTechs.includes('straw_sandals')) {
-      speed *= TECHS.straw_sandals.effects.villagerMoveMultiplier ?? 1.12;
-    }
     if (u.kind === 'cavalry') {
       speed *= CIVS[player.civ].modifiers.cavalrySpeedMultiplier;
-      if (player.researchedTechs.includes('takeda_steeds')) {
-        speed *= TECHS.takeda_steeds.effects.cavalryMoveMultiplier ?? 1.1;
+    }
+    for (const tid of player.researchedTechs) {
+      const ef = TECHS[tid]?.effects;
+      if (!ef) continue;
+      if (u.kind === 'villager' && ef.villagerMoveMultiplier) speed *= ef.villagerMoveMultiplier;
+      if (u.kind === 'cavalry' && ef.cavalryMoveMultiplier) speed *= ef.cavalryMoveMultiplier;
+      if ((u.kind === 'samurai' || u.kind === 'cavalry' || u.kind === 'daimyo') && ef.bushidoMoveMultiplier) {
+        speed *= ef.bushidoMoveMultiplier;
       }
-    }
-    if (
-      (u.kind === 'samurai' || u.kind === 'cavalry' || u.kind === 'daimyo') &&
-      player.researchedTechs.includes('bushido')
-    ) {
-      speed *= TECHS.bushido.effects.bushidoMoveMultiplier ?? 1.1;
-    }
-    if (u.kind === 'shinobi' && player.researchedTechs.includes('ninja_arts')) {
-      speed *= TECHS.ninja_arts.effects.shinobiMoveMultiplier ?? 1.15;
+      if (u.kind === 'shinobi' && ef.shinobiMoveMultiplier) speed *= ef.shinobiMoveMultiplier;
+      if (u.kind === 'ozutsu' && ef.siegeMoveMultiplier) speed *= ef.siegeMoveMultiplier;
+      if (u.kind !== 'villager' && ef.allCombatMoveMultiplier) speed *= ef.allCombatMoveMultiplier;
     }
     if (u.buffTimer && u.buffTimer > 0) {
       speed *= 1.3;
@@ -3527,15 +4241,14 @@ export class GameSimulation implements SimCommandHost {
       const mods = CIVS[player.civ].modifiers;
       if (player.age >= 3) range += mods.archerRangeKamakuraBonus;
       if (player.age >= 4) range += mods.archerRangeSengokuBonus;
-      if (player.researchedTechs.includes('yumi_archery')) {
-        range += TECHS.yumi_archery.effects.rangedRangeBonus ?? 0;
-      }
     }
-    if (u.kind === 'shinobi' && player.researchedTechs.includes('ninja_arts')) {
-      range += TECHS.ninja_arts.effects.shinobiRangeBonus ?? 0;
-    }
-    if (stats.armorClasses.includes('gunpowder') && player.researchedTechs.includes('teppo_drills')) {
-      range += TECHS.teppo_drills.effects.gunpowderRangeBonus ?? 0;
+    for (const tid of player.researchedTechs) {
+      const ef = TECHS[tid]?.effects;
+      if (!ef) continue;
+      if (u.kind === 'yumi' && ef.rangedRangeBonus) range += ef.rangedRangeBonus;
+      if (u.kind === 'shinobi' && ef.shinobiRangeBonus) range += ef.shinobiRangeBonus;
+      if (stats.armorClasses.includes('gunpowder') && ef.gunpowderRangeBonus) range += ef.gunpowderRangeBonus;
+      if (u.kind === 'ozutsu' && ef.siegeRangeBonus) range += ef.siegeRangeBonus;
     }
 
     return range;
@@ -3562,37 +4275,36 @@ export class GameSimulation implements SimCommandHost {
     const stats = UNITS[attacker.kind];
     const player = this.players[attacker.team];
     let atk = stats.attack;
-
-    if (
-      attacker.kind !== 'villager' &&
-      !stats.projectileKind &&
-      (stats.damageType === 'melee' || stats.damageType === 'spirit')
-    ) {
-      if (player.researchedTechs.includes('tamahagane')) {
-        atk += TECHS.tamahagane.effects.meleeAttackBonus ?? 0;
-      }
-    }
-
-    if (
-      (attacker.kind === 'samurai' || attacker.kind === 'cavalry' || attacker.kind === 'daimyo') &&
-      player.researchedTechs.includes('bushido')
-    ) {
-      atk += TECHS.bushido.effects.bushidoAttackBonus ?? 0;
-    }
-
-    if (attacker.kind === 'yumi' && player.researchedTechs.includes('yumi_archery')) {
-      atk += TECHS.yumi_archery.effects.rangedAttackBonus ?? 0;
-    }
-
-    if (attacker.kind === 'shinobi' && player.researchedTechs.includes('ninja_arts')) {
-      atk += TECHS.ninja_arts.effects.shinobiAttackBonus ?? 0;
-    }
+    let bonusVsBuilding = stats.bonusVs.building ?? 0;
 
     if (stats.armorClasses.includes('gunpowder')) {
       atk = Math.round(atk * CIVS[player.civ].modifiers.gunpowderAttackMultiplier);
-      if (player.researchedTechs.includes('teppo_drills')) {
-        atk += TECHS.teppo_drills.effects.gunpowderAttackBonus ?? 0;
+    }
+
+    for (const tid of player.researchedTechs) {
+      const ef = TECHS[tid]?.effects;
+      if (!ef) continue;
+      if (
+        attacker.kind !== 'villager' &&
+        !stats.projectileKind &&
+        (stats.damageType === 'melee' || stats.damageType === 'spirit') &&
+        ef.meleeAttackBonus
+      ) {
+        atk += ef.meleeAttackBonus;
       }
+      if (attacker.kind === 'ashigaru' && ef.ashigaruAttackBonus) atk += ef.ashigaruAttackBonus;
+      if (attacker.kind === 'sohei' && ef.soheiAttackBonus) atk += ef.soheiAttackBonus;
+      if (attacker.kind === 'cavalry' && ef.cavalryAttackBonus) atk += ef.cavalryAttackBonus;
+      if ((attacker.kind === 'samurai' || attacker.kind === 'cavalry' || attacker.kind === 'daimyo') && ef.bushidoAttackBonus) {
+        atk += ef.bushidoAttackBonus;
+      }
+      if (attacker.kind === 'yumi') {
+        if (ef.rangedAttackBonus) atk += ef.rangedAttackBonus;
+        if (ef.rangedBuildingBonus) bonusVsBuilding += ef.rangedBuildingBonus;
+      }
+      if (attacker.kind === 'shinobi' && ef.shinobiAttackBonus) atk += ef.shinobiAttackBonus;
+      if (stats.armorClasses.includes('gunpowder') && ef.gunpowderAttackBonus) atk += ef.gunpowderAttackBonus;
+      if (attacker.kind === 'ozutsu' && ef.siegeAttackBonus) atk += ef.siegeAttackBonus;
     }
 
     if (this.hasDaimyoAura(attacker)) {
@@ -3613,7 +4325,7 @@ export class GameSimulation implements SimCommandHost {
 
     return {
       damage: atk + bonus,
-      bonusVsBuilding: stats.bonusVs.building ?? 0,
+      bonusVsBuilding,
     };
   }
 
@@ -3631,18 +4343,25 @@ export class GameSimulation implements SimCommandHost {
     let meleeArmor = stats.meleeArmor;
     let pierceArmor = stats.pierceArmor;
 
-    if (target.kind === 'villager' && targetPlayer.researchedTechs.includes('straw_sandals')) {
-      const [m, p] = TECHS.straw_sandals.effects.villagerArmorBonus ?? [0, 0];
-      meleeArmor += m;
-      pierceArmor += p;
-    }
-    if (
-      (stats.armorClasses.includes('infantry') || stats.armorClasses.includes('cavalry')) &&
-      targetPlayer.researchedTechs.includes('oyoroi_armor')
-    ) {
-      const [m, p] = TECHS.oyoroi_armor.effects.infantryCavalryArmorBonus ?? [0, 0];
-      meleeArmor += m;
-      pierceArmor += p;
+    for (const tid of targetPlayer.researchedTechs) {
+      const ef = TECHS[tid]?.effects;
+      if (!ef) continue;
+      if (target.kind === 'villager' && ef.villagerArmorBonus) {
+        meleeArmor += ef.villagerArmorBonus[0];
+        pierceArmor += ef.villagerArmorBonus[1];
+      }
+      if ((stats.armorClasses.includes('infantry') || stats.armorClasses.includes('cavalry')) && ef.infantryCavalryArmorBonus) {
+        meleeArmor += ef.infantryCavalryArmorBonus[0];
+        pierceArmor += ef.infantryCavalryArmorBonus[1];
+      }
+      if (target.kind === 'cavalry' && ef.cavalryArmorBonus) {
+        meleeArmor += ef.cavalryArmorBonus[0];
+        pierceArmor += ef.cavalryArmorBonus[1];
+      }
+      if (target.kind !== 'villager' && ef.allCombatArmorBonus) {
+        meleeArmor += ef.allCombatArmorBonus[0];
+        pierceArmor += ef.allCombatArmorBonus[1];
+      }
     }
 
     const armor =
@@ -3725,10 +4444,21 @@ export class GameSimulation implements SimCommandHost {
 
     let meleeArmor = stats.meleeArmor;
     let pierceArmor = stats.pierceArmor;
-    if (targetPlayer.researchedTechs.includes('stone_base')) {
-      const [m, p] = TECHS.stone_base.effects.buildingArmorBonus ?? [0, 0];
-      meleeArmor += m;
-      pierceArmor += p;
+    for (const tid of targetPlayer.researchedTechs) {
+      const ef = TECHS[tid]?.effects;
+      if (!ef) continue;
+      if (ef.buildingArmorBonus) {
+        meleeArmor += ef.buildingArmorBonus[0];
+        pierceArmor += ef.buildingArmorBonus[1];
+      }
+      if (target.kind === 'house' && ef.houseArmorBonus) {
+        meleeArmor += ef.houseArmorBonus[0];
+        pierceArmor += ef.houseArmorBonus[1];
+      }
+      if (target.kind === 'wall' && ef.wallArmorBonus) {
+        meleeArmor += ef.wallArmorBonus[0];
+        pierceArmor += ef.wallArmorBonus[1];
+      }
     }
 
     const armor =
@@ -3789,8 +4519,15 @@ export class GameSimulation implements SimCommandHost {
     if (sourceKind === 'berry_bush' || sourceKind === 'deer') {
       mult *= mods.forageGatherMultiplier;
     }
-    if (resourceKind === 'wood' && player.researchedTechs.includes('bamboo_forestry')) {
-      mult *= TECHS.bamboo_forestry.effects.woodGatherMultiplier ?? 1.0;
+    for (const tid of player.researchedTechs) {
+      const ef = TECHS[tid]?.effects;
+      if (!ef) continue;
+      if (ef.allGatherMultiplier) mult *= ef.allGatherMultiplier;
+      if (resourceKind === 'wood' && ef.woodGatherMultiplier) mult *= ef.woodGatherMultiplier;
+      if (resourceKind === 'food' && ef.foodGatherMultiplier) mult *= ef.foodGatherMultiplier;
+      if (sourceKind === 'farm' && ef.farmGatherMultiplier) mult *= ef.farmGatherMultiplier;
+      if (resourceKind === 'gold' && ef.goldGatherMultiplier) mult *= ef.goldGatherMultiplier;
+      if (resourceKind === 'stone' && ef.stoneGatherMultiplier) mult *= ef.stoneGatherMultiplier;
     }
     if (unit.buffTimer && unit.buffTimer > 0) {
       mult *= 1.25;
@@ -3818,10 +4555,18 @@ export class GameSimulation implements SimCommandHost {
 
   private getBuildingCost(team: TeamId, kind: BuildingKind): Resources {
     const base = BUILDINGS[kind].cost;
-    const mods = CIVS[this.players[team].civ].modifiers;
+    const player = this.players[team];
+    const mods = CIVS[player.civ].modifiers;
     let wood = base.wood;
     if (kind === 'town_center') wood = Math.round(wood * mods.tcWoodCostMultiplier);
     if (kind === 'farm') wood = Math.round(wood * mods.farmCostMultiplier);
+    let woodDiscount = 0;
+    for (const tid of player.researchedTechs) {
+      woodDiscount += TECHS[tid]?.effects.woodBuildingDiscount ?? 0;
+    }
+    if (woodDiscount > 0 && wood > 0) {
+      wood = Math.max(10, Math.round(wood * (1 - Math.min(0.35, woodDiscount))));
+    }
     return { wood, food: base.food, gold: base.gold, stone: base.stone };
   }
 
@@ -3851,10 +4596,14 @@ export class GameSimulation implements SimCommandHost {
         pop += UNITS[u.kind].popCost;
       }
     }
+    let houseExtraPop = 0;
+    for (const tid of player.researchedTechs) {
+      houseExtraPop += TECHS[tid]?.effects.housePopBonus ?? 0;
+    }
     let cap = 0;
     for (const b of this.buildings) {
       if (b.team === team && b.hp > 0 && b.isConstructed) {
-        cap += BUILDINGS[b.kind].popProvide;
+        cap += BUILDINGS[b.kind].popProvide + (b.kind === 'house' ? houseExtraPop : 0);
       }
     }
     player.population = pop;

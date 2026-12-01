@@ -134,104 +134,134 @@ body {
   border-width: 0 2.5px 2.5px 0;
 }
 
-/* ==================== COMIC-BOOK JAPANESE DAY-NIGHT ATMOSPHERIC OVERLAY ==================== */
+/* ==================== DAY-NIGHT OVERLAY DISABLED (RENDERED IN 3D SKY DOME ON HORIZON) ==================== */
 #time-comic-overlay {
+  display: none !important;
+}
+
+/* ==================== EMAKIMONO (絵巻物) HISTORICAL JAPANESE MANUSCRIPT DECOR ==================== */
+#emakimono-decor {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 4;
-  overflow: hidden;
-  opacity: 0;
-  transition: opacity 0.45s ease;
-  will-change: opacity;
+  z-index: 6;
 }
 
-#time-comic-overlay[data-phase='day'] {
-  opacity: 0;
+body.is-menu-open #emakimono-decor {
+  display: none !important;
 }
 
-#time-comic-overlay[data-phase='dawn'],
-#time-comic-overlay[data-phase='sunset'],
-#time-comic-overlay[data-phase='night'] {
-  opacity: var(--comic-intensity, 1);
+.suyari-cloud {
+  position: fixed;
+  top: 40px;
+  left: 0;
+  width: 280px;
+  height: 82px;
+  pointer-events: none;
+  opacity: 0.85;
 }
 
-.time-comic-svg {
-  width: 100%;
-  height: 100%;
-  display: block;
+#emakimono-cartouche {
+  position: fixed;
+  left: 10px;
+  top: 56px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 9px 5px 7px;
+  background: linear-gradient(180deg, rgba(246, 236, 212, 0.92) 0%, rgba(232, 214, 176, 0.88) 100%);
+  border: 2px solid #14100d;
+  box-shadow:
+    inset 0 0 0 1px rgba(176, 44, 30, 0.45),
+    3px 3px 0 rgba(16, 11, 8, 0.72);
+  border-radius: 2px;
 }
 
-.phase-layer {
-  opacity: 0;
-  transition: opacity 0.45s ease;
+.cartouche-text {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #1c1410;
+  line-height: 1.1;
 }
 
-#time-comic-overlay[data-phase='dawn'] .phase-layer-dawn {
-  opacity: 1;
-  --ray-crimson: #e53024;
-  --ray-crimson-op: 0.78;
-  --ray-ivory: #ffcf96;
-  --ray-ivory-op: 0.62;
+.cartouche-divider {
+  width: 14px;
+  height: 1.5px;
+  background: rgba(176, 44, 30, 0.65);
 }
 
-#time-comic-overlay[data-phase='sunset'] .phase-layer-sunset {
-  opacity: 1;
-  --ray-crimson: #c91e14;
-  --ray-crimson-op: 0.84;
-  --ray-ivory: #ff9933;
-  --ray-ivory-op: 0.64;
+.cartouche-sub {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  font-family: var(--font-serif);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #6b4b28;
+  opacity: 0.88;
 }
 
-#time-comic-overlay[data-phase='night'] .phase-layer-night {
-  opacity: 1;
+.cartouche-hanko {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-serif);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fdf5e6;
+  background: #c2281c;
+  border: 1.5px solid #7d150d;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px rgba(255, 224, 150, 0.35);
 }
 
-.kikka-spin-group {
-  transform-origin: 0 0;
-  animation: kikkaSpin 48s linear infinite;
-  will-change: transform;
+#hanko-stamp-fx {
+  position: fixed;
+  top: 108px;
+  left: 50%;
+  transform: translateX(176px) rotate(-9deg);
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(196, 36, 24, 0.92);
+  border: 3px solid #fdf0d5;
+  outline: 2.5px solid #8a160d;
+  border-radius: 4px;
+  box-shadow: 3px 4px 0 rgba(16, 11, 8, 0.65);
+  color: #fff4de;
+  font-family: var(--font-serif);
+  font-size: 24px;
+  font-weight: 700;
+  z-index: 42;
+  animation: hankoPress 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes kikkaSpin {
-  from {
-    transform: rotate(0deg);
+#hanko-stamp-fx[hidden] {
+  display: none !important;
+}
+
+@keyframes hankoPress {
+  0% {
+    opacity: 0;
+    transform: translateX(176px) rotate(-18deg) scale(1.85);
   }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.manga-star {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: mangaTwinkle 3.2s ease-in-out infinite;
-}
-
-.manga-star.ms-2 {
-  animation-delay: 0.8s;
-  animation-duration: 2.7s;
-}
-
-.manga-star.ms-3 {
-  animation-delay: 1.6s;
-  animation-duration: 3.6s;
-}
-
-.manga-star.ms-4 {
-  animation-delay: 2.3s;
-  animation-duration: 2.9s;
-}
-
-@keyframes mangaTwinkle {
-  0%,
-  100% {
-    opacity: 0.55;
-    transform: scale(0.86);
-  }
-  50% {
+  65% {
     opacity: 1;
-    transform: scale(1.16);
+    transform: translateX(176px) rotate(-7deg) scale(0.94);
+  }
+  100% {
+    opacity: 0.96;
+    transform: translateX(176px) rotate(-9deg) scale(1);
   }
 }
 
@@ -3150,16 +3180,17 @@ body.is-menu-open #time-banner {
   position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
-  padding: 2px;
+  padding: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(180deg, #31241d 0%, #1a1412 100%);
+  background: #f3e7cc;
   border: 2px solid #14100d;
   box-shadow: 2px 2px 0 rgba(16, 11, 8, 0.78);
   border-radius: 2px;
   cursor: pointer;
   overflow: hidden;
+  transition: transform 0.12s ease, border-color 0.12s ease;
 }
 
 .sandbox-icon-btn:hover {
@@ -3178,7 +3209,27 @@ body.is-menu-open #time-banner {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: 1px;
+  display: block;
+}
+
+.sandbox-icon-label {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 1px 2px 2px;
+  background: linear-gradient(180deg, rgba(16, 11, 9, 0) 0%, rgba(16, 11, 9, 0.84) 38%, rgba(16, 11, 9, 0.94) 100%);
+  color: #fff6e2;
+  font-family: var(--font-serif);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1.1;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
 }
 
 .sandbox-icon-fallback {

@@ -25,7 +25,8 @@ export interface InputCommandSink {
   onReturnResource?: (unitIds: number[], dropoffBuildingId: number) => void;
   onGarrisonUnits?: (unitIds: number[], buildingId: number) => void;
   onSetRallyPoint?: (buildingId: number, x: number, z: number) => void;
-  onPlaceBuilding?: (kind: BuildingKind, x: number, z: number) => boolean;
+  onPlaceBuilding?: (kind: BuildingKind, x: number, z: number, rotation?: number) => boolean;
+  onPlaceWallLine?: (segments: Array<{ x: number; z: number; rotation: number }>) => boolean;
   canPlaceBuilding?: (kind: BuildingKind, x: number, z: number) => boolean;
   onCancelOrDelete?: (selection: SelectionTarget) => void;
   onBuildModeChanged?: (kind: BuildingKind | null) => void;
@@ -48,6 +49,10 @@ export class InputController {
   private selectedAnimalId: number | null = null;
 
   private buildKind: BuildingKind | null = null;
+  private isDraggingWall = false;
+  private wallDragStart: { x: number; z: number } | null = null;
+  private wallManualRotation = 0;
+  private wallPreviewSegments: Array<{ x: number; z: number; rotation: number; valid: boolean }> = [];
   private brushPower: BrushPowerId | null = null;
   private attackMoveMode = false;
   private enabled = true;
@@ -170,9 +175,13 @@ export class InputController {
   }
 
   public cancelBuildPlacement(): void {
-    if (this.buildKind === null) return;
+    if (this.buildKind === null && !this.isDraggingWall) return;
     this.buildKind = null;
+    this.isDraggingWall = false;
+    this.wallDragStart = null;
+    this.wallPreviewSegments = [];
     this.world.setBuildGhost(null);
+    this.world.setWallLineGhost(null);
     this.sink.onBuildModeChanged?.(null);
     this.setCursorClass('cursor-default');
   }
@@ -316,9 +325,16 @@ export class InputController {
         const ndc = this.toNdc(e.clientX, e.clientY);
         const wp = this.world.screenToWorld(ndc.x, ndc.y);
         if (wp) {
+          if (this.buildKind === 'wall') {
+            const snapped = this.snapWallPoint(wp.x, wp.z);
+            this.isDraggingWall = true;
+            this.wallDragStart = snapped;
+            this.updateWallDragPreview(snapped.x, snapped.z);
+            return;
+          }
           const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding(this.buildKind, wp.x, wp.z) : true;
           if (valid) {
-            const placed = this.sink.onPlaceBuilding ? this.sink.onPlaceBuilding(this.buildKind, wp.x, wp.z) : true;
+            const placed = this.sink.onPlaceBuilding ? this.sink.onPlaceBuilding(this.buildKind, wp.x, wp.z, 0) : true;
             if (placed && !e.shiftKey) {
               this.cancelBuildPlacement();
             }
@@ -375,7 +391,15 @@ export class InputController {
     }
 
     if (this.buildKind !== null) {
-      this.updateBuildGhostAtCursor();
+      if (this.isDraggingWall && this.wallDragStart) {
+        const ndc = this.toNdc(e.clientX, e.clientY);
+        const wp = this.world.screenToWorld(ndc.x, ndc.y);
+        if (wp) {
+          this.updateWallDragPreview(wp.x, wp.z);
+        }
+      } else {
+        this.updateBuildGhostAtCursor();
+      }
       this.setCursorClass('cursor-build');
       this.world.setHoveredTarget(null);
       return;
@@ -423,6 +447,26 @@ export class InputController {
   }
 
   private handleMouseUp(e: MouseEvent): void {
+    if (e.button === 0 && this.isDraggingWall) {
+      this.isDraggingWall = false;
+      const validSegs = this.wallPreviewSegments
+        .filter((s) => s.valid)
+        .map((s) => ({ x: s.x, z: s.z, rotation: s.rotation }));
+      this.wallDragStart = null;
+      this.wallPreviewSegments = [];
+      this.world.setWallLineGhost(null);
+      if (validSegs.length > 0) {
+        const placed = this.sink.onPlaceWallLine
+          ? this.sink.onPlaceWallLine(validSegs)
+          : validSegs.length === 1 && this.sink.onPlaceBuilding
+            ? this.sink.onPlaceBuilding('wall', validSegs[0]!.x, validSegs[0]!.z, validSegs[0]!.rotation)
+            : false;
+        if (placed && !e.shiftKey) {
+          this.cancelBuildPlacement();
+        }
+      }
+      return;
+    }
     if (e.button !== 0 || !this.isLeftDown) return;
     this.isLeftDown = false;
 
@@ -685,16 +729,95 @@ export class InputController {
     this.world.setBrushTargetRing(this.brushPower, wp.x, wp.z);
   }
 
+  private snapWallPoint(x: number, z: number): { x: number; z: number } {
+    const WALL_STEP = 2.65;
+    if (!this.snapshot) return { x, z };
+    let best: { x: number; z: number } | null = null;
+    let bestDist = 4.2;
+    for (const b of this.snapshot.buildings) {
+      if (b.hp <= 0 || b.team !== 0) continue;
+      if (b.kind !== 'wall' && b.kind !== 'watch_tower' && b.kind !== 'castle') continue;
+      const dx = x - b.x;
+      const dz = z - b.z;
+      const d = Math.hypot(dx, dz);
+      if (d < bestDist && d > 0.1) {
+        bestDist = d;
+        const targetDist = b.kind === 'wall' ? WALL_STEP : b.radius + BUILDINGS.wall.footprintRadius - 0.15;
+        // Snap angle cleanly to 45 deg increments around existing wall/tower
+        const rawAng = Math.atan2(dz, dx);
+        const snapAng = Math.round(rawAng / (Math.PI / 4)) * (Math.PI / 4);
+        best = {
+          x: b.x + Math.cos(snapAng) * targetDist,
+          z: b.z + Math.sin(snapAng) * targetDist,
+        };
+      }
+    }
+    return best ?? { x, z };
+  }
+
+  private updateWallDragPreview(endX: number, endZ: number): void {
+    if (!this.wallDragStart) return;
+    const WALL_STEP = 2.65;
+    const MAX_WALL_SEGMENTS = 28;
+    const sx = this.wallDragStart.x;
+    const sz = this.wallDragStart.z;
+    let dx = endX - sx;
+    let dz = endZ - sz;
+    const rawDist = Math.hypot(dx, dz);
+
+    const segments: Array<{ x: number; z: number; rotation: number; valid: boolean }> = [];
+    const availableStone = this.snapshot?.players[0]?.resources.stone ?? 9999;
+    const stonePerSeg = BUILDINGS.wall.cost.stone;
+    let validCount = 0;
+
+    if (rawDist < 1.35) {
+      const canPlace = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding('wall', sx, sz) : true;
+      segments.push({ x: sx, z: sz, rotation: this.wallManualRotation, valid: canPlace });
+    } else {
+      // Snap drag direction cleanly to 15-degree increments (locks 0/45/90 straight walls effortlessly)
+      const rawAng = Math.atan2(dz, dx);
+      const stepRad = Math.PI / 12;
+      const snappedAng = Math.round(rawAng / stepRad) * stepRad;
+      const dirX = Math.cos(snappedAng);
+      const dirZ = Math.sin(snappedAng);
+      const wallRot = Math.atan2(-dirZ, dirX);
+      const count = Math.max(1, Math.min(MAX_WALL_SEGMENTS, Math.floor(rawDist / WALL_STEP) + 1));
+
+      for (let i = 0; i < count; i++) {
+        const px = sx + dirX * i * WALL_STEP;
+        const pz = sz + dirZ * i * WALL_STEP;
+        const geomOk = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding('wall', px, pz) : true;
+        const stoneOk = stonePerSeg <= 0 || (validCount + 1) * stonePerSeg <= availableStone;
+        const valid = geomOk && stoneOk;
+        if (valid) validCount++;
+        segments.push({ x: px, z: pz, rotation: wallRot, valid });
+      }
+    }
+
+    this.wallPreviewSegments = segments;
+    this.world.setBuildGhost(null);
+    this.world.setWallLineGhost(segments, this.playerCiv);
+  }
+
   private updateBuildGhostAtCursor(): void {
     if (!this.buildKind) return;
     const ndc = this.toNdc(this.lastMouseClientX, this.lastMouseClientY);
     const wp = this.world.screenToWorld(ndc.x, ndc.y);
     if (!wp) {
       this.world.setBuildGhost(null);
+      this.world.setWallLineGhost(null);
+      return;
+    }
+    if (this.buildKind === 'wall') {
+      const snapped = this.snapWallPoint(wp.x, wp.z);
+      const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding('wall', snapped.x, snapped.z) : true;
+      this.world.setWallLineGhost(null);
+      this.world.setBuildGhost('wall', this.playerCiv, snapped.x, snapped.z, valid, this.wallManualRotation);
       return;
     }
     const valid = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding(this.buildKind, wp.x, wp.z) : true;
-    this.world.setBuildGhost(this.buildKind, this.playerCiv, wp.x, wp.z, valid);
+    this.world.setWallLineGhost(null);
+    this.world.setBuildGhost(this.buildKind, this.playerCiv, wp.x, wp.z, valid, 0);
   }
 
   private updateHoverCursor(clientX: number, clientY: number): void {
@@ -805,6 +928,14 @@ export class InputController {
       } else {
         this.clearSelection();
       }
+      return;
+    }
+
+    // Rotate single wall segment preview with R
+    if (e.code === 'KeyR' && this.buildKind === 'wall' && !this.isDraggingWall) {
+      e.preventDefault();
+      this.wallManualRotation = (this.wallManualRotation + Math.PI / 4) % (Math.PI * 2);
+      this.updateBuildGhostAtCursor();
       return;
     }
 

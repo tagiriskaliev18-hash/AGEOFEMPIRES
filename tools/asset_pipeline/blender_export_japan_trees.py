@@ -318,61 +318,107 @@ def paint_sakura_canopy(size: int = 1024) -> tuple[bpy.types.Image, bpy.types.Im
     yy, _ = np.mgrid[0:size, 0:size].astype(np.float32)
     v_bottom = 1.0 - (yy / size)
 
-    c_shadow = _hex_rgba("#d45283")
-    c_mid = _hex_rgba("#ff9cc2")
-    c_ivory = _hex_rgba("#fff4f8")
-    c_ink = _hex_rgba("#7a2247")
-    c_gold = _hex_rgba("#ffd859")
+    # Richer Japanese ukiyo-e sakura depth: plum-rose shadows -> luscious sakura pink -> luminous sunlit ivory tips
+    c_shadow = _hex_rgba("#b8396e")
+    c_mid = _hex_rgba("#ff97c2")
+    c_ivory = _hex_rgba("#fff7fa")
+    c_ink = _hex_rgba("#6b1b40")
+    c_gold = _hex_rgba("#ffdc5c")
 
-    grad = np.clip(v_bottom * 0.60 + n1 * 0.50 - 0.08, 0.0, 1.0)[..., None]
+    grad = np.clip(v_bottom * 0.62 + n1 * 0.48 - 0.08, 0.0, 1.0)[..., None]
     canvas = (
-        c_shadow * np.clip(1.0 - grad * 1.4, 0.0, 1.0)
+        c_shadow * np.clip(1.0 - grad * 1.45, 0.0, 1.0)
         + c_mid * (1.0 - np.abs(grad - 0.5) * 1.4).clip(0.0, 1.0)
-        + c_ivory * np.clip((grad - 0.45) * 1.8, 0.0, 1.0)
+        + c_ivory * np.clip((grad - 0.44) * 1.85, 0.0, 1.0)
     )
     canvas = np.clip(canvas, 0.0, 1.0)
     canvas[..., 3] = 1.0
 
     rng = random.Random(502)
-    for _ in range(165):
+    # Stamp 220 layered 5-petal notched cherry blossoms across multiple scales for organic floral richness
+    for _ in range(220):
         cx = rng.randint(0, size - 1)
         cy = rng.randint(0, size - 1)
-        rad = rng.uniform(38.0, 66.0)  # Bold readable cherry blossoms!
+        rad = rng.uniform(28.0, 62.0)
         rot = rng.uniform(0.0, math.tau)
         tone = rng.random()
-        if tone < 0.30:
-            cp, ct = _hex_rgba("#dc5e8e"), _hex_rgba("#ffc2db")
+        if tone < 0.28:
+            cp, ct = _hex_rgba("#d44b82"), _hex_rgba("#ffbad7")
         elif tone < 0.72:
-            cp, ct = _hex_rgba("#ff95be"), _hex_rgba("#fff2f7")
+            cp, ct = _hex_rgba("#ff8fbe"), _hex_rgba("#fff0f6")
         else:
-            cp, ct = _hex_rgba("#ffc0d8"), _hex_rgba("#ffffff")
+            cp, ct = _hex_rgba("#ffc4dc"), _hex_rgba("#ffffff")
         patch = _stamp_sakura_blossom(rad, cp, ct, c_ink, c_gold, rot)
         _blend_over(canvas, patch, cy - patch.shape[0] // 2, cx - patch.shape[1] // 2, wrap=True)
 
     canvas[..., 3] = 1.0
     img_opaque = _make_blender_image("Sakura_Canopy_Tex", canvas)
 
-    # 512x512 lush weeping blossom strands + ground blossom clusters
-    msz = 512
+    # 1024x1024 dual-band alpha-mask atlas:
+    #   Top half (y = 0..512 -> UV V = 0.50..1.00): 4 airy feathery blossom-sprig clusters for outer canopy edges
+    #   Bottom half (y = 512..1024 -> UV V = 0.00..0.50): 4 flowing weeping shidare-zakura blossom garlands
+    msz = 1024
+    half = msz // 2
     mask_canvas = np.zeros((msz, msz, 4), dtype=np.float32)
-    c_twig = _hex_rgba("#4c2c34")
-    for s_idx in range(4):
-        x_center = int((s_idx + 0.5) * msz / 4.0)
-        for y in range(16, msz - 24):
-            vy = y / float(msz)
-            sway_x = int(x_center + math.sin(vy * 8.0 + s_idx * 1.5) * 10.0)
-            mask_canvas[y, max(0, sway_x - 2):min(msz, sway_x + 3)] = c_twig
+    c_twig = _hex_rgba("#3d1f29")
 
-        n_blossoms = 20
+    # Band A (Top half in image = V in 0.50..1.00): 4 feathery cherry-blossom sprig silhouette clusters
+    for s_idx in range(4):
+        tile_x0 = s_idx * (msz // 4)
+        xc = tile_x0 + (msz // 8)
+        yc = half // 2
+        # Delicate forked dark cherry twigs radiating outward inside the cluster
+        for t_ang, t_len in ((-0.75, 92), (0.0, 108), (0.72, 90), (-0.35, 76), (0.38, 78)):
+            for step in range(t_len):
+                tx = int(xc + math.sin(t_ang) * step)
+                ty = int(yc + 75 - math.cos(t_ang) * step * 1.15)
+                if 4 <= ty < half - 4 and tile_x0 + 4 <= tx < tile_x0 + (msz // 4) - 4:
+                    mask_canvas[ty - 2:ty + 2, tx - 2:tx + 2] = c_twig
+        # 26 overlapping 5-petal cherry blossoms forming an airy scalloped cloud sprig
+        for b in range(26):
+            ang = rng.uniform(0.0, math.tau)
+            dist = (rng.random() ** 0.58) * 86.0
+            bx = int(xc + math.cos(ang) * dist)
+            by = int(yc + math.sin(ang) * dist * 0.88)
+            rad = rng.uniform(22.0, 38.0) * (1.12 - 0.32 * (dist / 88.0))
+            tone = rng.random()
+            if tone < 0.25:
+                cp, ct = _hex_rgba("#e05e92"), _hex_rgba("#ffcce0")
+            elif tone < 0.72:
+                cp, ct = _hex_rgba("#ff98c4"), _hex_rgba("#fff4f9")
+            else:
+                cp, ct = _hex_rgba("#ffc8de"), _hex_rgba("#ffffff")
+            patch = _stamp_sakura_blossom(rad, cp, ct, c_ink, c_gold, rng.uniform(0, math.tau))
+            # Clip cleanly within top half so UVs never bleed across band boundary
+            px0 = max(tile_x0 + 2, min(tile_x0 + (msz // 4) - patch.shape[1] - 2, bx - patch.shape[1] // 2))
+            py0 = max(4, min(half - patch.shape[0] - 4, by - patch.shape[0] // 2))
+            _blend_over(mask_canvas, patch, py0, px0, wrap=False)
+
+    # Band B (Bottom half in image = V in 0.00..0.50): 4 cascading weeping shidare-zakura garlands
+    for s_idx in range(4):
+        tile_x0 = s_idx * (msz // 4)
+        x_center = tile_x0 + (msz // 8)
+        for y in range(half + 16, msz - 24):
+            vy = (y - half) / float(half)
+            sway_x = int(x_center + math.sin(vy * 7.5 + s_idx * 1.5) * 18.0)
+            mask_canvas[y, max(tile_x0 + 2, sway_x - 3):min(tile_x0 + (msz // 4) - 2, sway_x + 4)] = c_twig
+
+        n_blossoms = 24
         for b in range(n_blossoms):
             frac = b / float(n_blossoms - 1)
-            by = int(28 + frac * (msz - 64))
-            bx = int(x_center + math.sin(frac * 8.0 + s_idx * 1.5) * 10.0 + rng.uniform(-22.0, 22.0) * (1.05 - frac * 0.45))
-            rad = rng.uniform(18.0, 30.0) * (1.08 - frac * 0.35)
-            cp = _hex_rgba("#ff99c0") if rng.random() < 0.6 else _hex_rgba("#ffcce0")
-            ct = _hex_rgba("#fff6fa")
+            by = int(half + 32 + frac * (half - 72))
+            bx = int(
+                x_center
+                + math.sin(frac * 7.5 + s_idx * 1.5) * 18.0
+                + rng.uniform(-38.0, 38.0) * (1.05 - frac * 0.52)
+            )
+            rad = rng.uniform(22.0, 36.0) * (1.12 - frac * 0.40)
+            cp = _hex_rgba("#ff94c0") if rng.random() < 0.6 else _hex_rgba("#ffc8df")
+            ct = _hex_rgba("#fff7fb")
             patch = _stamp_sakura_blossom(rad, cp, ct, c_ink, c_gold, rng.uniform(0, math.tau))
-            _blend_over(mask_canvas, patch, by - patch.shape[0] // 2, bx - patch.shape[1] // 2, wrap=False)
+            px0 = max(tile_x0 + 2, min(tile_x0 + (msz // 4) - patch.shape[1] - 2, bx - patch.shape[1] // 2))
+            py0 = max(half + 4, min(msz - patch.shape[0] - 4, by - patch.shape[0] // 2))
+            _blend_over(mask_canvas, patch, py0, px0, wrap=False)
 
     img_mask = _make_blender_image("Sakura_Petals_Mask_Tex", mask_canvas)
     return img_opaque, img_mask
@@ -1037,140 +1083,233 @@ def build_tree_sakura() -> Path:
     img_canopy, img_mask = paint_sakura_canopy(1024)
 
     mat_bark = make_tree_material("Mat_Sakura_Bark", img_bark, roughness=0.80, alpha_mask=False)
-    mat_canopy = make_tree_material("Mat_Sakura_Canopy_Cloud", img_canopy, roughness=0.72, alpha_mask=False, use_vertex_color=True)
-    mat_petals = make_tree_material("Mat_Sakura_Petals_Mask", img_mask, roughness=0.68, alpha_mask=True, use_vertex_color=False)
+    mat_canopy = make_tree_material("Mat_Sakura_Canopy_Cloud", img_canopy, roughness=0.70, alpha_mask=False, use_vertex_color=True)
+    mat_petals = make_tree_material("Mat_Sakura_Petals_Mask", img_mask, roughness=0.66, alpha_mask=True, use_vertex_color=False)
 
     bm_trunk = bmesh.new()
+    # Sculptural Japanese bonsai-like twisted ancient cherry trunk (10-sided smooth wood!)
     trunk_pts = [
-        (Vector((0.00, 0.00, 0.00)), 0.30),
-        (Vector((-0.14, 0.06, 0.72)), 0.24),
-        (Vector((-0.24, -0.05, 1.48)), 0.20),
-        (Vector((-0.02, -0.10, 2.25)), 0.17),
-        (Vector((0.24, 0.04, 2.95)), 0.13),
-        (Vector((0.34, 0.12, 3.65)), 0.095),
+        (Vector((0.00, 0.00, 0.00)), 0.36),
+        (Vector((-0.16, 0.08, 0.68)), 0.28),
+        (Vector((-0.30, -0.04, 1.44)), 0.23),
+        (Vector((-0.06, -0.12, 2.22)), 0.19),
+        (Vector((0.24, 0.05, 2.98)), 0.145),
+        (Vector((0.36, 0.14, 3.74)), 0.105),
+        (Vector((0.26, 0.10, 4.42)), 0.065),
     ]
-    # Main trunk maps V from 0.00 (mossy base) to 0.96 (no moss repeat!)
-    add_spline_tube(bm_trunk, trunk_pts, sides=6, subdiv=2, u_tiles=1.5, v_range=(0.00, 0.96), cap_end=True, cap_start=True, twist_rad=0.45)
+    add_spline_tube(bm_trunk, trunk_pts, sides=10, subdiv=2, u_tiles=1.5, v_range=(0.00, 0.96), cap_end=True, cap_start=True, twist_rad=0.58)
 
-    # 5 mossy nebari roots (V goes 0.02 near ground -> 0.30 at trunk collar)
-    nebari_specs = [(0.25, 0.88, 0.13), (1.55, 0.82, 0.12), (2.85, 0.94, 0.13), (4.10, 0.85, 0.12), (5.25, 0.78, 0.11)]
+    # 6 flared mossy nebari buttress roots deeply anchored into the earth (no perched spider legs!)
+    nebari_specs = [
+        (0.20, 1.08, 0.16),
+        (1.25, 0.96, 0.15),
+        (2.35, 1.12, 0.155),
+        (3.45, 0.98, 0.145),
+        (4.55, 0.92, 0.14),
+        (5.50, 1.00, 0.15),
+    ]
     for ang, reach, r0 in nebari_specs:
         ca, sa = math.cos(ang), math.sin(ang)
         pts = [
-            (Vector((ca * 0.15, sa * 0.15, 0.40)), r0),
-            (Vector((ca * reach * 0.55, sa * reach * 0.55, 0.13)), r0 * 0.62),
-            (Vector((ca * reach, sa * reach, 0.00)), 0.03),
+            (Vector((ca * 0.14, sa * 0.14, 0.42)), r0),
+            (Vector((ca * reach * 0.52, sa * reach * 0.52, 0.08)), r0 * 0.65),
+            (Vector((ca * reach, sa * reach, -0.06)), 0.045),
         ]
-        add_spline_tube(bm_trunk, pts, sides=4, subdiv=1, u_tiles=1.0, v_range=(0.24, 0.02), cap_end=True, cap_start=False)
+        add_spline_tube(bm_trunk, pts, sides=6, subdiv=2, u_tiles=1.0, v_range=(0.24, 0.02), cap_end=True, cap_start=False)
 
-    # 5 sweeping asymmetrical arching horizontal boughs (V strictly in 0.26..0.96 — zero moss!)
+    # 6 sweeping asymmetrical arching Japanese cherry limbs + double forked secondary twigs visible under the canopy!
     bough_specs = [
-        (Vector((0.02, -0.06, 2.20)), Vector((-1.05, -0.32, 2.85)), Vector((-1.95, -0.46, 2.65)), Vector((-2.32, -0.68, 2.48)), 0.12),
-        (Vector((0.18, 0.02, 2.75)), Vector((1.18, -0.38, 3.35)), Vector((2.05, -0.60, 3.12)), Vector((2.38, -0.42, 2.95)), 0.11),
-        (Vector((-0.05, 0.02, 2.45)), Vector((-0.60, 1.05, 3.18)), Vector((-1.15, 1.75, 3.05)), Vector((-1.42, 1.96, 2.88)), 0.10),
-        (Vector((0.24, 0.08, 3.08)), Vector((0.82, 1.08, 3.78)), Vector((1.42, 1.62, 3.72)), Vector((1.72, 1.85, 3.60)), 0.092),
-        (Vector((0.30, 0.10, 3.45)), Vector((0.18, -0.60, 4.35)), Vector((0.26, -0.88, 4.95)), Vector((0.38, -1.04, 5.22)), 0.086),
+        (Vector((-0.08, -0.08, 2.08)), Vector((-1.15, -0.36, 2.74)), Vector((-2.12, -0.52, 2.58)), Vector((-2.62, -0.78, 2.38)), 0.135),
+        (Vector((0.16, 0.02, 2.66)), Vector((1.24, -0.44, 3.28)), Vector((2.24, -0.68, 3.06)), Vector((2.68, -0.46, 2.86)), 0.125),
+        (Vector((-0.06, 0.04, 2.42)), Vector((-0.68, 1.15, 3.16)), Vector((-1.32, 1.94, 3.04)), Vector((-1.68, 2.26, 2.84)), 0.115),
+        (Vector((0.24, 0.08, 3.08)), Vector((0.88, 1.16, 3.82)), Vector((1.56, 1.78, 3.74)), Vector((1.92, 2.08, 3.58)), 0.105),
+        (Vector((0.28, 0.08, 3.45)), Vector((0.16, -0.72, 4.32)), Vector((0.22, -1.24, 4.78)), Vector((0.36, -1.56, 4.96)), 0.095),
+        (Vector((0.30, 0.12, 3.82)), Vector((-0.42, 0.52, 4.66)), Vector((-0.92, 0.88, 5.02)), Vector((-1.26, 1.06, 5.18)), 0.085),
     ]
     for p_s, p_m, p_e, p_t, r_s in bough_specs:
-        add_spline_tube(bm_trunk, [(p_s, r_s), (p_m, r_s * 0.65), (p_e, r_s * 0.34), (p_t, 0.022)], sides=4, subdiv=2, u_tiles=1.0, v_range=(0.28, 0.96), cap_end=True)
+        add_spline_tube(bm_trunk, [(p_s, r_s), (p_m, r_s * 0.66), (p_e, r_s * 0.36), (p_t, 0.022)], sides=6, subdiv=2, u_tiles=1.0, v_range=(0.28, 0.96), cap_end=True)
         fork_dir = (p_t - p_e).normalized()
-        perp = fork_dir.cross(Vector((0.0, 0.0, 1.0))).normalized()
-        p_f1 = p_e + fork_dir * 0.32 + perp * 0.28 + Vector((0.0, 0.0, 0.16))
-        add_spline_tube(bm_trunk, [(p_e, r_s * 0.28), ((p_e + p_f1) * 0.5, 0.030), (p_f1, 0.015)], sides=4, subdiv=1, u_tiles=1.0, v_range=(0.35, 0.95), cap_end=True)
+        perp = fork_dir.cross(Vector((0.0, 0.0, 1.0)))
+        perp = perp.normalized() if perp.length > 0.05 else Vector((1.0, 0.0, 0.0))
+        # Twin graceful forked sub-twigs branching left & right
+        p_f1 = p_e + fork_dir * 0.42 + perp * 0.46 + Vector((0.0, 0.0, 0.24))
+        p_f2 = p_m + fork_dir * 0.48 - perp * 0.54 + Vector((0.0, 0.0, 0.34))
+        add_spline_tube(bm_trunk, [(p_e, r_s * 0.28), ((p_e + p_f1) * 0.5, 0.032), (p_f1, 0.015)], sides=5, subdiv=1, u_tiles=1.0, v_range=(0.35, 0.95), cap_end=True)
+        add_spline_tube(bm_trunk, [(p_m, r_s * 0.34), ((p_m + p_f2) * 0.5, 0.036), (p_f2, 0.016)], sides=5, subdiv=1, u_tiles=1.0, v_range=(0.35, 0.95), cap_end=True)
 
     obj_trunk = finalize_mesh_object("Sakura_Trunk", bm_trunk, mat_bark)
 
-    # 2. 11 rounded sculpted Okami blossom clouds (60 tris each = 660 tris)
+    # 2. Inner volumetric sakura blossom core clusters (compact, soft-shaded interior volume so ZERO polygonal shells protrude!)
     bm_canopy = bmesh.new()
     normal_clusters: list[tuple[bmesh.types.BMVert, Vector]] = []
     sakura_clouds = [
-        (Vector((0.30, -0.08, 5.40)), Vector((1.42, 1.28, 0.82)), (0.04, -0.05, 0.2), 11),
-        (Vector((-0.52, 0.26, 5.02)), Vector((1.22, 1.12, 0.74)), (-0.05, 0.07, 1.1), 12),
-        (Vector((0.95, 0.48, 4.72)), Vector((1.12, 1.04, 0.66)), (0.05, 0.04, 2.3), 13),
-        (Vector((1.68, -0.40, 3.82)), Vector((1.14, 1.04, 0.62)), (0.04, -0.09, 0.7), 14),
-        (Vector((2.14, -0.58, 3.25)), Vector((0.98, 0.90, 0.55)), (-0.03, -0.10, 1.8), 15),
-        (Vector((1.45, 1.32, 4.12)), Vector((1.06, 0.98, 0.58)), (0.07, 0.05, 2.9), 16),
-        (Vector((-1.26, -0.24, 4.00)), Vector((1.16, 1.04, 0.62)), (-0.05, 0.08, 0.4), 17),
-        (Vector((-1.98, -0.46, 3.12)), Vector((1.04, 0.94, 0.56)), (0.04, 0.11, 2.1), 18),
-        (Vector((-1.32, 1.40, 3.60)), Vector((1.04, 0.94, 0.56)), (-0.07, 0.05, 3.4), 19),
-        (Vector((0.20, -1.24, 4.20)), Vector((1.10, 0.98, 0.60)), (-0.08, -0.04, 1.2), 20),
-        (Vector((0.68, 1.18, 4.50)), Vector((1.00, 0.92, 0.56)), (0.07, -0.04, 4.1), 22),
+        # Upper crown tier
+        (Vector((0.26, -0.06, 5.42)), Vector((1.28, 1.15, 0.56)), (0.04, -0.05, 0.2), 11),
+        (Vector((-0.68, 0.44, 5.14)), Vector((1.12, 1.02, 0.50)), (-0.06, 0.07, 1.1), 12),
+        (Vector((0.92, 0.54, 4.82)), Vector((1.04, 0.94, 0.46)), (0.05, 0.04, 2.3), 13),
+        # Mid spreading cloud tier
+        (Vector((1.78, -0.44, 3.86)), Vector((1.12, 0.98, 0.46)), (0.04, -0.09, 0.7), 14),
+        (Vector((2.46, -0.62, 3.24)), Vector((0.92, 0.82, 0.40)), (-0.03, -0.10, 1.8), 15),
+        (Vector((1.58, 1.52, 4.08)), Vector((1.02, 0.92, 0.44)), (0.07, 0.05, 2.9), 16),
+        (Vector((-1.38, -0.28, 3.90)), Vector((1.12, 0.98, 0.46)), (-0.05, 0.08, 0.4), 17),
+        (Vector((-2.28, -0.62, 2.98)), Vector((0.96, 0.84, 0.40)), (0.04, 0.11, 2.1), 18),
+        (Vector((-1.46, 1.66, 3.50)), Vector((1.02, 0.92, 0.42)), (-0.07, 0.05, 3.4), 19),
+        # Lower poetic sweeping cloud accents
+        (Vector((0.24, -1.42, 4.36)), Vector((1.04, 0.92, 0.44)), (-0.08, -0.04, 1.2), 20),
+        (Vector((0.72, 1.28, 4.52)), Vector((0.92, 0.84, 0.42)), (0.07, -0.04, 4.1), 22),
+        (Vector((-0.92, -1.12, 3.52)), Vector((0.84, 0.78, 0.38)), (-0.06, 0.05, 5.2), 23),
+        (Vector((1.92, 0.82, 3.46)), Vector((0.84, 0.76, 0.38)), (0.05, -0.07, 0.9), 24),
+        (Vector((-1.92, 0.72, 3.30)), Vector((0.82, 0.76, 0.36)), (-0.04, 0.08, 2.7), 25),
     ]
     for c_pos, c_rad, c_tilt, c_seed in sakura_clouds:
+        # Compact inner core (62% of cloud radius) completely veiled by lush 5-petal foliage sprigs!
         add_cloud_cushion(
             bm_canopy,
             center=c_pos,
-            radii=c_rad,
-            segments=10,
+            radii=c_rad * 0.62,
+            segments=12,
             lobe_freq=5,
             lobe_amp=0.14,
-            flat_bottom=0.22,
+            flat_bottom=0.28,
             tilt_euler=c_tilt,
             seed=c_seed,
-            top_tint=(1.00, 0.98, 1.00),
-            bot_tint=(0.74, 0.55, 0.66),
+            top_tint=(0.98, 0.88, 0.94),
+            bot_tint=(0.64, 0.38, 0.54),
             normal_clusters=normal_clusters,
         )
 
-    obj_canopy = finalize_mesh_object("Sakura_Blossom_Canopy", bm_canopy, mat_canopy, normal_clusters=normal_clusters, blend_weight=0.64)
+    obj_canopy = finalize_mesh_object("Sakura_Blossom_Canopy", bm_canopy, mat_canopy, normal_clusters=normal_clusters, blend_weight=0.72)
 
-    # 3. 7 lush crossed weeping blossom garlands drooping gracefully beneath the boughs
+    # 3. 140 Painterly Overlapping 5-Petal Cherry-Blossom Sprig Foliage Cards (Ghost of Tsushima / Okami technique!)
+    #    Completely wraps every tier in feathery scalloped cherry blooms with spherical radial lighting normals!
+    bm_sprigs = bmesh.new()
+    uv_s = _ensure_uv(bm_sprigs)
+    sprig_normals: list[tuple[bmesh.types.BMVert, Vector]] = []
+    rng_s = random.Random(777)
+    for c_idx, (c_pos, c_rad, _, _) in enumerate(sakura_clouds):
+        # 10 richly distributed sprigs per cloud cluster (top dome, rim ring, and soft underside)
+        for k in range(10):
+            if k < 6:
+                ang = k * (math.tau / 6.0) + c_idx * 0.57 + rng_s.uniform(-0.24, 0.24)
+                elev = rng_s.uniform(0.08, 0.52)
+                r_frac = rng_s.uniform(0.66, 0.96)
+            elif k < 9:
+                ang = (k - 6) * (math.tau / 3.0) + c_idx * 1.13 + rng_s.uniform(-0.3, 0.3)
+                elev = rng_s.uniform(0.55, 0.92)
+                r_frac = rng_s.uniform(0.42, 0.74)
+            else:
+                ang = c_idx * 0.9 + rng_s.uniform(0.0, math.tau)
+                elev = rng_s.uniform(-0.22, 0.05)
+                r_frac = rng_s.uniform(0.54, 0.80)
+
+            dir_xy = Vector((math.cos(ang), math.sin(ang), 0.0))
+            out = Vector((dir_xy.x * math.cos(elev), dir_xy.y * math.cos(elev), math.sin(elev))).normalized()
+            card_c = Vector((
+                c_pos.x + out.x * c_rad.x * r_frac,
+                c_pos.y + out.y * c_rad.y * r_frac,
+                c_pos.z + out.z * c_rad.z * (r_frac * 0.95),
+            ))
+            ref_up = Vector((0.0, 0.0, 1.0)) if abs(out.z) < 0.92 else Vector((1.0, 0.0, 0.0))
+            side = out.cross(ref_up).normalized()
+            up_v = side.cross(out).normalized()
+            # Random in-plane twist so no two cherry sprigs look tiled
+            twist = rng_s.uniform(0.0, math.tau)
+            ct, st = math.cos(twist), math.sin(twist)
+            ax_u = side * ct + up_v * st
+            ax_v = -side * st + up_v * ct
+
+            sz_w = rng_s.uniform(0.62, 0.94)
+            sz_h = rng_s.uniform(0.58, 0.88)
+            # Gently curved 3D blossom sprig (slightly domed outward for lush fullness from every camera angle!)
+            p_bl = card_c - ax_u * sz_w - ax_v * sz_h - out * 0.08
+            p_br = card_c + ax_u * sz_w - ax_v * sz_h - out * 0.08
+            p_tr = card_c + ax_u * sz_w + ax_v * sz_h + out * 0.14
+            p_tl = card_c - ax_u * sz_w + ax_v * sz_h + out * 0.14
+            verts = [bm_sprigs.verts.new(p) for p in (p_bl, p_br, p_tr, p_tl)]
+            for v in verts:
+                sprig_normals.append((v, c_pos))
+            f = bm_sprigs.faces.new(verts)
+            f.smooth = True
+            u_tile = ((c_idx + k) % 4) / 4.0
+            for loop, uv in zip(
+                f.loops,
+                [(u_tile + 0.01, 0.51), (u_tile + 0.24, 0.51), (u_tile + 0.24, 0.99), (u_tile + 0.01, 0.99)],
+            ):
+                loop[uv_s].uv = uv
+
+    obj_sprigs = finalize_mesh_object(
+        "Sakura_Blossom_Sprigs",
+        bm_sprigs,
+        mat_petals,
+        normal_clusters=sprig_normals,
+        blend_weight=0.82,
+    )
+
+    # 4. 12 lush crossed weeping shidare-zakura blossom garlands drooping gracefully beneath the boughs
     bm_weep = bmesh.new()
     uv_w = _ensure_uv(bm_weep)
     weep_anchors = [
-        (Vector((-2.15, -0.52, 2.85)), 1.32, 0.56, 0),
-        (Vector((-1.42, -0.22, 3.48)), 1.18, 0.52, 1),
-        (Vector((-1.40, 1.56, 3.22)), 1.26, 0.54, 2),
-        (Vector((1.82, -0.46, 3.42)), 1.35, 0.56, 3),
-        (Vector((2.32, -0.64, 2.95)), 1.12, 0.50, 0),
-        (Vector((1.58, 1.48, 3.72)), 1.22, 0.52, 1),
-        (Vector((0.25, -1.32, 3.55)), 1.15, 0.50, 2),
+        (Vector((-2.42, -0.68, 2.82)), 1.48, 0.58, 0),
+        (Vector((-1.58, -0.28, 3.54)), 1.32, 0.54, 1),
+        (Vector((-1.62, 1.84, 3.22)), 1.40, 0.56, 2),
+        (Vector((1.96, -0.48, 3.48)), 1.46, 0.58, 3),
+        (Vector((2.58, -0.66, 2.94)), 1.24, 0.52, 0),
+        (Vector((1.74, 1.66, 3.74)), 1.34, 0.54, 1),
+        (Vector((0.28, -1.52, 3.88)), 1.28, 0.52, 2),
+        (Vector((-0.98, -1.24, 3.24)), 1.18, 0.48, 3),
+        (Vector((2.06, 0.88, 3.22)), 1.18, 0.50, 0),
+        (Vector((-2.06, 0.78, 3.04)), 1.22, 0.50, 1),
+        (Vector((0.76, 1.42, 4.02)), 1.14, 0.48, 2),
+        (Vector((-0.72, 0.56, 4.62)), 1.08, 0.46, 3),
     ]
     for anchor, drop_len, width, s_idx in weep_anchors:
-        u0 = s_idx / 4.0
-        u1 = (s_idx + 1) / 4.0
+        u0 = s_idx / 4.0 + 0.01
+        u1 = (s_idx + 1) / 4.0 - 0.01
         out_dir = Vector((anchor.x, anchor.y, 0.0))
         out_dir = out_dir.normalized() if out_dir.length > 0.1 else Vector((1.0, 0.0, 0.0))
         side_dir = out_dir.cross(Vector((0.0, 0.0, 1.0))).normalized()
-        # Crossed pair of curved ribbons for lush 360-degree blossom silhouette
         for axis in (side_dir, (side_dir * 0.4 + out_dir * 0.9).normalized()):
             r_vec = axis * (width * 0.5)
             p0 = anchor
-            p1 = anchor + out_dir * 0.10 + Vector((0.0, 0.0, -drop_len * 0.50))
-            p2 = anchor + out_dir * 0.14 + Vector((0.0, 0.0, -drop_len))
+            p1 = anchor + out_dir * 0.12 + Vector((0.0, 0.0, -drop_len * 0.50))
+            p2 = anchor + out_dir * 0.18 + Vector((0.0, 0.0, -drop_len))
             v0l, v0r = bm_weep.verts.new(p0 - r_vec), bm_weep.verts.new(p0 + r_vec)
-            v1l, v1r = bm_weep.verts.new(p1 - r_vec * 0.90), bm_weep.verts.new(p1 + r_vec * 0.90)
-            v2l, v2r = bm_weep.verts.new(p2 - r_vec * 0.70), bm_weep.verts.new(p2 + r_vec * 0.70)
+            v1l, v1r = bm_weep.verts.new(p1 - r_vec * 0.88), bm_weep.verts.new(p1 + r_vec * 0.88)
+            v2l, v2r = bm_weep.verts.new(p2 - r_vec * 0.65), bm_weep.verts.new(p2 + r_vec * 0.65)
             f1 = bm_weep.faces.new((v0l, v0r, v1r, v1l))
             f2 = bm_weep.faces.new((v1l, v1r, v2r, v2l))
-            for f, va, vb in ((f1, 0.95, 0.50), (f2, 0.50, 0.04)):
+            # Lower band of Sakura_Petals_Mask_Tex: V = 0.02..0.48
+            for f, va, vb in ((f1, 0.48, 0.25), (f2, 0.25, 0.02)):
                 f.smooth = True
                 for loop, uv in zip(f.loops, [(u0, va), (u1, va), (u1, vb), (u0, vb)]):
                     loop[uv_w].uv = uv
 
     obj_weep = finalize_mesh_object("Sakura_Weeping_Blossoms", bm_weep, mat_petals)
 
-    # 4. Fallen petals near roots (Z = 0.025)
+    # 5. Artistic ring of 16 fallen cherry blossom petals carpeting the mossy roots (Z = 0.025)
     bm_petals = bmesh.new()
     uv_p = _ensure_uv(bm_petals)
     rng_p = random.Random(555)
-    for k in range(7):
-        ang = k * (math.tau / 7.0) + rng_p.uniform(-0.25, 0.25)
-        dist = rng_p.uniform(0.55, 1.40)
+    for k in range(16):
+        ang = k * (math.tau / 16.0) + rng_p.uniform(-0.22, 0.22)
+        dist = rng_p.uniform(0.55, 1.95)
         c = Vector((math.cos(ang) * dist, math.sin(ang) * dist, 0.025))
-        sz = rng_p.uniform(0.22, 0.30)
+        sz = rng_p.uniform(0.24, 0.38)
         rot = rng_p.uniform(0.0, math.tau)
         vx = Vector((math.cos(rot), math.sin(rot), 0.0)) * sz
         vy = Vector((-math.sin(rot), math.cos(rot), 0.0)) * sz
         va, vb, vc, vd = [bm_petals.verts.new(p) for p in (c - vx - vy, c + vx - vy, c + vx + vy, c - vx + vy)]
         f = bm_petals.faces.new((va, vb, vc, vd))
         u_tile = (k % 4) / 4.0
-        for loop, uv in zip(f.loops, [(u_tile, 0.45), (u_tile + 0.25, 0.45), (u_tile + 0.25, 0.75), (u_tile, 0.75)]):
+        for loop, uv in zip(
+            f.loops,
+            [(u_tile + 0.02, 0.56), (u_tile + 0.23, 0.56), (u_tile + 0.23, 0.94), (u_tile + 0.02, 0.94)],
+        ):
             loop[uv_p].uv = uv
 
     obj_petals = finalize_mesh_object("Sakura_Ground_Petals", bm_petals, mat_petals)
 
-    all_objs = [obj_trunk, obj_canopy, obj_weep, obj_petals]
+    all_objs = [obj_trunk, obj_canopy, obj_sprigs, obj_weep, obj_petals]
     ground_scene_to_z0(all_objs)
 
     out_path = MODELS_DIR / "tree_sakura.glb"

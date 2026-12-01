@@ -599,9 +599,9 @@ async function bootstrap(): Promise<void> {
       const ignoreAge = sandboxBuildKind !== null && sim.getMode() === 'training';
       return sim.canPlaceBuilding(0, kind, x, z, ignoreAge).valid;
     },
-    onPlaceBuilding: (kind, x, z) => {
+    onPlaceBuilding: (kind, x, z, rotation = 0) => {
       if (sandboxBuildKind !== null && sim.getMode() === 'training') {
-        const placedId = sim.sandboxPlaceBuilding(kind, x, z, 0);
+        const placedId = sim.sandboxPlaceBuilding(kind, x, z, 0, rotation);
         if (placedId === null) {
           sound.playError();
           return false;
@@ -627,7 +627,7 @@ async function bootstrap(): Promise<void> {
         return false;
       }
 
-      const placed = sim.issueBuild(villagerIds, kind, x, z);
+      const placed = sim.issueBuild(villagerIds, kind, x, z, rotation);
       if (!placed) {
         sound.playError();
         return false;
@@ -636,6 +636,42 @@ async function bootstrap(): Promise<void> {
       sound.playUiClick();
       hud.markDirty();
       vfx.spawnMoveMarker(placed.x, placed.y, placed.z);
+      return true;
+    },
+    onPlaceWallLine: (segments) => {
+      if (segments.length === 0) return false;
+      if (sandboxBuildKind !== null && sim.getMode() === 'training') {
+        const ids = sim.sandboxPlaceWallLine(segments, 0);
+        if (ids.length === 0) {
+          sound.playError();
+          return false;
+        }
+        const mid = segments[Math.floor(segments.length / 2)]!;
+        vfx.spawnMoveMarker(mid.x, sim.getMap().sampleHeight(mid.x, mid.z), mid.z);
+        sound.playUiClick();
+        hud.markDirty();
+        return true;
+      }
+
+      const snap = sim.getSnapshot();
+      const selectedIds = getSelectedPlayerUnitIds(sim, input.getSelection());
+      const villagerIds = selectedIds.filter((id) => {
+        const u = snap.units.find((item) => item.id === id);
+        return u && UNITS[u.kind].canBuild;
+      });
+      if (villagerIds.length === 0) {
+        sound.playError();
+        return false;
+      }
+      const created = sim.issueBuildWallLine(villagerIds, segments);
+      if (created.length === 0) {
+        sound.playError();
+        return false;
+      }
+      sound.playUiClick();
+      hud.markDirty();
+      const mid = created[Math.floor(created.length / 2)]!;
+      vfx.spawnMoveMarker(mid.x, mid.y, mid.z);
       return true;
     },
     onCancelOrDelete: (selection) => {
@@ -776,6 +812,16 @@ async function bootstrap(): Promise<void> {
         case 'building_destroyed':
           camera.addShake(0.55);
           break;
+        case 'wood_chop':
+          if (ev.entityId !== undefined) {
+            worldRenderer.triggerResourceHit(ev.entityId, false);
+          }
+          break;
+        case 'mine_hit':
+          if (ev.entityId !== undefined) {
+            worldRenderer.triggerResourceHit(ev.entityId, true);
+          }
+          break;
         case 'brush_bloom':
           if (ev.team === 0 && isMatchActive) {
             hud.showToast('🌸 Цветение Сакуры (桜花)', 'Лепестки сакуры исцелили ваших воинов', 'spirit');
@@ -798,6 +844,14 @@ async function bootstrap(): Promise<void> {
         case 'amaterasu_blessing':
           if (ev.team === 0 && isMatchActive) {
             hud.showToast('☀ Благословение Аматэрасу', 'Белая волчица одарила ваш клан светом и духом!', 'spirit');
+            hud.markDirty();
+          }
+          break;
+        case 'treasure_claimed':
+          if (ev.team === 0 && isMatchActive) {
+            const [tName, tReward] = (ev.detail ?? 'Сокровищница|Награда получена').split('|');
+            hud.showToast(`秘宝 · ${tName ?? 'Сокровищница открыта!'}`, tReward ?? 'Дары древности пополнены', 'gold');
+            sound.playUiClick();
             hud.markDirty();
           }
           break;

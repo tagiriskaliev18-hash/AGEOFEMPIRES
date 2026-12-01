@@ -75,7 +75,40 @@ export type NatureKind =
   | 'berry_bush'
   | 'deer'
   | 'fox'
-  | 'amaterasu_wolf';
+  | 'amaterasu_wolf'
+  | 'oni'
+  | 'tengu'
+  | 'kitsune'
+  | 'kappa';
+
+export type MythGuardianKind = 'oni' | 'tengu' | 'kitsune' | 'kappa';
+
+export type TreasureKind =
+  | 'chest_koban'
+  | 'sacred_sakura_reliquary'
+  | 'shogun_armory'
+  | 'kami_talisman'
+  | 'jade_pagoda';
+
+export interface TreasureEntity {
+  id: number;
+  kind: TreasureKind;
+  name: string;
+  kanji: string;
+  description: string;
+  x: number;
+  y: number;
+  z: number;
+  rotation: number;
+  radius: number;
+  guardianIds: number[];
+  claimed: boolean;
+  claimedBy: TeamId | null;
+  rewardResources: Resources;
+  rewardSpirit?: number;
+  rewardUnit?: UnitKind;
+  rewardUnitCount?: number;
+}
 
 export type UnitAnimState =
   | 'Idle'
@@ -114,17 +147,60 @@ export type ProjectileKind = 'arrow' | 'shuriken' | 'boulder' | 'musket_ball' | 
 
 export type TechId =
   | 'straw_sandals'
+  | 'tc_village_watch'
+  | 'tc_clan_banner'
+  | 'tc_imperial_edict'
+  | 'house_hearth'
+  | 'house_tatami'
+  | 'house_tile_roof'
+  | 'house_clan_quarter'
+  | 'mill_irrigation'
+  | 'mill_terrace_paddy'
+  | 'mill_waterwheel'
+  | 'mill_imperial_granary'
+  | 'lumber_iron_hatchet'
   | 'bamboo_forestry'
+  | 'lumber_sawmill'
+  | 'lumber_cedar_guild'
+  | 'mining_iron_picks'
+  | 'mining_gold_sluice'
+  | 'mining_quarry_chisels'
+  | 'mining_deep_shafts'
+  | 'farm_seed_selection'
+  | 'farm_fertilizer'
+  | 'farm_double_crop'
+  | 'farm_golden_harvest'
+  | 'dojo_yari_drills'
+  | 'dojo_kendo_stance'
+  | 'bushido'
+  | 'ninja_arts'
+  | 'dojo_master_swordsmen'
+  | 'archery_bamboo_fletching'
+  | 'archery_fire_arrows'
+  | 'teppo_drills'
+  | 'takeda_steeds'
+  | 'stable_barding'
+  | 'stable_shock_charge'
   | 'tamahagane'
   | 'oyoroi_armor'
   | 'yumi_archery'
-  | 'stone_base'
-  | 'bushido'
-  | 'takeda_steeds'
-  | 'teppo_drills'
+  | 'forge_folded_steel'
+  | 'forge_tosei_gusoku'
+  | 'shrine_purification'
   | 'shinto_blessing'
-  | 'ninja_arts'
-  | 'castle_archers';
+  | 'shrine_celestial_grace'
+  | 'market_caravans'
+  | 'market_za_guilds'
+  | 'market_shogun_mint'
+  | 'tower_watchfire'
+  | 'tower_stone_base'
+  | 'tower_matchlock_posts'
+  | 'wall_plaster_coat'
+  | 'wall_fortified_ishigaki'
+  | 'wall_shogun_bastion'
+  | 'stone_base'
+  | 'castle_archers'
+  | 'castle_siege_engineers';
 
 export type AgeTechId = 'age_heian' | 'age_kamakura' | 'age_sengoku';
 
@@ -262,7 +338,7 @@ export interface ResourceNode {
 
 export interface AnimalEntity {
   id: number;
-  kind: Extract<NatureKind, 'deer' | 'fox' | 'amaterasu_wolf'>;
+  kind: Extract<NatureKind, 'deer' | 'fox' | 'amaterasu_wolf' | 'oni' | 'tengu' | 'kitsune' | 'kappa'>;
   team: TeamId | null; // null = wild/gaia
   x: number;
   y: number;
@@ -276,6 +352,11 @@ export interface AnimalEntity {
   radius: number;
   isHostile: boolean;
   isSacred?: boolean;
+  isMythic?: boolean;
+  treasureId?: number;
+  attackDamage?: number;
+  attackRange?: number;
+  hitFlashTimer?: number;
   animState: 'Idle' | 'Walk' | 'Run' | 'Attack' | 'Death';
   attackCooldown: number;
   homePos: Vec2;
@@ -319,6 +400,7 @@ export type SimEventType =
   | 'war_cry'
   | 'heal_pulse'
   | 'wood_chop'
+  | 'tree_fell'
   | 'mine_hit'
   | 'farm_gather'
   | 'forage_gather'
@@ -335,7 +417,8 @@ export type SimEventType =
   | 'brush_bloom'
   | 'brush_thunder'
   | 'brush_gale'
-  | 'amaterasu_blessing';
+  | 'amaterasu_blessing'
+  | 'treasure_claimed';
 
 export interface SimEvent {
   type: SimEventType;
@@ -400,6 +483,7 @@ export interface SimSnapshot {
   buildings: BuildingEntity[];
   resources: ResourceNode[];
   animals: AnimalEntity[];
+  treasures: TreasureEntity[];
   projectiles: ProjectileEntity[];
   events: SimEvent[];
 }

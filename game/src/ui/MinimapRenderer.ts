@@ -560,6 +560,22 @@ export class MinimapRenderer {
         ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
       }
     }
+    // Draw unclaimed Japanese Treasure Shrines (golden diamonds!)
+    if (snapshot.treasures && snapshot.treasures.length > 0) {
+      for (let i = 0; i < snapshot.treasures.length; i++) {
+        const tr = snapshot.treasures[i];
+        if (!tr || tr.claimed) continue;
+        const { sx, sy } = this.worldToCanvas(tr.x, tr.z);
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = '#14100d';
+        ctx.fillRect(-3.6, -3.6, 7.2, 7.2);
+        ctx.fillStyle = '#ffd84d';
+        ctx.fillRect(-2.5, -2.5, 5.0, 5.0);
+        ctx.restore();
+      }
+    }
   }
 
   private drawBuildings(

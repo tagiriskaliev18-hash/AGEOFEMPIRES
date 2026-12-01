@@ -1711,20 +1711,58 @@ export class VfxSystem {
           this.trySpawnOnomatopoeia('boom', x, y + 2.6, z, 0.65);
           this.onCameraShake?.(0.22);
           break;
-        case 'wood_chop':
-          this.burstDebris(x, y + 0.85, z, 6, 0xb8844c, 3.6, 0.48, 0.14);
+        case 'wood_chop': {
+          // Flying pale wood splinters + warm bark chips + species-matched canopy leaves
+          this.burstDebris(x, y + 0.85, z, 7, 0xd8b27c, 4.1, 0.52, 0.14);
+          this.burstDebris(x, y + 0.9, z, 4, 0x6b472b, 3.2, 0.45, 0.11);
+          this.burstSparks(x, y + 0.92, z, 3, 0xfff0c4, 2.8, 0.2);
+          if (ev.detail === 'tree_sakura') {
+            this.burstSakuraPetals(x, y + 2.4, z, 10, 3.6, 1.15);
+          } else if (ev.detail === 'tree_maple') {
+            this.burstDebris(x, y + 2.3, z, 8, 0xe04f28, 3.1, 0.95, 0.13);
+            this.burstDebris(x, y + 2.2, z, 4, 0xf2a830, 2.7, 0.88, 0.12);
+          } else if (ev.detail === 'tree_bamboo') {
+            this.burstDebris(x, y + 2.0, z, 8, 0x66c458, 3.2, 0.85, 0.12);
+          } else {
+            this.burstDebris(x, y + 2.2, z, 7, 0x3b7a42, 2.8, 0.85, 0.11);
+          }
           break;
-        case 'mine_hit':
-          this.burstSparks(
-            x,
-            y + 0.75,
-            z,
-            7,
-            ev.detail === 'gold' ? 0xffdf59 : 0xd5dce3,
-            4.2,
-            0.35,
-          );
+        }
+        case 'tree_fell': {
+          const gy = this.getGroundHeight(x, z);
+          this.burstDebris(x, gy + 0.55, z, 14, 0xc99c63, 4.6, 0.72, 0.16);
+          this.burstDust(x, gy + 0.35, z, 9, 0xd6c4a4, 3.4, 0.95, 0.44);
+          if (ev.detail === 'tree_sakura') {
+            this.burstSakuraPetals(x, gy + 2.5, z, 32, 5.4, 1.6);
+          } else if (ev.detail === 'tree_maple') {
+            this.burstDebris(x, gy + 2.4, z, 22, 0xe05226, 4.4, 1.25, 0.15);
+            this.burstDebris(x, gy + 2.3, z, 10, 0xf2b53c, 3.8, 1.15, 0.14);
+          } else if (ev.detail === 'tree_bamboo') {
+            this.burstDebris(x, gy + 2.2, z, 20, 0x66cc5c, 4.2, 1.1, 0.14);
+          } else {
+            this.burstDebris(x, gy + 2.2, z, 18, 0x3e7d44, 3.8, 1.1, 0.13);
+          }
+          this.spawnRing(x, gy + 0.08, z, 0xd8c6a6, 0.4, 3.0, 0.52, false);
           break;
+        }
+        case 'mine_hit': {
+          const isGold = ev.detail === 'gold';
+          this.burstSparks(x, y + 0.82, z, isGold ? 11 : 9, isGold ? 0xffe45c : 0xe8f0fa, 4.8, 0.38);
+          this.burstDebris(x, y + 0.72, z, 6, isGold ? 0xe8b532 : 0x878d96, 3.8, 0.54, 0.13);
+          this.burstDust(x, y + 0.55, z, 4, isGold ? 0xd9c28a : 0xb8bcc2, 2.2, 0.65, 0.28);
+          if (isGold) {
+            this.spawnStarburst(x, y + 0.9, z, 0xffe26a, 0.18, 0.65, 0.18);
+          }
+          break;
+        }
+        case 'treasure_claimed': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.14, z, 0xffd75e, 0.7, 6.2, 1.25, 1.6);
+          this.burstSparks(x, gy + 1.2, z, 28, 0xffe46b, 6.4, 0.95);
+          this.burstSakuraPetals(x, gy + 1.5, z, 36, 5.8, 1.5);
+          this.spawnOrigamiCranes(x, gy + 1.4, z, 5, 0xfff0b8);
+          break;
+        }
         case 'farm_gather':
           this.burstDebris(x, y + 0.35, z, 5, 0xe0bc5a, 2.4, 0.45, 0.11);
           this.burstDust(x, y + 0.2, z, 3, 0xa89268, 1.5, 0.55, 0.22);

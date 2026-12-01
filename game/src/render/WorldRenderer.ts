@@ -4,18 +4,33 @@ import { BUILDINGS } from '../data/buildings.ts';
 import { BRUSH_POWERS, getBuildingModelPath } from '../data/civs.ts';
 import { JapaneseBuildings } from './JapaneseBuildings.ts';
 import type {
+  Age,
   AnimalEntity,
   BrushPowerId,
   BuildingEntity,
   BuildingKind,
   CivId,
   FogState,
+  MythGuardianKind,
+  PlayerState,
   ResourceNode,
   SimSnapshot,
   TeamId,
+  TreasureEntity,
   UnitAnimState,
   UnitEntity,
 } from '../data/types.ts';
+import {
+  animateEraDecorBanners,
+  animateMythGuardian,
+  animateTreasureShrine,
+  buildEraBuildingDecor,
+  createMythGuardianVisual,
+  createTreeStumpVisual,
+  createTreasureShrineVisual,
+  type MythGuardianRig,
+  type TreasureShrineVisual,
+} from './MythicAndEraDecor.ts';
 import { UNITS } from '../data/units.ts';
 import {
   AssetManager,
@@ -89,6 +104,14 @@ interface UnitMeshMaterialEntry {
   flashMaterial: THREE.Material | THREE.Material[];
 }
 
+interface SiegeCrewMember {
+  root: THREE.Object3D;
+  mixer: THREE.AnimationMixer;
+  actions: Map<UnitAnimState, THREE.AnimationAction>;
+  activeAction: THREE.AnimationAction | null;
+  currentState: UnitAnimState | null;
+}
+
 interface UnitVisual {
   id: number;
   kind: UnitEntity['kind'];
@@ -106,6 +129,7 @@ interface UnitVisual {
   meshMaterials: UnitMeshMaterialEntry[];
   props: Record<VillagerPropKey, THREE.Object3D[]>;
   hasVillagerProps: boolean;
+  siegeCrew?: SiegeCrewMember[];
   selectionRing: THREE.Mesh;
   baseRingScale: number;
   selectionCrest: THREE.Mesh;
@@ -131,6 +155,11 @@ interface BuildingVisual {
   group: THREE.Group;
   modelRoot: THREE.Object3D;
   modelHeight: number;
+  baseFitScale: number;
+  appliedEra: Age;
+  eraDecorGroup: THREE.Group;
+  eraBanners: THREE.Object3D[];
+  eraPopTimer: number;
   scaffoldingRoot: THREE.Object3D;
   selectionRing: THREE.Mesh;
   baseRingScale: number;
@@ -183,12 +212,16 @@ interface AnimalVisual {
   team: TeamId | null;
   group: THREE.Group;
   modelRoot: THREE.Object3D;
-  mixer: THREE.AnimationMixer;
+  mixer: THREE.AnimationMixer | null;
   actions: Map<AnimalAnimState, THREE.AnimationAction>;
   activeAction: THREE.AnimationAction | null;
   currentState: AnimalAnimState | null;
   pendingAnimationDt: number;
   sunDiscHalo: THREE.Group | null;
+  mythRig?: MythGuardianRig;
+  hpBarGroup?: THREE.Group;
+  hpFill?: THREE.Mesh;
+  hpFillMat?: THREE.MeshBasicMaterial;
   sparkleTimer: number;
   x: number;
   y: number;
@@ -249,7 +282,7 @@ const RESOURCE_MODEL_PATHS: Record<ResourceNode['kind'], string> = {
   berry_bush: 'models/res_berry_bush.glb',
 };
 
-const ANIMAL_MODEL_PATHS: Record<AnimalEntity['kind'], string> = {
+const ANIMAL_MODEL_PATHS: Partial<Record<AnimalEntity['kind'], string>> = {
   deer: 'models/animal_deer.glb',
   fox: 'models/animal_fox.glb',
   amaterasu_wolf: 'models/animal_amaterasu_wolf.glb',
@@ -878,12 +911,18 @@ export class WorldRenderer {
     uDawnWeight: { value: 0 },
     uSunsetWeight: { value: 0 },
     uNightWeight: { value: 0 },
+    uKyokuPulse: { value: 0 },
     uSunDir: { value: new THREE.Vector3(0.6375, 0.5878, 0.4981).normalize() },
+    uKyokuDir: { value: new THREE.Vector3(-0.94, 0.078, -0.32).normalize() },
+    uMoonDir: { value: new THREE.Vector3(-0.34, 0.145, -0.93).normalize() },
     uHorizonFogColor: { value: new THREE.Color(0xe6dcc4) },
   };
 
   private dayTime = 0.28;
   private autoDayCycle = true;
+  private lastTimePhase: TimeOfDayPhase | null = null;
+  private kyokuPulseElapsed = -1;
+  private kyokuPulseSide: 'dawn' | 'sunset' = 'sunset';
   private currentSunsetWeight = 0;
   private currentNightFactor = 0;
   private currentComicIntensity = 0;
@@ -902,14 +941,25 @@ export class WorldRenderer {
   private readonly unitsGroup = new THREE.Group();
   private readonly buildingsGroup = new THREE.Group();
   private readonly resourcesGroup = new THREE.Group();
+  private readonly stumpsGroup = new THREE.Group();
+  private readonly treasuresGroup = new THREE.Group();
   private readonly animalsGroup = new THREE.Group();
   private readonly decorGroup = new THREE.Group();
   private readonly cranesGroup = new THREE.Group();
   private readonly ghostGroup = new THREE.Group();
+  private readonly wallGhostGroup = new THREE.Group();
+  private readonly wallGhostPool: Array<{
+    group: THREE.Group;
+    mats: THREE.MeshStandardMaterial[];
+  }> = [];
 
   private readonly unitVisuals = new Map<number, UnitVisual>();
   private readonly buildingVisuals = new Map<number, BuildingVisual>();
   private readonly animalVisuals = new Map<number, AnimalVisual>();
+  private readonly treasureVisuals = new Map<number, TreasureShrineVisual>();
+  private readonly resourceStumps = new Map<number, THREE.Group>();
+  private readonly resourceHitShakes = new Map<number, { t: number; dur: number; amp: number }>();
+  private readonly resourceLastAmountRatio = new Map<number, number>();
 
   // Resource InstancedMesh batches + falling tree pool
   private readonly resourceBatches = new Map<ResourceNode['kind'], ResourceBatch>();
@@ -1148,18 +1198,22 @@ export class WorldRenderer {
     this.buildJapaneseCranes();
 
     this.ghostGroup.visible = false;
+    this.wallGhostGroup.visible = false;
     this.scene.add(
       this.decorGroup,
       this.contactShadowMesh,
       this.unitsGroup,
       this.buildingsGroup,
       this.resourcesGroup,
+      this.stumpsGroup,
+      this.treasuresGroup,
       this.animalsGroup,
       this.cranesGroup,
       this.sakuraPetalMesh,
       this.vfx.group,
       this.brushTargetGroup,
       this.ghostGroup,
+      this.wallGhostGroup,
     );
 
     this.updateDayNightCycle(0);
@@ -1372,6 +1426,13 @@ export class WorldRenderer {
 
   public setTimeOfDayPhase(phase: TimeOfDayPhase): void {
     this.dayTime = PHASE_DAY_TIME[phase];
+    this.lastTimePhase = phase;
+    if (phase === 'dawn' || phase === 'sunset') {
+      this.kyokuPulseElapsed = 0;
+      this.kyokuPulseSide = phase;
+    } else {
+      this.kyokuPulseElapsed = -1;
+    }
     this.updateDayNightCycle(0);
   }
 
@@ -1435,8 +1496,36 @@ export class WorldRenderer {
     }
 
     this.currentSunsetWeight = sunsetW;
-    this.currentComicIntensity = clamp(dawnW + sunsetW + nightW * 0.92, 0, 1);
     this.currentNightFactor = clamp(nightW + sunsetW * 0.35, 0, 1);
+
+    // Trigger brief (~5.5s) side-horizon Kyokujitsu sunburst pulse only when entering dawn or sunset
+    const curPhase = this.getPhaseFromDayTime(this.dayTime);
+    if (this.lastTimePhase !== null && curPhase !== this.lastTimePhase) {
+      if (curPhase === 'dawn' || curPhase === 'sunset') {
+        this.kyokuPulseElapsed = 0;
+        this.kyokuPulseSide = curPhase;
+      } else {
+        this.kyokuPulseElapsed = -1;
+      }
+    }
+    this.lastTimePhase = curPhase;
+
+    let kyokuPulse = 0;
+    if (this.kyokuPulseElapsed >= 0) {
+      this.kyokuPulseElapsed += dt;
+      const pulseDur = 5.5;
+      if (this.kyokuPulseElapsed >= pulseDur) {
+        this.kyokuPulseElapsed = -1;
+        kyokuPulse = 0;
+      } else if (this.kyokuPulseElapsed < 0.85) {
+        kyokuPulse = smooth01(this.kyokuPulseElapsed / 0.85);
+      } else if (this.kyokuPulseElapsed < 3.4) {
+        kyokuPulse = 1.0;
+      } else {
+        kyokuPulse = 1.0 - smooth01((this.kyokuPulseElapsed - 3.4) / (pulseDur - 3.4));
+      }
+    }
+    this.currentComicIntensity = kyokuPulse;
 
     // Sun / Moon trajectory: low East at Dawn -> high SE at Day -> low West at Sunset -> high Moon at Night
     const sx = dawnW * 0.89 + dayW * 0.6375 + sunsetW * -0.90 + nightW * 0.52;
@@ -1504,7 +1593,18 @@ export class WorldRenderer {
     this.skyUniforms.uDawnWeight.value = dawnW;
     this.skyUniforms.uSunsetWeight.value = sunsetW;
     this.skyUniforms.uNightWeight.value = nightW;
+    this.skyUniforms.uKyokuPulse.value = kyokuPulse;
     this.skyUniforms.uSunDir.value.copy(this.sunDirection);
+    // Low side-horizon sun position near the far edge of the map:
+    // Sunset on far-left WNW horizon, Dawn on far-right NNE horizon near Mt. Fuji
+    const useDawnHorizon = this.kyokuPulseSide === 'dawn' ? dawnW >= 0.05 : dawnW > sunsetW;
+    if (useDawnHorizon) {
+      this.skyUniforms.uKyokuDir.value.set(-0.28, 0.082, -0.956).normalize();
+    } else {
+      this.skyUniforms.uKyokuDir.value.set(-0.945, 0.076, -0.318).normalize();
+    }
+    // Night Full Moon strictly on the distant 3D side horizon behind far mountains
+    this.skyUniforms.uMoonDir.value.set(-0.34, 0.142, -0.930).normalize();
     this.skyUniforms.uHorizonFogColor.value.copy(this.fogColorTarget);
 
     // Night lantern & crystal emissive glow + 3 pooled warm village/bridge PointLights
@@ -1533,7 +1633,7 @@ export class WorldRenderer {
    * - Woodblock mountain ridges & Snow-Capped Mount Fuji (富士山)
    */
   private buildUkiyoESkyBackdrop(): void {
-    this.skyDomeGeo = new THREE.SphereGeometry(340, 48, 28);
+    this.skyDomeGeo = new THREE.SphereGeometry(420, 48, 28);
     this.skyDomeMat = new THREE.ShaderMaterial({
       uniforms: this.skyUniforms,
       side: THREE.BackSide,
@@ -1552,7 +1652,10 @@ export class WorldRenderer {
         uniform float uDawnWeight;
         uniform float uSunsetWeight;
         uniform float uNightWeight;
+        uniform float uKyokuPulse;
         uniform vec3 uSunDir;
+        uniform vec3 uKyokuDir;
+        uniform vec3 uMoonDir;
         uniform vec3 uHorizonFogColor;
 
         varying vec3 vDir;
@@ -1593,23 +1696,47 @@ export class WorldRenderer {
 
           vec3 skyCol = dawnSky * uDawnWeight + daySky * dayW + sunsetSky * uSunsetWeight + nightSky * uNightWeight;
 
-          // 2. Tangent frame around Sun / Moon direction
+          // 2. Tangent frames for Day Sun, Side-Horizon Dawn/Sunset Sun, and Horizon Night Moon
           vec3 sunD = normalize(uSunDir);
-          vec3 refUp = abs(sunD.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-          vec3 sunRight = normalize(cross(refUp, sunD));
-          vec3 sunUp = normalize(cross(sunD, sunRight));
-          float sx = dot(dir, sunRight);
-          float sy = dot(dir, sunUp);
-          float sunCos = dot(dir, sunD);
-          float sunDist = acos(clamp(sunCos, -1.0, 1.0));
-          float sunAng = atan(sy, sx);
+          float daySunCos = dot(dir, sunD);
+          float daySunDist = acos(clamp(daySunCos, -1.0, 1.0));
 
-          float aboveHorizon = smoothstep(-0.06, 0.04, el);
+          vec3 kDir = normalize(uKyokuDir);
+          vec3 kRefUp = abs(kDir.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+          vec3 kRight = normalize(cross(kRefUp, kDir));
+          vec3 kUp = normalize(cross(kDir, kRight));
+          float kx = dot(dir, kRight);
+          float ky = dot(dir, kUp);
+          float kCos = dot(dir, kDir);
+          float kDist = acos(clamp(kCos, -1.0, 1.0));
+          float kAng = atan(ky, kx);
 
-          // 3. Comic-Book Kyokujitsu (旭日) 16-Ray Sunburst + Halftone + 16-Petal Imperial Chrysanthemum (菊花紋章)
-          float kyokuW = clamp(uDawnWeight + uSunsetWeight, 0.0, 1.0);
+          vec3 mDir = normalize(uMoonDir);
+          vec3 mRefUp = abs(mDir.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+          vec3 mRight = normalize(cross(mRefUp, mDir));
+          vec3 mUp = normalize(cross(mDir, mRight));
+          float mx = dot(dir, mRight);
+          float my = dot(dir, mUp);
+          float mCos = dot(dir, mDir);
+          float mDist = acos(clamp(mCos, -1.0, 1.0));
+          float mAng = atan(my, mx);
+
+          float aboveHorizon = smoothstep(-0.045, 0.015, el);
+
+          // 3. Soft persistent horizon sun glow during Dawn / Sunset (even after brief sunburst fades)
+          float duskPhaseW = clamp(uDawnWeight + uSunsetWeight, 0.0, 1.0);
+          if (duskPhaseW > 0.005 && aboveHorizon > 0.005) {
+            float softHorizonHalo = exp(-kDist * 3.8) * 0.65;
+            float softSunDisc = 1.0 - smoothstep(0.056, 0.068, kDist);
+            vec3 horizonGlowCol = mix(srgbLin(vec3(1.0, 0.56, 0.24)), srgbLin(vec3(1.0, 0.80, 0.52)), uDawnWeight);
+            skyCol += horizonGlowCol * softHorizonHalo * duskPhaseW * aboveHorizon;
+            skyCol = mix(skyCol, srgbLin(vec3(1.0, 0.88, 0.62)) * 1.35, softSunDisc * duskPhaseW * aboveHorizon * 0.85);
+          }
+
+          // 3b. Brief Side-Horizon Kyokujitsu (旭日) 16-Ray Sunburst + Imperial Chrysanthemum (only during uKyokuPulse!)
+          float kyokuW = clamp(duskPhaseW * uKyokuPulse, 0.0, 1.0);
           if (kyokuW > 0.005 && aboveHorizon > 0.005) {
-            float rayWave = cos(16.0 * sunAng);
+            float rayWave = cos(16.0 * kAng);
             float rayMask = smoothstep(-0.08, 0.08, rayWave);
             float rayInkLine = 1.0 - smoothstep(0.0, 0.085, abs(rayWave));
 
@@ -1617,52 +1744,54 @@ export class WorldRenderer {
             vec3 creamGoldRay = srgbLin(vec3(1.000, 0.945, 0.800)); // #fff1cc
             vec3 rayCol = mix(creamGoldRay, vermilionRay, rayMask);
 
-            // Manga halftone screentone dots (網点) across the sunburst rays
+            // Manga halftone screentone dots (網点) across the distant sunburst rays
             vec2 stUv = vec2(gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y) * (0.70710678 / 6.0);
             float dotDist = length(fract(stUv) - 0.5);
-            float dotRad = mix(0.12, 0.28, clamp(sunDist / 1.45, 0.0, 1.0));
+            float dotRad = mix(0.12, 0.26, clamp(kDist / 1.35, 0.0, 1.0));
             float halftone = 1.0 - smoothstep(dotRad - 0.07, dotRad + 0.07, dotDist);
             vec3 inkTone = srgbLin(vec3(0.08, 0.04, 0.06));
-            rayCol = mix(rayCol, inkTone, halftone * 0.16 * smoothstep(0.18, 0.85, sunDist));
-            rayCol = mix(rayCol, inkTone, rayInkLine * 0.72);
+            rayCol = mix(rayCol, inkTone, halftone * 0.14 * smoothstep(0.16, 0.80, kDist));
+            rayCol = mix(rayCol, inkTone, rayInkLine * 0.65);
 
-            float rayPresence = kyokuW * aboveHorizon * smoothstep(-0.55, 0.25, sunCos);
-            skyCol = mix(skyCol, rayCol, rayPresence * 0.84);
+            // Side-horizon fan falls off smoothly with angular distance so it emanates naturally from the far map edge
+            float angularFade = smoothstep(-0.15, 0.62, kCos);
+            float rayPresence = kyokuW * aboveHorizon * angularFade;
+            skyCol = mix(skyCol, rayCol, rayPresence * 0.80);
 
-            // Rotating 16-petal Imperial Chrysanthemum Crest (菊花紋章) around the sun corona
-            float kikuAng = sunAng + uTime * 0.14;
+            // Rotating 16-petal Imperial Chrysanthemum Crest (菊花紋章) right on the horizon sun
+            float kikuAng = kAng + uTime * 0.16;
             float petalLobe = abs(cos(8.0 * kikuAng));
-            float kikuInner = 0.092;
-            float kikuOuter = 0.142 + 0.088 * pow(petalLobe, 0.72);
-            float kikuFill = smoothstep(kikuInner - 0.005, kikuInner + 0.005, sunDist)
-                           * (1.0 - smoothstep(kikuOuter - 0.007, kikuOuter + 0.007, sunDist));
-            float kikuEdgeInk = smoothstep(kikuOuter - 0.015, kikuOuter - 0.005, sunDist)
-                              * (1.0 - smoothstep(kikuOuter + 0.005, kikuOuter + 0.015, sunDist));
+            float kikuInner = 0.074;
+            float kikuOuter = 0.114 + 0.068 * pow(petalLobe, 0.72);
+            float kikuFill = smoothstep(kikuInner - 0.005, kikuInner + 0.005, kDist)
+                           * (1.0 - smoothstep(kikuOuter - 0.006, kikuOuter + 0.006, kDist));
+            float kikuEdgeInk = smoothstep(kikuOuter - 0.012, kikuOuter - 0.004, kDist)
+                              * (1.0 - smoothstep(kikuOuter + 0.004, kikuOuter + 0.012, kDist));
             float kikuSeamInk = (1.0 - smoothstep(0.03, 0.15, petalLobe))
-                              * smoothstep(kikuInner, kikuInner + 0.015, sunDist)
-                              * (1.0 - smoothstep(kikuOuter - 0.015, kikuOuter, sunDist));
-            vec3 kikuGold = srgbLin(vec3(1.000, 0.847, 0.349)) * 1.35; // #ffd859
+                              * smoothstep(kikuInner, kikuInner + 0.012, kDist)
+                              * (1.0 - smoothstep(kikuOuter - 0.012, kikuOuter, kDist));
+            vec3 kikuGold = srgbLin(vec3(1.000, 0.847, 0.349)) * 1.32; // #ffd859
             skyCol = mix(skyCol, kikuGold, kikuFill * kyokuW * aboveHorizon * 0.94);
             skyCol = mix(skyCol, srgbLin(vec3(0.04, 0.025, 0.035)), clamp(kikuEdgeInk + kikuSeamInk * 0.75, 0.0, 1.0) * kyokuW * aboveHorizon);
 
-            // Giant Crimson Sun Disc (日輪) with bold black sumi-e ink ring
-            float sunDisc = 1.0 - smoothstep(0.096, 0.104, sunDist);
-            float sunInkRing = smoothstep(0.094, 0.101, sunDist) * (1.0 - smoothstep(0.105, 0.114, sunDist));
-            vec3 sunDiscCol = mix(srgbLin(vec3(0.95, 0.18, 0.12)), srgbLin(vec3(1.0, 0.55, 0.24)), smoothstep(0.10, 0.0, sunDist)) * 1.45;
+            // Horizon Crimson Sun Disc (日輪) with bold sumi-e ink ring
+            float sunDisc = 1.0 - smoothstep(0.076, 0.083, kDist);
+            float sunInkRing = smoothstep(0.074, 0.080, kDist) * (1.0 - smoothstep(0.084, 0.092, kDist));
+            vec3 sunDiscCol = mix(srgbLin(vec3(0.95, 0.18, 0.12)), srgbLin(vec3(1.0, 0.55, 0.24)), smoothstep(0.08, 0.0, kDist)) * 1.45;
             skyCol = mix(skyCol, sunDiscCol, sunDisc * kyokuW * aboveHorizon);
             skyCol = mix(skyCol, srgbLin(vec3(0.03, 0.02, 0.03)), sunInkRing * kyokuW * aboveHorizon);
           }
 
           // 4. Clear Day Sun Disc & soft corona
           if (dayW > 0.01 && aboveHorizon > 0.01) {
-            float dayHalo = exp(-sunDist * 7.5) * 0.55;
-            float dayDisc = 1.0 - smoothstep(0.046, 0.054, sunDist);
+            float dayHalo = exp(-daySunDist * 7.5) * 0.55;
+            float dayDisc = 1.0 - smoothstep(0.046, 0.054, daySunDist);
             vec3 daySunCol = srgbLin(vec3(1.0, 0.94, 0.74)) * 1.65;
             skyCol += srgbLin(vec3(1.0, 0.85, 0.52)) * dayHalo * dayW * aboveHorizon;
             skyCol = mix(skyCol, daySunCol, dayDisc * dayW * aboveHorizon);
           }
 
-          // 5. Moonlit Night Sky: Stylized twinkling manga cross-stars + Full Moon (満月)
+          // 5. Moonlit Night Sky: Twinkling manga cross-stars + Horizon Full Moon (満月) strictly in 3D sky dome
           if (uNightWeight > 0.005 && el > -0.02) {
             vec2 starGrid = vec2(az * 22.0, el * 22.0);
             vec2 starCell = floor(starGrid);
@@ -1675,16 +1804,16 @@ export class WorldRenderer {
               float crossStar = exp(-abs(d.x) * 28.0) * exp(-abs(d.y) * 7.5)
                               + exp(-abs(d.y) * 28.0) * exp(-abs(d.x) * 7.5);
               float starCore = smoothstep(0.11, 0.02, length(d));
-              float starBright = clamp(crossStar * 0.75 + starCore, 0.0, 1.0) * twinkle * smoothstep(0.03, 0.16, el);
+              float starBright = clamp(crossStar * 0.75 + starCore, 0.0, 1.0) * twinkle * smoothstep(0.03, 0.14, el);
               skyCol += srgbLin(vec3(0.92, 0.95, 1.00)) * starBright * uNightWeight * 1.25;
             }
 
-            // Full Moon (満月) with bold ink ring & subtle Chrysanthemum moon halo
-            float moonHalo = (0.65 + 0.35 * abs(cos(8.0 * (sunAng + uTime * 0.06)))) * exp(-sunDist * 9.5) * 0.55;
-            float moonDisc = 1.0 - smoothstep(0.068, 0.075, sunDist);
-            float moonInkRing = smoothstep(0.066, 0.072, sunDist) * (1.0 - smoothstep(0.076, 0.084, sunDist));
-            float moonCrater = valueNoise(vec2(sx, sy) * 32.0);
-            vec3 moonCol = mix(srgbLin(vec3(0.92, 0.91, 0.80)), srgbLin(vec3(1.00, 0.97, 0.86)), moonCrater) * 1.45;
+            // Full Moon (満月) anchored on distant 3D horizon with bold ink ring & subtle Chrysanthemum halo
+            float moonHalo = (0.68 + 0.32 * abs(cos(8.0 * (mAng + uTime * 0.06)))) * exp(-mDist * 8.5) * 0.62;
+            float moonDisc = 1.0 - smoothstep(0.064, 0.071, mDist);
+            float moonInkRing = smoothstep(0.062, 0.068, mDist) * (1.0 - smoothstep(0.072, 0.080, mDist));
+            float moonCrater = valueNoise(vec2(mx, my) * 32.0);
+            vec3 moonCol = mix(srgbLin(vec3(0.92, 0.91, 0.80)), srgbLin(vec3(1.00, 0.97, 0.86)), moonCrater) * 1.48;
             skyCol += srgbLin(vec3(0.76, 0.86, 1.00)) * moonHalo * uNightWeight * aboveHorizon;
             skyCol = mix(skyCol, moonCol, moonDisc * uNightWeight * aboveHorizon);
             skyCol = mix(skyCol, srgbLin(vec3(0.03, 0.04, 0.08)), moonInkRing * uNightWeight * aboveHorizon);
@@ -1702,24 +1831,24 @@ export class WorldRenderer {
             skyCol = mix(skyCol, cloudCol, cMask * 0.34);
           }
 
-          // 7. Distant Woodblock Indigo Mountain Chains (2 layered ridges)
-          float ridgeFarH = 0.035
-                          + abs(sin(az * 3.0 + 0.4) * 0.045 + sin(az * 6.3 - 0.28) * 0.022 + cos(az * 12.9 + 1.1) * 0.010);
-          float ridgeNearH = 0.015
-                           + abs(sin(az * 5.0 + 2.1) * 0.028 + sin(az * 10.5 - 1.47) * 0.014 + cos(az * 21.5 + 1.1) * 0.007);
+          // 7. Distant Woodblock Indigo Mountain Chains (2 layered ridges — sun & moon sit BEHIND the ridges!)
+          float ridgeFarH = 0.030
+                          + abs(sin(az * 3.0 + 0.4) * 0.038 + sin(az * 6.3 - 0.28) * 0.018 + cos(az * 12.9 + 1.1) * 0.009);
+          float ridgeNearH = 0.012
+                           + abs(sin(az * 5.0 + 2.1) * 0.024 + sin(az * 10.5 - 1.47) * 0.012 + cos(az * 21.5 + 1.1) * 0.006);
 
           float farFill = 1.0 - smoothstep(ridgeFarH - 0.004, ridgeFarH + 0.004, el);
           float farInk = smoothstep(ridgeFarH - 0.005, ridgeFarH - 0.001, el) * (1.0 - smoothstep(ridgeFarH + 0.001, ridgeFarH + 0.005, el));
           vec3 farCol = mix(srgbLin(vec3(0.26, 0.33, 0.46)), srgbLin(vec3(0.11, 0.16, 0.28)), uNightWeight);
-          farCol = mix(farCol, srgbLin(vec3(0.36, 0.22, 0.28)), kyokuW * 0.55);
-          skyCol = mix(skyCol, farCol, farFill * 0.78);
+          farCol = mix(farCol, srgbLin(vec3(0.36, 0.22, 0.28)), duskPhaseW * 0.55);
+          skyCol = mix(skyCol, farCol, farFill * 0.82);
           skyCol = mix(skyCol, srgbLin(vec3(0.05, 0.05, 0.09)), farInk * 0.55);
 
           float nearFill = 1.0 - smoothstep(ridgeNearH - 0.003, ridgeNearH + 0.003, el);
           float nearInk = smoothstep(ridgeNearH - 0.004, ridgeNearH - 0.001, el) * (1.0 - smoothstep(ridgeNearH + 0.001, ridgeNearH + 0.004, el));
           vec3 nearCol = mix(srgbLin(vec3(0.19, 0.25, 0.36)), srgbLin(vec3(0.08, 0.12, 0.22)), uNightWeight);
-          nearCol = mix(nearCol, srgbLin(vec3(0.25, 0.15, 0.22)), kyokuW * 0.55);
-          skyCol = mix(skyCol, nearCol, nearFill * 0.90);
+          nearCol = mix(nearCol, srgbLin(vec3(0.25, 0.15, 0.22)), duskPhaseW * 0.55);
+          skyCol = mix(skyCol, nearCol, nearFill * 0.92);
           skyCol = mix(skyCol, srgbLin(vec3(0.03, 0.03, 0.06)), nearInk * 0.72);
 
           // 8. Snow-Capped Mount Fuji (富士山) silhouetted on NE horizon (az = -0.7854)
@@ -1732,7 +1861,7 @@ export class WorldRenderer {
             float fujiInk = smoothstep(fujiH - 0.005, fujiH - 0.001, el) * (1.0 - smoothstep(fujiH + 0.001, fujiH + 0.005, el));
 
             vec3 fujiBody = mix(srgbLin(vec3(0.17, 0.23, 0.35)), srgbLin(vec3(0.07, 0.11, 0.21)), uNightWeight);
-            fujiBody = mix(fujiBody, srgbLin(vec3(0.26, 0.14, 0.20)), kyokuW * 0.50);
+            fujiBody = mix(fujiBody, srgbLin(vec3(0.26, 0.14, 0.20)), duskPhaseW * 0.50);
 
             // Jagged woodblock snow cap
             float snowLine = 0.118 + 0.011 * sin(dFujiAz * 56.0) + 0.006 * cos(dFujiAz * 92.0);
@@ -1740,7 +1869,7 @@ export class WorldRenderer {
             vec3 snowDay = srgbLin(vec3(0.985, 0.965, 0.922));
             vec3 snowWarm = srgbLin(vec3(1.000, 0.800, 0.680));
             vec3 snowNight = srgbLin(vec3(0.720, 0.820, 0.960));
-            vec3 snowCol = mix(snowDay, snowWarm, kyokuW * 0.78);
+            vec3 snowCol = mix(snowDay, snowWarm, duskPhaseW * 0.78);
             snowCol = mix(snowCol, snowNight, uNightWeight);
 
             vec3 fujiFinal = mix(fujiBody, snowCol, snowMask);
@@ -1748,8 +1877,8 @@ export class WorldRenderer {
             skyCol = mix(skyCol, srgbLin(vec3(0.03, 0.03, 0.05)), fujiInk * 0.88);
           }
 
-          // 9. Lower horizon mist veil blending seamlessly into scene fog
-          float mist = 1.0 - smoothstep(-0.045, 0.025, el);
+          // 9. Lower horizon mist veil blending seamlessly into scene fog without erasing low sun/moon
+          float mist = 1.0 - smoothstep(-0.075, 0.008, el);
           skyCol = mix(skyCol, uHorizonFogColor, mist);
 
           gl_FragColor = vec4(skyCol, 1.0);
@@ -1759,7 +1888,7 @@ export class WorldRenderer {
       `,
     });
     this.skyDomeMesh = new THREE.Mesh(this.skyDomeGeo, this.skyDomeMat);
-    this.skyDomeMesh.position.set(0, -10, 0);
+    this.skyDomeMesh.position.set(0, -12, 0);
     this.skyDomeMesh.renderOrder = -10;
     this.scene.add(this.skyDomeMesh);
   }
@@ -2901,6 +3030,10 @@ export class WorldRenderer {
     this.updateDayNightCycle(clampedDt);
     this.cameraController.update(clampedDt);
     this.updateSunShadowFollow();
+    if (this.skyDomeMesh) {
+      const camPos = this.cameraController.camera.position;
+      this.skyDomeMesh.position.set(camPos.x, -14, camPos.z);
+    }
 
     if (this.activeBrushTarget !== null && this.brushTargetGroup.visible) {
       this.brushTargetMesh.rotation.y += clampedDt * 0.9;
@@ -2924,8 +3057,9 @@ export class WorldRenderer {
     if (snapshot) {
       let shadowCount = 0;
       shadowCount = this.syncUnits(clampedDt, snapshot.units, fog, simAlpha, shadowCount);
-      this.syncBuildings(clampedDt, snapshot.buildings, fog);
-      this.syncResources(snapshot.resources, fog);
+      this.syncBuildings(clampedDt, snapshot.buildings, fog, snapshot.players);
+      this.syncResources(clampedDt, snapshot.resources, fog);
+      this.syncTreasures(snapshot.treasures ?? [], fog);
       shadowCount = this.syncAnimals(clampedDt, snapshot.animals, fog, simAlpha, shadowCount);
       this.contactShadowMesh.count = shadowCount;
       if (shadowCount > 0) {
@@ -3027,6 +3161,18 @@ export class WorldRenderer {
       vis.pendingAnimationDt += dt;
       if (distSq <= 58 * 58 || ((this.frameCounter + vis.id) & 1) === 0) {
         vis.mixer.update(vis.pendingAnimationDt);
+        if (vis.siegeCrew) {
+          for (let c = 0; c < vis.siegeCrew.length; c++) {
+            const crew = vis.siegeCrew[c]!;
+            crew.mixer.update(vis.pendingAnimationDt);
+            // Crew visibly leans forward pushing the trebuchet carriage while moving!
+            if (u.hp > 0 && (u.animState === 'Walk' || u.animState === 'Run')) {
+              crew.root.rotation.x = 0.28 + Math.sin(this.elapsedSeconds * 9.5 + c * Math.PI) * 0.04;
+            } else {
+              crew.root.rotation.x = 0;
+            }
+          }
+        }
         vis.pendingAnimationDt = 0;
       }
 
@@ -3190,6 +3336,9 @@ export class WorldRenderer {
       if (!this.seenUnitIds.has(id)) {
         this.unitsGroup.remove(vis.group);
         vis.mixer.stopAllAction();
+        if (vis.siegeCrew) {
+          for (const crew of vis.siegeCrew) crew.mixer.stopAllAction();
+        }
         (vis.selectionRing.material as THREE.Material).dispose();
         (vis.selectionCrest.material as THREE.Material).dispose();
         vis.hpFillMat.dispose();
@@ -3208,6 +3357,57 @@ export class WorldRenderer {
     modelRoot.scale.setScalar(stats.scale);
     modelRoot.rotation.y = u.rotation;
     group.add(modelRoot);
+
+    // Crew-pushed Siege Engine (Ozutsu / Trebuchet): attach wooden push-poles + 2 live animated Ashigaru crewmen!
+    let siegeCrew: SiegeCrewMember[] | undefined;
+    if (u.kind === 'ozutsu') {
+      const beamMat = new THREE.MeshStandardMaterial({ color: 0x5c3c22, roughness: 0.85 });
+      const leftBeam = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 2.35), beamMat);
+      leftBeam.position.set(-0.92, 0.78, -0.32);
+      leftBeam.castShadow = true;
+      const rightBeam = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 2.35), beamMat);
+      rightBeam.position.set(0.92, 0.78, -0.32);
+      rightBeam.castShadow = true;
+      const crossBar = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.1, 0.11), beamMat);
+      crossBar.position.set(0, 0.78, -1.42);
+      crossBar.castShadow = true;
+      modelRoot.add(leftBeam, rightBeam, crossBar);
+
+      siegeCrew = [];
+      const crewPositions: ReadonlyArray<[number, number]> = [
+        [-0.98, -1.15],
+        [0.98, -1.15],
+      ];
+      const crewScale = 0.88 / Math.max(0.4, stats.scale);
+      for (const [cx, cz] of crewPositions) {
+        const crewCloned = this.assetManager.cloneAnimatedModel(UNITS.ashigaru.modelPath, u.team);
+        const crewRoot = crewCloned.scene;
+        crewRoot.scale.setScalar(crewScale);
+        crewRoot.position.set(cx, 0, cz);
+        // Hide polearm spear & shield so crewmen grip the siege push-beams with free hands
+        crewRoot.traverse((obj) => {
+          if (obj.name.includes('Cylinder.001') || obj.name.includes('han_shield')) {
+            obj.visible = false;
+            const out = obj.userData?.mangaOutline as THREE.Object3D | undefined;
+            if (out) out.visible = false;
+          }
+        });
+        modelRoot.add(crewRoot);
+        const crewMixer = new THREE.AnimationMixer(crewRoot);
+        const crewActions = this.buildActionMap<UnitAnimState>(
+          crewMixer,
+          crewCloned.animations,
+          UNIT_ANIM_FALLBACKS,
+        );
+        siegeCrew.push({
+          root: crewRoot,
+          mixer: crewMixer,
+          actions: crewActions,
+          activeAction: null,
+          currentState: null,
+        });
+      }
+    }
 
     const meshMaterials: UnitMeshMaterialEntry[] = [];
     const props: Record<VillagerPropKey, THREE.Object3D[]> = {
@@ -3343,6 +3543,7 @@ export class WorldRenderer {
       meshMaterials,
       props,
       hasVillagerProps,
+      siegeCrew,
       selectionRing,
       baseRingScale,
       selectionCrest,
@@ -3462,9 +3663,48 @@ export class WorldRenderer {
       nextAction.play();
     }
     vis.activeAction = nextAction;
+
+    // Sync animated Ashigaru siege crewmen alongside trebuchet state!
+    if (vis.siegeCrew) {
+      const crewState: UnitAnimState =
+        nextState === 'Death'
+          ? 'Death'
+          : nextState === 'Walk' || nextState === 'Run'
+            ? 'Walk'
+            : nextState === 'Attack' || nextState === 'Attack2'
+              ? 'Attack'
+              : 'Idle';
+      for (const crew of vis.siegeCrew) {
+        if (crew.currentState === crewState && !attackRestarted) continue;
+        crew.currentState = crewState;
+        const cAct = crew.actions.get(crewState);
+        if (!cAct) continue;
+        cAct.timeScale = crewState === 'Walk' ? 1.25 : 1.0;
+        if (crewState === 'Death') {
+          cAct.setLoop(THREE.LoopOnce, 1);
+          cAct.clampWhenFinished = true;
+        } else {
+          cAct.setLoop(THREE.LoopRepeat, Infinity);
+          cAct.clampWhenFinished = false;
+        }
+        cAct.reset();
+        if (crew.activeAction && crew.activeAction !== cAct) {
+          cAct.play();
+          crew.activeAction.crossFadeTo(cAct, 0.16, true);
+        } else {
+          cAct.play();
+        }
+        crew.activeAction = cAct;
+      }
+    }
   }
 
-  private syncBuildings(dt: number, buildings: BuildingEntity[], fog: FogLike | null): void {
+  private syncBuildings(
+    dt: number,
+    buildings: BuildingEntity[],
+    fog: FogLike | null,
+    players: Record<TeamId, PlayerState>,
+  ): void {
     this.seenBuildingIds.clear();
     const cam = this.cameraController.camera;
     const camPos = cam.position;
@@ -3473,18 +3713,38 @@ export class WorldRenderer {
       const b = buildings[i]!;
       if (b.hp <= 0) continue;
       this.seenBuildingIds.add(b.id);
+      const teamEra: Age = players[b.team]?.age ?? 1;
 
       let vis = this.buildingVisuals.get(b.id);
       if (!vis) {
-        vis = this.createBuildingVisual(b);
+        vis = this.createBuildingVisual(b, teamEra);
         this.buildingVisuals.set(b.id, vis);
         this.buildingsGroup.add(vis.group);
+      } else if (vis.appliedEra !== teamEra) {
+        this.applyBuildingEraVisuals(vis, teamEra, b.isConstructed);
       }
 
       const fogState = this.sampleFogState(fog, b.x, b.z);
       const isVisible = b.team === 0 || fogState >= 1;
       vis.group.visible = isVisible;
       vis.group.position.set(b.x, b.y, b.z);
+
+      // Animate era-evolution pop & fluttering clan nobori banners
+      if (vis.eraPopTimer > 0) {
+        vis.eraPopTimer = Math.max(0, vis.eraPopTimer - dt);
+        const popT = vis.eraPopTimer / 0.55;
+        const bounce = 1 + Math.sin(popT * Math.PI) * 0.14;
+        const eraHeightMult =
+          vis.appliedEra === 1 ? 0.94 : vis.appliedEra === 2 ? 1.0 : vis.appliedEra === 3 ? 1.06 : 1.12;
+        vis.modelRoot.scale.set(
+          vis.baseFitScale * (1 + (bounce - 1) * 0.45),
+          vis.baseFitScale * eraHeightMult * bounce,
+          vis.baseFitScale * (1 + (bounce - 1) * 0.45),
+        );
+      }
+      if (isVisible && vis.eraBanners.length > 0) {
+        animateEraDecorBanners(vis.eraBanners, this.elapsedSeconds, vis.id * 0.7);
+      }
 
       // Rising construction scaffolding (no flat Y-squash!)
       if (!b.isConstructed) {
@@ -3689,16 +3949,45 @@ export class WorldRenderer {
     return fallbackRoot;
   }
 
-  private createBuildingVisual(b: BuildingEntity): BuildingVisual {
+  private applyBuildingEraVisuals(vis: BuildingVisual, era: Age, celebrate: boolean): void {
+    vis.appliedEra = era;
+    const stats = BUILDINGS[vis.kind];
+    const eraHeightMult = era === 1 ? 0.94 : era === 2 ? 1.0 : era === 3 ? 1.06 : 1.12;
+    vis.modelRoot.scale.set(vis.baseFitScale, vis.baseFitScale * eraHeightMult, vis.baseFitScale);
+
+    // Rebuild era architectural overlay (stakes -> vermilion lanterns/banner -> stone ishigaki -> Golden Shachihoko!)
+    vis.eraDecorGroup.clear();
+    const decor = buildEraBuildingDecor(
+      vis.kind,
+      era,
+      vis.team,
+      stats.footprintRadius,
+      vis.modelHeight * eraHeightMult,
+    );
+    vis.eraDecorGroup.add(decor.group);
+    vis.eraBanners = decor.banners;
+
+    if (celebrate) {
+      vis.eraPopTimer = 0.55;
+      this.vfx.spawnSakuraSparkle(vis.group.position.x, vis.group.position.y + 1.4, vis.group.position.z);
+    }
+  }
+
+  private createBuildingVisual(b: BuildingEntity, initialEra: Age = 1): BuildingVisual {
     const stats = BUILDINGS[b.kind];
     const group = new THREE.Group();
     group.position.set(b.x, b.y, b.z);
 
     const modelRoot = this.instantiateBuildingModel(b.civ, b.kind, b.team);
     const roofHeight = this.fitBuildingModelToFootprint(modelRoot, b.kind);
+    const baseFitScale = modelRoot.scale.x;
     const modelHeight = roofHeight;
     modelRoot.rotation.y = b.rotation;
     group.add(modelRoot);
+
+    const eraDecorGroup = new THREE.Group();
+    eraDecorGroup.rotation.y = b.rotation;
+    group.add(eraDecorGroup);
 
     const scaffCloned = this.assetManager.cloneAnimatedModel(SCAFFOLDING_MODEL_PATH, null);
     const scaffoldingRoot = scaffCloned.scene;
@@ -3802,7 +4091,7 @@ export class WorldRenderer {
 
     this.tagPickable(group, 'building', b.id);
 
-    return {
+    const vis: BuildingVisual = {
       id: b.id,
       kind: b.kind,
       team: b.team,
@@ -3810,6 +4099,11 @@ export class WorldRenderer {
       group,
       modelRoot,
       modelHeight,
+      baseFitScale,
+      appliedEra: initialEra,
+      eraDecorGroup,
+      eraBanners: [],
+      eraPopTimer: 0,
       scaffoldingRoot,
       selectionRing,
       baseRingScale,
@@ -3825,6 +4119,8 @@ export class WorldRenderer {
       rallyLine,
       smokeTimer: (b.id * 0.17) % 0.44,
     };
+    this.applyBuildingEraVisuals(vis, initialEra, false);
+    return vis;
   }
 
   private buildResourceBatches(resources: ResourceNode[]): void {
@@ -3989,6 +4285,19 @@ export class WorldRenderer {
     }
     this.fallingTreePool.length = 0;
     this.fallingTreeActive.clear();
+
+    this.stumpsGroup.clear();
+    this.resourceStumps.clear();
+    this.resourceHitShakes.clear();
+    this.resourceLastAmountRatio.clear();
+  }
+
+  public triggerResourceHit(resourceId: number, isMine = false): void {
+    this.resourceHitShakes.set(resourceId, {
+      t: 0,
+      dur: isMine ? 0.28 : 0.42,
+      amp: isMine ? 0.045 : 0.115,
+    });
   }
 
   private acquireFallingTree(r: ResourceNode): FallingTreeVisual {
@@ -4024,10 +4333,31 @@ export class WorldRenderer {
     return item;
   }
 
-  private syncResources(resources: ResourceNode[], fog: FogLike | null): void {
+  private syncResources(dt: number, resources: ResourceNode[], fog: FogLike | null): void {
     const key = `${resources.length}_${resources[0]?.id ?? 0}_${resources[resources.length - 1]?.id ?? 0}`;
     if (this.resourceLayoutKey !== key) {
       this.buildResourceBatches(resources);
+    }
+
+    // Advance active axe/pickaxe impact shakes
+    for (const [rid, shake] of this.resourceHitShakes.entries()) {
+      shake.t += dt;
+      if (shake.t >= shake.dur) {
+        this.resourceHitShakes.delete(rid);
+        // Restore clean rest matrix after shake settles
+        const slot = this.resourceSlots.get(rid);
+        if (slot && slot.visibleInMesh) {
+          const batch = this.resourceBatches.get(slot.kind);
+          if (batch) {
+            for (let m = 0; m < batch.meshes.length; m++) {
+              const entry = batch.meshes[m]!;
+              this.tmpMat4B.multiplyMatrices(slot.baseMatrix, entry.localMatrix);
+              entry.instancedMesh.setMatrixAt(slot.batchIndex, this.tmpMat4B);
+              entry.instancedMesh.instanceMatrix.needsUpdate = true;
+            }
+          }
+        }
+      }
     }
 
     this.seenFallingIds.clear();
@@ -4038,20 +4368,49 @@ export class WorldRenderer {
       if (!slot) continue;
 
       const isTree = isTreeResourceKind(r.kind);
+      const isMine = r.kind === 'gold_mine' || r.kind === 'stone_mine';
       const fogState = this.sampleFogState(fog, r.x, r.z);
       const isFalling = isTree && r.depleted && r.fallProgress > 0 && r.fallProgress < 1;
       const shouldShowInBatch = fogState >= 1 && !r.depleted;
 
       slot.depleted = r.depleted;
 
-      if (shouldShowInBatch !== slot.visibleInMesh) {
+      const shake = this.resourceHitShakes.get(r.id);
+      const mineRatio = isMine ? clamp(r.amount / Math.max(1, r.maxAmount), 0.15, 1) : 1;
+      const prevRatio = this.resourceLastAmountRatio.get(r.id) ?? 1;
+      const mineShrank = isMine && Math.abs(mineRatio - prevRatio) >= 0.04;
+
+      if (shouldShowInBatch !== slot.visibleInMesh || (shouldShowInBatch && (shake !== undefined || mineShrank))) {
         slot.visibleInMesh = shouldShowInBatch;
+        if (mineShrank) this.resourceLastAmountRatio.set(r.id, mineRatio);
         const batch = this.resourceBatches.get(slot.kind);
         if (batch) {
+          let activeBase = slot.baseMatrix;
+          if (shouldShowInBatch && (shake !== undefined || (isMine && mineRatio < 0.99))) {
+            // Compose shaken / worn matrix cleanly around resource pivot
+            const safeScale = clamp(r.scale, 0.6, 1.35);
+            if (isTree) {
+              const xzScale = safeScale * (0.88 + hashId(r.id, 1) * 0.25);
+              const yScale = safeScale * (0.84 + hashId(r.id, 2) * 0.34);
+              this.tmpScale.set(xzScale, yScale, xzScale);
+            } else if (isMine) {
+              const wear = 0.58 + 0.42 * mineRatio;
+              this.tmpScale.set(safeScale * (0.76 + 0.24 * mineRatio), safeScale * wear, safeScale * (0.76 + 0.24 * mineRatio));
+            } else {
+              this.tmpScale.setScalar(safeScale);
+            }
+            const wobble = shake ? Math.sin(shake.t * 38) * Math.exp(-shake.t * 8.5) * shake.amp : 0;
+            this.tmpEuler.set(wobble, r.rotation, wobble * 0.72);
+            this.tmpQuat.setFromEuler(this.tmpEuler);
+            this.tmpVec3.set(r.x, r.y, r.z);
+            this.tmpMat4.compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
+            activeBase = this.tmpMat4;
+          }
+
           for (let m = 0; m < batch.meshes.length; m++) {
             const entry = batch.meshes[m]!;
             if (shouldShowInBatch) {
-              this.tmpMat4B.multiplyMatrices(slot.baseMatrix, entry.localMatrix);
+              this.tmpMat4B.multiplyMatrices(activeBase, entry.localMatrix);
               entry.instancedMesh.setMatrixAt(slot.batchIndex, this.tmpMat4B);
             } else {
               entry.instancedMesh.setMatrixAt(slot.batchIndex, this.zeroScaleMatrix);
@@ -4061,12 +4420,33 @@ export class WorldRenderer {
         }
       }
 
+      // Leave a realistic cut 3D wooden tree stump + felled logs when a tree is chopped down!
+      if (isTree && r.depleted && fogState >= 1) {
+        if (!this.resourceStumps.has(r.id)) {
+          const stump = createTreeStumpVisual(r.kind === 'tree_bamboo');
+          stump.position.set(r.x, r.y, r.z);
+          stump.rotation.y = r.rotation;
+          stump.scale.setScalar(clamp(r.scale, 0.72, 1.2));
+          this.stumpsGroup.add(stump);
+          this.resourceStumps.set(r.id, stump);
+        }
+      }
+
       if (isFalling && fogState >= 1) {
         this.seenFallingIds.add(r.id);
         const falling = this.acquireFallingTree(r);
         const p = Math.min(1, r.fallProgress);
-        falling.modelRoot.rotation.z = p * p * Math.PI * 0.46;
-        falling.modelRoot.position.y = p > 0.72 ? -(p - 0.72) * 1.4 : 0;
+        // Realistic accelerating gravity fall with subtle ground impact bounce at p = 0.82
+        let angleFrac: number;
+        if (p < 0.82) {
+          const u = p / 0.82;
+          angleFrac = u * u * u;
+        } else {
+          const b = (p - 0.82) / 0.18;
+          angleFrac = 1.0 - Math.sin(b * Math.PI) * 0.055 * (1 - b);
+        }
+        falling.modelRoot.rotation.z = angleFrac * Math.PI * 0.48;
+        falling.modelRoot.position.y = p > 0.84 ? -(p - 0.84) * 1.15 : 0;
       }
     }
 
@@ -4075,6 +4455,31 @@ export class WorldRenderer {
         falling.group.visible = false;
         falling.resourceId = null;
         this.fallingTreeActive.delete(id);
+      }
+    }
+  }
+
+  private syncTreasures(treasures: TreasureEntity[], fog: FogLike | null): void {
+    const seen = new Set<number>();
+    for (let i = 0; i < treasures.length; i++) {
+      const tr = treasures[i]!;
+      seen.add(tr.id);
+      let vis = this.treasureVisuals.get(tr.id);
+      if (!vis) {
+        vis = createTreasureShrineVisual(tr);
+        this.treasureVisuals.set(tr.id, vis);
+        this.treasuresGroup.add(vis.group);
+      }
+      const fogState = this.sampleFogState(fog, tr.x, tr.z);
+      vis.group.visible = fogState >= 1;
+      if (vis.group.visible) {
+        animateTreasureShrine(vis, tr.claimed, this.elapsedSeconds);
+      }
+    }
+    for (const [id, vis] of this.treasureVisuals.entries()) {
+      if (!seen.has(id)) {
+        this.treasuresGroup.remove(vis.group);
+        this.treasureVisuals.delete(id);
       }
     }
   }
@@ -4133,10 +4538,31 @@ export class WorldRenderer {
       this.updateAnimalAnim(vis, a.animState);
       if (inFrustum) {
         const distSq = camPos.distanceToSquared(this.tmpVec3);
-        vis.pendingAnimationDt += dt;
-        if (distSq <= 58 * 58 || ((this.frameCounter + vis.id) & 1) === 0) {
-          vis.mixer.update(vis.pendingAnimationDt);
-          vis.pendingAnimationDt = 0;
+        if (vis.mythRig) {
+          animateMythGuardian(vis.mythRig, a.animState, this.elapsedSeconds, a.id);
+          if (a.hitFlashTimer && a.hitFlashTimer > 0) {
+            const punch = 1 + (a.hitFlashTimer / 0.18) * 0.12;
+            vis.modelRoot.scale.setScalar(punch);
+          } else {
+            vis.modelRoot.scale.setScalar(1);
+          }
+          if (vis.hpBarGroup && vis.hpFill && vis.hpFillMat) {
+            const showHp = !a.dead && a.hp < a.maxHp;
+            vis.hpBarGroup.visible = showHp;
+            if (showHp) {
+              vis.hpBarGroup.quaternion.copy(cam.quaternion);
+              const ratio = Math.max(0.01, Math.min(1, a.hp / Math.max(1, a.maxHp)));
+              vis.hpFill.scale.x = ratio;
+              vis.hpFill.position.x = -(1 - ratio) * 0.54;
+              vis.hpFillMat.color.setHex(0xe85238);
+            }
+          }
+        } else if (vis.mixer) {
+          vis.pendingAnimationDt += dt;
+          if (distSq <= 58 * 58 || ((this.frameCounter + vis.id) & 1) === 0) {
+            vis.mixer.update(vis.pendingAnimationDt);
+            vis.pendingAnimationDt = 0;
+          }
         }
 
         // Sacred Amaterasu White Wolf Aura: rotating golden sun-disc halo + gentle sakura/gold sparkles
@@ -4170,7 +4596,7 @@ export class WorldRenderer {
     for (const [id, vis] of this.animalVisuals.entries()) {
       if (!this.seenAnimalIds.has(id)) {
         this.animalsGroup.remove(vis.group);
-        vis.mixer.stopAllAction();
+        vis.mixer?.stopAllAction();
         if (vis.sunDiscHalo) {
           vis.sunDiscHalo.traverse((o) => {
             const m = o as THREE.Mesh;
@@ -4228,9 +4654,53 @@ export class WorldRenderer {
   }
 
   private createAnimalVisual(a: AnimalEntity): AnimalVisual {
-    const path = ANIMAL_MODEL_PATHS[a.kind];
-    const cloned = this.assetManager.cloneAnimatedModel(path, a.team);
     const group = new THREE.Group();
+    group.position.set(a.x, a.y, a.z);
+
+    if (a.isMythic || a.kind === 'oni' || a.kind === 'tengu' || a.kind === 'kitsune' || a.kind === 'kappa') {
+      const mythRig = createMythGuardianVisual(a.kind as MythGuardianKind);
+      const modelRoot = mythRig.root;
+      modelRoot.rotation.y = a.rotation;
+      this.assetManager.attachMangaOutlines(modelRoot, 1.09, false);
+      if (!this.outlinesEnabled) {
+        modelRoot.traverse((obj) => {
+          if (obj.userData?.isMangaOutline) obj.visible = false;
+        });
+      }
+      group.add(modelRoot);
+
+      const barH = a.kind === 'oni' ? 2.85 : a.kind === 'tengu' ? 2.65 : 1.95;
+      const { hpBarGroup, hpFill, hpFillMat } = this.createHpBar(barH);
+      group.add(hpBarGroup);
+
+      this.tagPickable(group, 'animal', a.id);
+
+      return {
+        id: a.id,
+        kind: a.kind,
+        team: a.team,
+        group,
+        modelRoot,
+        mixer: null,
+        actions: new Map(),
+        activeAction: null,
+        currentState: a.animState,
+        pendingAnimationDt: 0,
+        sunDiscHalo: null,
+        mythRig,
+        hpBarGroup,
+        hpFill,
+        hpFillMat,
+        sparkleTimer: 0,
+        x: a.x,
+        y: a.y,
+        z: a.z,
+        rotation: a.rotation,
+      };
+    }
+
+    const path = ANIMAL_MODEL_PATHS[a.kind] ?? 'models/animal_fox.glb';
+    const cloned = this.assetManager.cloneAnimatedModel(path, a.team);
     const modelRoot = cloned.scene;
     if (!this.outlinesEnabled) {
       modelRoot.traverse((obj) => {
@@ -4238,7 +4708,6 @@ export class WorldRenderer {
       });
     }
     modelRoot.rotation.y = a.rotation;
-    group.position.set(a.x, a.y, a.z);
     group.add(modelRoot);
 
     let sunDiscHalo: THREE.Group | null = null;
@@ -4278,6 +4747,7 @@ export class WorldRenderer {
     if (vis.currentState === nextState) return;
     vis.currentState = nextState;
 
+    if (!vis.mixer) return;
     const nextAction = vis.actions.get(nextState);
     if (!nextAction) return;
 
@@ -4311,6 +4781,7 @@ export class WorldRenderer {
     x = 0,
     z = 0,
     valid = true,
+    rotation = 0,
   ): void {
     if (!kind) {
       this.ghostGroup.visible = false;
@@ -4384,7 +4855,72 @@ export class WorldRenderer {
 
     const y = this.map ? this.map.sampleHeight(x, z) : 0;
     this.ghostGroup.position.set(x, y, z);
+    this.ghostGroup.rotation.y = rotation;
     this.ghostGroup.visible = true;
+  }
+
+  public setWallLineGhost(
+    segments: ReadonlyArray<{ x: number; z: number; rotation: number; valid: boolean }> | null,
+    civ: CivId = 'oda',
+  ): void {
+    if (!segments || segments.length === 0) {
+      this.wallGhostGroup.visible = false;
+      for (let i = 0; i < this.wallGhostPool.length; i++) {
+        this.wallGhostPool[i]!.group.visible = false;
+      }
+      return;
+    }
+
+    this.wallGhostGroup.visible = true;
+    while (this.wallGhostPool.length < segments.length) {
+      const root = this.instantiateBuildingModel(civ, 'wall', null);
+      this.fitBuildingModelToFootprint(root, 'wall');
+      const mats: THREE.MeshStandardMaterial[] = [];
+      root.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh) return;
+        if (m.userData?.isMangaOutline) {
+          m.visible = false;
+          return;
+        }
+        m.castShadow = false;
+        m.receiveShadow = false;
+        const gm = new THREE.MeshStandardMaterial({
+          color: 0x38d968,
+          emissive: 0x1e7a38,
+          emissiveIntensity: 0.45,
+          transparent: true,
+          opacity: 0.58,
+          depthWrite: false,
+          roughness: 0.7,
+        });
+        m.material = gm;
+        mats.push(gm);
+      });
+      const holder = new THREE.Group();
+      holder.add(root);
+      this.wallGhostGroup.add(holder);
+      this.wallGhostPool.push({ group: holder, mats });
+    }
+
+    for (let i = 0; i < this.wallGhostPool.length; i++) {
+      const slot = this.wallGhostPool[i]!;
+      const seg = segments[i];
+      if (!seg) {
+        slot.group.visible = false;
+        continue;
+      }
+      const y = this.map ? this.map.sampleHeight(seg.x, seg.z) : 0;
+      slot.group.position.set(seg.x, y, seg.z);
+      slot.group.rotation.y = seg.rotation;
+      slot.group.visible = true;
+      const col = seg.valid ? 0x38d968 : 0xe5484d;
+      const em = seg.valid ? 0x1e7a38 : 0x821e22;
+      for (const mat of slot.mats) {
+        mat.color.setHex(col);
+        mat.emissive.setHex(em);
+      }
+    }
   }
 
   public screenToWorld(ndcX: number, ndcY: number): { x: number; y: number; z: number } | null {
@@ -4639,7 +5175,7 @@ export class WorldRenderer {
 
     for (const vis of this.animalVisuals.values()) {
       this.animalsGroup.remove(vis.group);
-      vis.mixer.stopAllAction();
+      vis.mixer?.stopAllAction();
       if (vis.sunDiscHalo) {
         vis.sunDiscHalo.traverse((o) => {
           const m = o as THREE.Mesh;

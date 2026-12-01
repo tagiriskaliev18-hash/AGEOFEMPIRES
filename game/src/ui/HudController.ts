@@ -490,6 +490,19 @@ export class HudController {
     this.bannerToast.classList.add(`tone-${tone}`);
     this.bannerToast.hidden = false;
 
+    // Tactile Japanese Hanko vermilion seal stamp on major milestones (Era Up, Treasures, Brush)
+    const hankoEl = document.getElementById('hanko-stamp-fx');
+    const hankoKanji = document.getElementById('hanko-stamp-kanji');
+    if (hankoEl && hankoKanji && (tone === 'gold' || tone === 'spirit')) {
+      hankoKanji.textContent = tone === 'gold' ? '宝' : '神';
+      hankoEl.hidden = true;
+      void hankoEl.offsetWidth;
+      hankoEl.hidden = false;
+      window.setTimeout(() => {
+        hankoEl.hidden = true;
+      }, 2400);
+    }
+
     if (this.toastTimerId !== null) {
       window.clearTimeout(this.toastTimerId);
     }
@@ -1096,21 +1109,41 @@ export class HudController {
       this.sandboxAgeBtns.set(age, btn);
     }
 
-    // 3. All 15 Japanese Buildings (5-column icon grid)
+    // 3. All 15 Japanese Buildings (5-column icon grid with clear functional icons & micro-labels)
+    const SHORT_BLDG_LABELS: Record<BuildingKind, string> = {
+      town_center: 'Усадьба',
+      house: 'Дом +5',
+      mill: 'Амбар',
+      lumber_camp: 'Лес',
+      mining_camp: 'Руда',
+      farm: 'Рис',
+      dojo: 'Додзё',
+      archery: 'Луки',
+      stable: 'Кони',
+      forge: 'Кузня',
+      shrine: 'Храм',
+      market: 'Рынок',
+      watch_tower: 'Башня',
+      wall: 'Стена',
+      castle: 'Замок',
+    };
     this.sandboxBuildingsGrid.innerHTML = '';
     this.sandboxBuildBtns.clear();
     for (const bStats of BUILDING_LIST) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'sandbox-icon-btn';
-      btn.title = `${bStats.name} (${AGE_INFO[bStats.ageReq].roman} ${AGE_INFO[bStats.ageReq].name})`;
+      btn.title = `${bStats.name} (${AGE_INFO[bStats.ageReq].roman}) — ${bStats.description}`;
 
       const img = document.createElement('img');
       img.alt = bStats.name;
       const fb = document.createElement('span');
       fb.className = 'sandbox-icon-fallback';
       this.setImgWithFallback(img, fb, bStats.iconPath, bStats.name.slice(0, 2));
-      btn.append(img, fb);
+      const lbl = document.createElement('span');
+      lbl.className = 'sandbox-icon-label';
+      lbl.textContent = SHORT_BLDG_LABELS[bStats.kind] ?? bStats.name;
+      btn.append(img, fb, lbl);
 
       btn.addEventListener('click', () => {
         this.sound?.unlock();
@@ -1123,7 +1156,19 @@ export class HudController {
       this.sandboxBuildBtns.set(bStats.kind, btn);
     }
 
-    // 4. All 10 Japanese Units (5-column icon grid + team toggle)
+    // 4. All 10 Japanese Units (5-column hand-drawn sketch portrait grid + team toggle)
+    const SHORT_UNIT_LABELS: Record<UnitKind, string> = {
+      villager: 'Рабочий',
+      ashigaru: 'Асигару',
+      samurai: 'Самурай',
+      yumi: 'Юми',
+      cavalry: 'Конница',
+      shinobi: 'Синоби',
+      sohei: 'Сохэй',
+      teppo: 'Тэппо',
+      daimyo: 'Даймё',
+      ozutsu: 'Одзуцу',
+    };
     const teamBtns = this.sandboxTeamToggle.querySelectorAll<HTMLButtonElement>('.sandbox-team-btn');
     teamBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1140,14 +1185,17 @@ export class HudController {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'sandbox-icon-btn';
-      btn.title = `${uStats.name} (${AGE_INFO[uStats.ageReq].roman} ${AGE_INFO[uStats.ageReq].name})`;
+      btn.title = `${uStats.name} (${AGE_INFO[uStats.ageReq].roman}) — ${uStats.description}`;
 
       const img = document.createElement('img');
       img.alt = uStats.name;
       const fb = document.createElement('span');
       fb.className = 'sandbox-icon-fallback';
       this.setImgWithFallback(img, fb, uStats.iconPath, uStats.name.slice(0, 2));
-      btn.append(img, fb);
+      const lbl = document.createElement('span');
+      lbl.className = 'sandbox-icon-label';
+      lbl.textContent = SHORT_UNIT_LABELS[uStats.kind] ?? uStats.name;
+      btn.append(img, fb, lbl);
 
       btn.addEventListener('click', () => {
         this.sound?.unlock();
@@ -1640,6 +1688,10 @@ export class HudController {
         const cls = `era-age-${a}`;
         this.topBar.classList.toggle(cls, a === player.age);
         this.hudAgeBadge.classList.toggle(cls, a === player.age);
+      }
+      const cartoucheEra = document.getElementById('cartouche-era-kanji');
+      if (cartoucheEra) {
+        cartoucheEra.textContent = `${ageInfo.kanji}時代`;
       }
     }
 

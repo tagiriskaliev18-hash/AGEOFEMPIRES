@@ -12,7 +12,7 @@ const DEFAULT_PITCH = 0.77; // ~44 deg
 const DEFAULT_DISTANCE = 44;
 const MIN_DISTANCE = 12;
 const MAX_DISTANCE = 85;
-const MIN_PITCH = 0.42;
+const MIN_PITCH = 0.22;
 const MAX_PITCH = 1.18;
 
 export class CameraController {
@@ -84,7 +84,7 @@ export class CameraController {
     this.edgeScrollEnabled = options.edgeScrollEnabled ?? true;
 
     const aspect = Math.max(1, this.canvas.clientWidth) / Math.max(1, this.canvas.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(28, aspect, 1.0, 650);
+    this.camera = new THREE.PerspectiveCamera(28, aspect, 1.0, 900);
 
     this.currentY = this.getGroundHeight(this.currentX, this.currentZ);
     this.applyCameraTransform(0, 0);

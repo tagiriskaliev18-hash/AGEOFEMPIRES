@@ -610,6 +610,8 @@ export class HudController {
   private resChipStone = document.querySelector('.res-chip[data-res="stone"]') as HTMLElement | null;
   private resPop = this.reqEl('res-pop');
   private resSpirit = this.reqEl('res-spirit');
+  private btnSacredSites = document.getElementById('btn-sacred-sites') as HTMLButtonElement | null;
+  private hudSacredCount = document.getElementById('hud-sacred-count');
   private popChip = document.querySelector('.res-pop') as HTMLElement | null;
   private hudAgeBadge = this.reqEl('hud-age-badge');
   private hudAgeKanji = this.reqEl('hud-age-kanji');
@@ -837,6 +839,8 @@ export class HudController {
   private lastMilitaryCount = -1;
   private lastControlGroupsSig = '';
   private controlGroupHpEls = new Map<number, HTMLElement>();
+  private sacredSiteCycleIndex = 0;
+  private lastSacredSitesSig = '';
   private tacticalAlerts: Array<{
     id: number;
     kind: 'under_attack' | 'age_up' | 'tech' | 'hero' | 'building' | 'treasure';
@@ -1966,6 +1970,7 @@ export class HudController {
     this.hudDirty = false;
 
     this.updateTopBar(snapshot, player);
+    this.updateSacredSitesBadge(snapshot);
     this.updateGlobalQueueBar(snapshot);
     this.updateMilitaryCount(snapshot);
     this.updateKarmaUi(player);
@@ -2308,6 +2313,32 @@ export class HudController {
       this.sound?.playUiClick();
       this.markDirty();
       this.callbacks.onSelectIdleVillager();
+    });
+
+    this.btnSacredSites?.addEventListener('click', () => {
+      const sites =
+        (
+          this.lastSnapshot as {
+            sacredSites?: Array<{
+              id: number;
+              x: number;
+              z: number;
+              ownerTeam: TeamId | null;
+              capturingTeam: TeamId | null;
+              progress: number;
+              contested: boolean;
+            }>;
+          } | null
+        )?.sacredSites ?? [];
+      if (sites.length === 0) return;
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      const idx = this.sacredSiteCycleIndex % sites.length;
+      const site = sites[idx];
+      this.sacredSiteCycleIndex = (idx + 1) % sites.length;
+      if (site) {
+        this.callbacks.onMinimapJump(site.x, site.z);
+      }
     });
 
     this.reqEl('btn-focus-tc').addEventListener('click', () => {
@@ -3975,6 +4006,45 @@ export class HudController {
       this.btnMute.textContent = muted ? 'Без звука' : 'Звук';
       this.btnMute.classList.toggle('is-active', muted);
     }
+  }
+
+  private updateSacredSitesBadge(snapshot: SimSnapshot): void {
+    if (!this.btnSacredSites || !this.hudSacredCount) return;
+    const sacredSites =
+      (
+        snapshot as {
+          sacredSites?: Array<{
+            id: number;
+            x: number;
+            z: number;
+            ownerTeam: TeamId | null;
+            capturingTeam: TeamId | null;
+            progress: number;
+            contested: boolean;
+          }>;
+        }
+      ).sacredSites ?? [];
+    const total = sacredSites.length;
+    let owned = 0;
+    let isContested = false;
+    for (let i = 0; i < total; i++) {
+      const s = sacredSites[i];
+      if (!s) continue;
+      if (s.ownerTeam === this.localTeam) {
+        owned++;
+      }
+      if (s.contested && (s.ownerTeam === this.localTeam || s.capturingTeam === this.localTeam)) {
+        isContested = true;
+      }
+    }
+    const sig = `${owned}/${total}|${isContested ? 1 : 0}`;
+    if (sig === this.lastSacredSitesSig) return;
+    this.lastSacredSitesSig = sig;
+
+    this.btnSacredSites.hidden = total === 0;
+    this.btnSacredSites.classList.toggle('has-owned', owned > 0);
+    this.btnSacredSites.classList.toggle('is-contested', isContested);
+    this.hudSacredCount.textContent = `${owned}/${total}`;
   }
 
   private updateSelectionPanel(

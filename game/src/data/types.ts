@@ -713,7 +713,20 @@ export type SimEventType =
   | 'demon_ondeko_dance'
   | 'demon_ondeko_spin'
   | 'demon_suuiba_leap'
-  | 'demon_suuiba_blood_nova';
+  | 'demon_suuiba_blood_nova'
+  | 'sacred_site_captured';
+
+export interface SacredSiteEntity {
+  id: number;
+  x: number;
+  z: number;
+  name: string;
+  ownerTeam: PlayableTeamId | null;
+  capturingTeam: PlayableTeamId | null;
+  progress: number; // 0..1
+  contested: boolean;
+  radius: number;
+}
 
 export interface SimEvent {
   type: SimEventType;
@@ -868,6 +881,7 @@ export interface SimSnapshot {
   resources: ResourceNode[];
   animals: AnimalEntity[];
   treasures: TreasureEntity[];
+  sacredSites?: SacredSiteEntity[];
   projectiles: ProjectileEntity[];
   lavaFissures: LavaFissureEntity[];
   solarSuns: SolarSunEntity[];

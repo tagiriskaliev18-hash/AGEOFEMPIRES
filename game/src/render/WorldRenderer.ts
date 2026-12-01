@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BUILDINGS } from '../data/buildings.ts';
-import { BRUSH_POWERS, getBuildingModelPath } from '../data/civs.ts';
+import { BRUSH_POWERS, TEAM_COLORS, getBuildingModelPath } from '../data/civs.ts';
 import { JapaneseBuildings } from './JapaneseBuildings.ts';
 import type {
   Age,
@@ -144,16 +144,12 @@ interface UnitVisual {
   appliedEra: Age;
   villagerGear: VillagerEraGearState | null;
   siegeCrew?: SiegeCrewMember[];
-  selectionRing: THREE.Mesh;
   baseRingScale: number;
-  selectionCrest: THREE.Mesh;
+  barHeight: number;
   crestBaseY: number;
   outlineEntries: EntityOutlineEntry[];
   highlightState: OutlineHighlightMode | null;
   outlineLodVisible: boolean;
-  hpBarGroup: THREE.Group;
-  hpFill: THREE.Mesh;
-  hpFillMat: THREE.MeshBasicMaterial;
   x: number;
   y: number;
   z: number;
@@ -427,9 +423,41 @@ const ANIMAL_ANIM_FALLBACKS: Record<AnimalAnimState, AnimalAnimState[]> = {
 };
 
 const MAX_CONTACT_SHADOWS = 512;
+const MAX_UNIT_OVERLAYS = 512;
+const MAX_FORMATION_SLOTS = 96;
+const MAX_FORMATION_LINE_POINTS = 128;
 const SHADOW_FRUSTUM_HALF = 56;
 const SAKURA_PETAL_COUNT = 240;
 const SAKURA_BOX_SPAN = 76;
+
+interface SacredSiteSnapshotItem {
+  id: number;
+  x: number;
+  z: number;
+  name: string;
+  ownerTeam: TeamId | null;
+  capturingTeam: TeamId | null;
+  progress: number;
+  contested: boolean;
+  radius: number;
+}
+
+interface SacredSiteVisual {
+  id: number;
+  radius: number;
+  orbBaseY: number;
+  group: THREE.Group;
+  outerRing: THREE.Mesh;
+  outerRingMat: THREE.MeshBasicMaterial;
+  progressRing: THREE.Mesh;
+  progressRingMat: THREE.MeshBasicMaterial;
+  orbMesh: THREE.Mesh;
+  orbMat: THREE.MeshStandardMaterial;
+  orbHalo: THREE.Mesh;
+  orbHaloMat: THREE.MeshBasicMaterial;
+  toriiMats: THREE.MeshStandardMaterial[];
+  disposables: Array<{ dispose: () => void }>;
+}
 
 function isTreeResourceKind(kind: ResourceNode['kind']): kind is TreeResourceKind {
   return (
@@ -1543,6 +1571,31 @@ export class WorldRenderer {
   private readonly hoverEnsoTex: THREE.CanvasTexture;
   private readonly buildingBracketsTex: THREE.CanvasTexture;
   private readonly selectionCrestTex: THREE.CanvasTexture;
+
+  // GPU Instanced World-Space Unit Overlays (4 shared draw calls for up to 512 units)
+  private readonly unitSelRingMat: THREE.MeshBasicMaterial;
+  private readonly unitSelRingInstanced: THREE.InstancedMesh;
+  private readonly unitSelCrestMat: THREE.MeshBasicMaterial;
+  private readonly unitSelCrestInstanced: THREE.InstancedMesh;
+  private readonly unitHpBgInstanced: THREE.InstancedMesh;
+  private readonly unitHpFillMat: THREE.MeshBasicMaterial;
+  private readonly unitHpFillInstanced: THREE.InstancedMesh;
+
+  // BAR Custom Drag-Line 3D Formation Preview (zero-GC pre-allocated buffers)
+  private readonly formationPreviewGroup = new THREE.Group();
+  private readonly formationLineBuffer = new Float32Array(MAX_FORMATION_LINE_POINTS * 3);
+  private readonly formationLineGeo: THREE.BufferGeometry;
+  private readonly formationLineMat: THREE.LineBasicMaterial;
+  private readonly formationLine: THREE.Line;
+  private readonly formationSlotGeo: THREE.RingGeometry;
+  private readonly formationSlotMat: THREE.MeshBasicMaterial;
+  private readonly formationSlotMesh: THREE.InstancedMesh;
+
+  // 3D Contestable Torii Sacred Sites
+  private readonly sacredSitesGroup = new THREE.Group();
+  private readonly sacredSiteVisuals = new Map<number, SacredSiteVisual>();
+  private readonly seenSacredSiteIds = new Set<number>();
+
   private hoveredTarget: HoverTarget | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndcVec = new THREE.Vector2();
@@ -1554,6 +1607,8 @@ export class WorldRenderer {
   private readonly cullSphere = new THREE.Sphere();
   private readonly tmpVec3 = new THREE.Vector3();
   private readonly tmpVec3B = new THREE.Vector3();
+  private readonly tmpVec3C = new THREE.Vector3();
+  private readonly tmpVec3D = new THREE.Vector3();
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpMat4B = new THREE.Matrix4();
   private readonly tmpQuat = new THREE.Quaternion();
@@ -1994,12 +2049,162 @@ export class WorldRenderer {
     this.waypointRibbonGroup.visible = false;
     this.waypointRibbonGroup.renderOrder = 6;
 
+    // GPU Instanced World-Space Unit Overlays (4 shared batches)
+    this.unitSelRingMat = new THREE.MeshBasicMaterial({
+      map: this.selectedEnsoTex,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      color: 0xffffff,
+    });
+    this.unitSelRingInstanced = new THREE.InstancedMesh(
+      this.ensoPlaneGeo,
+      this.unitSelRingMat,
+      MAX_UNIT_OVERLAYS,
+    );
+    this.unitSelRingInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.unitSelRingInstanced.setColorAt(0, this.tmpColor.setHex(0xffe266));
+    if (this.unitSelRingInstanced.instanceColor) {
+      this.unitSelRingInstanced.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      this.unitSelRingInstanced.instanceColor.needsUpdate = true;
+    }
+    this.unitSelRingInstanced.castShadow = false;
+    this.unitSelRingInstanced.receiveShadow = false;
+    this.unitSelRingInstanced.frustumCulled = false;
+    this.unitSelRingInstanced.renderOrder = 5;
+    this.unitSelRingInstanced.raycast = NOOP_INDICATOR_RAYCAST;
+    this.unitSelRingInstanced.count = 0;
+
+    this.unitSelCrestMat = new THREE.MeshBasicMaterial({
+      map: this.selectionCrestTex,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      color: 0xffffff,
+    });
+    this.unitSelCrestInstanced = new THREE.InstancedMesh(
+      this.crestGeo,
+      this.unitSelCrestMat,
+      MAX_UNIT_OVERLAYS,
+    );
+    this.unitSelCrestInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.unitSelCrestInstanced.setColorAt(0, this.tmpColor.setHex(0xffdf59));
+    if (this.unitSelCrestInstanced.instanceColor) {
+      this.unitSelCrestInstanced.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      this.unitSelCrestInstanced.instanceColor.needsUpdate = true;
+    }
+    this.unitSelCrestInstanced.castShadow = false;
+    this.unitSelCrestInstanced.receiveShadow = false;
+    this.unitSelCrestInstanced.frustumCulled = false;
+    this.unitSelCrestInstanced.renderOrder = 7;
+    this.unitSelCrestInstanced.raycast = NOOP_INDICATOR_RAYCAST;
+    this.unitSelCrestInstanced.count = 0;
+
+    this.unitHpBgInstanced = new THREE.InstancedMesh(
+      this.hpBgGeo,
+      this.hpBgMat,
+      MAX_UNIT_OVERLAYS,
+    );
+    this.unitHpBgInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.unitHpBgInstanced.castShadow = false;
+    this.unitHpBgInstanced.receiveShadow = false;
+    this.unitHpBgInstanced.frustumCulled = false;
+    this.unitHpBgInstanced.renderOrder = 6;
+    this.unitHpBgInstanced.raycast = NOOP_INDICATOR_RAYCAST;
+    this.unitHpBgInstanced.count = 0;
+
+    this.unitHpFillMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      opacity: 0.97,
+    });
+    this.unitHpFillInstanced = new THREE.InstancedMesh(
+      this.hpFillGeo,
+      this.unitHpFillMat,
+      MAX_UNIT_OVERLAYS,
+    );
+    this.unitHpFillInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.unitHpFillInstanced.setColorAt(0, this.tmpColor.setHex(0x4ee875));
+    if (this.unitHpFillInstanced.instanceColor) {
+      this.unitHpFillInstanced.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      this.unitHpFillInstanced.instanceColor.needsUpdate = true;
+    }
+    this.unitHpFillInstanced.castShadow = false;
+    this.unitHpFillInstanced.receiveShadow = false;
+    this.unitHpFillInstanced.frustumCulled = false;
+    this.unitHpFillInstanced.renderOrder = 7;
+    this.unitHpFillInstanced.raycast = NOOP_INDICATOR_RAYCAST;
+    this.unitHpFillInstanced.count = 0;
+
+    // BAR Custom Drag-Line 3D Formation Preview
+    this.formationLineGeo = new THREE.BufferGeometry();
+    const formationPosAttr = new THREE.BufferAttribute(this.formationLineBuffer, 3);
+    formationPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.formationLineGeo.setAttribute('position', formationPosAttr);
+    this.formationLineGeo.setDrawRange(0, 0);
+
+    this.formationLineMat = new THREE.LineBasicMaterial({
+      color: 0xffe066,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    this.formationLine = new THREE.Line(this.formationLineGeo, this.formationLineMat);
+    this.formationLine.frustumCulled = false;
+    this.formationLine.renderOrder = 7;
+    this.formationLine.raycast = NOOP_INDICATOR_RAYCAST;
+
+    this.formationSlotGeo = new THREE.RingGeometry(0.42, 0.62, 20);
+    this.formationSlotGeo.rotateX(-Math.PI / 2);
+    this.formationSlotMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.formationSlotMesh = new THREE.InstancedMesh(
+      this.formationSlotGeo,
+      this.formationSlotMat,
+      MAX_FORMATION_SLOTS,
+    );
+    this.formationSlotMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.formationSlotMesh.setColorAt(0, this.tmpColor.setHex(0x52f2a0));
+    if (this.formationSlotMesh.instanceColor) {
+      this.formationSlotMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      this.formationSlotMesh.instanceColor.needsUpdate = true;
+    }
+    this.formationSlotMesh.castShadow = false;
+    this.formationSlotMesh.receiveShadow = false;
+    this.formationSlotMesh.frustumCulled = false;
+    this.formationSlotMesh.renderOrder = 7;
+    this.formationSlotMesh.raycast = NOOP_INDICATOR_RAYCAST;
+    this.formationSlotMesh.count = 0;
+
+    this.formationPreviewGroup.add(this.formationLine, this.formationSlotMesh);
+    this.formationPreviewGroup.visible = false;
+    this.formationPreviewGroup.renderOrder = 7;
+    this.formationPreviewGroup.raycast = NOOP_INDICATOR_RAYCAST;
+
     this.ghostGroup.visible = false;
     this.wallGhostGroup.visible = false;
     this.scene.add(
       this.decorGroup,
+      this.sacredSitesGroup,
       this.contactShadowMesh,
       this.unitsGroup,
+      this.unitSelRingInstanced,
+      this.unitHpBgInstanced,
+      this.unitHpFillInstanced,
+      this.unitSelCrestInstanced,
       this.buildingsGroup,
       this.resourcesGroup,
       this.resourceHighlightGroup,
@@ -2010,6 +2215,7 @@ export class WorldRenderer {
       this.sakuraPetalMesh,
       this.vfx.group,
       this.waypointRibbonGroup,
+      this.formationPreviewGroup,
       this.brushTargetGroup,
       this.heroSkillPreviewGroup,
       this.ghostGroup,
@@ -4056,6 +4262,67 @@ export class WorldRenderer {
     }
   }
 
+  public setFormationDragPreview(
+    slots: Array<{ x: number; z: number; role?: 'front' | 'back' }> | null,
+    polyline?: Array<{ x: number; z: number }>,
+  ): void {
+    if (!slots || slots.length === 0) {
+      this.formationPreviewGroup.visible = false;
+      this.formationSlotMesh.count = 0;
+      this.formationLineGeo.setDrawRange(0, 0);
+      return;
+    }
+
+    this.formationPreviewGroup.visible = true;
+    const map = this.map;
+
+    if (polyline && polyline.length >= 2) {
+      const lineCount = Math.min(polyline.length, MAX_FORMATION_LINE_POINTS);
+      for (let i = 0; i < lineCount; i++) {
+        const pt = polyline[i]!;
+        const py = (map ? map.sampleHeight(pt.x, pt.z) : 0) + 0.18;
+        const base = i * 3;
+        this.formationLineBuffer[base] = pt.x;
+        this.formationLineBuffer[base + 1] = py;
+        this.formationLineBuffer[base + 2] = pt.z;
+      }
+      this.formationLineGeo.setDrawRange(0, lineCount);
+      (this.formationLineGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      this.formationLine.visible = true;
+    } else {
+      this.formationLineGeo.setDrawRange(0, 0);
+      this.formationLine.visible = false;
+    }
+
+    const slotCount = Math.min(slots.length, MAX_FORMATION_SLOTS);
+    this.tmpQuat.identity();
+    this.tmpScale.setScalar(1);
+    for (let i = 0; i < slotCount; i++) {
+      const slot = slots[i]!;
+      const sy = (map ? map.sampleHeight(slot.x, slot.z) : 0) + 0.16;
+      this.tmpVec3.set(slot.x, sy, slot.z);
+      this.tmpMat4.compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
+      this.formationSlotMesh.setMatrixAt(i, this.tmpMat4);
+
+      if (slot.role === 'back') {
+        this.tmpColor.setHex(0x4edbff);
+      } else if (slot.role === 'front') {
+        this.tmpColor.setHex(0x52f2a0);
+      } else {
+        this.tmpColor.setHex(0xffdf66);
+      }
+      this.formationSlotMesh.setColorAt(i, this.tmpColor);
+    }
+
+    this.formationSlotMesh.count = slotCount;
+    if (slotCount > 0) {
+      this.formationSlotMesh.instanceMatrix.needsUpdate = true;
+      if (this.formationSlotMesh.instanceColor) {
+        this.formationSlotMesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
   public render(
     dt: number,
     snapshot: SimSnapshot | null,
@@ -4162,6 +4429,10 @@ export class WorldRenderer {
       this.syncResources(clampedDt, snapshot.resources, fog);
       this.syncResourceHighlights(fog);
       this.syncTreasures(snapshot.treasures ?? [], fog);
+      this.syncSacredSites(
+        (snapshot as { sacredSites?: SacredSiteSnapshotItem[] }).sacredSites ?? [],
+        fog,
+      );
       this.syncQuestVisuals(snapshot, fog);
       shadowCount = this.syncAnimals(
         clampedDt,
@@ -4180,6 +4451,11 @@ export class WorldRenderer {
       this.activeVillagerResourceIds.clear();
       this.hideAllResourceHighlights();
       this.waypointRibbonGroup.visible = false;
+      this.unitSelRingInstanced.count = 0;
+      this.unitSelCrestInstanced.count = 0;
+      this.unitHpBgInstanced.count = 0;
+      this.unitHpFillInstanced.count = 0;
+      this.contactShadowMesh.count = 0;
     }
 
     this.vfx.update(clampedDt, snapshot, (x, z) => this.sampleFogState(fog, x, z) === 2);
@@ -4340,6 +4616,12 @@ export class WorldRenderer {
     const lead = clamp(simAlpha, 0, 1.25) * syncIntervalSec;
     const cam = this.cameraController.camera;
     const camPos = cam.position;
+    const camQuat = cam.quaternion;
+    this.tmpVec3C.set(1, 0, 0).applyQuaternion(camQuat);
+    this.tmpVec3D.set(0, 0, 1).applyQuaternion(camQuat);
+    let selRingCount = 0;
+    let selCrestCount = 0;
+    let hpCount = 0;
 
     for (let i = 0; i < units.length; i++) {
       const u = units[i]!;
@@ -4473,9 +4755,6 @@ export class WorldRenderer {
         vis.pendingAnimationDt = 0;
         vis.prevYaw = vis.rotation;
         vis.prevAlt = vis.flightAlt;
-        vis.hpBarGroup.visible = false;
-        vis.selectionRing.visible = false;
-        vis.selectionCrest.visible = false;
         continue;
       }
 
@@ -4658,8 +4937,8 @@ export class WorldRenderer {
             (Math.sin(t * 2.5 + u.id) * 0.14 + Math.sin(t * 5.3 + u.id * 1.7) * 0.045) * hoverBlend;
           vis.modelRoot.position.y = vis.flightAlt + hoverBob;
         }
-        vis.hpBarGroup.position.y = (u.kind === 'kansai_dragon' ? 3.25 : isDismountedShiro ? 2.55 : 3.65) + Math.max(0, vis.flightAlt);
-        vis.selectionCrest.position.y = vis.hpBarGroup.position.y + 0.14;
+        vis.barHeight = (u.kind === 'kansai_dragon' ? 3.25 : isDismountedShiro ? 2.55 : 3.65) + Math.max(0, vis.flightAlt);
+        vis.crestBaseY = vis.barHeight + 0.14;
       }
 
       // REALISTIC OZUTSU SIEGE CANNON 3-PHASE ARTILLERY RECOIL & ROLL-BACK ANIMATION!
@@ -4750,9 +5029,6 @@ export class WorldRenderer {
             // Helpless soldier flailing & kicking wildly in Demon Onijutsu's grip!
             vis.modelRoot.rotation.z = Math.sin(this.elapsedSeconds * 28 + u.id) * 0.45;
             vis.modelRoot.rotation.x = 0.62 + Math.cos(this.elapsedSeconds * 22 + u.id) * 0.18;
-            vis.hpBarGroup.visible = false;
-            vis.selectionRing.visible = false;
-            vis.selectionCrest.visible = false;
           }
         }
       } else if (isEmerging) {
@@ -5285,91 +5561,158 @@ export class WorldRenderer {
         this.contactShadowMesh.setMatrixAt(shadowCursor++, this.tmpMat4);
       }
 
-      // Hand-painted Calligraphic Ensō selection & hover seal
-      const showRing = alive && (u.selected || isHovered);
-      vis.selectionRing.visible = showRing;
-      if (showRing) {
-        const ringMat = vis.selectionRing.material as THREE.MeshBasicMaterial;
+      // GPU Instanced Calligraphic Ensō selection & hover seal
+      const showRing = alive && !isDevoured && (u.selected || isHovered);
+      if (showRing && selRingCount < MAX_UNIT_OVERLAYS) {
+        let ringScale: number;
+        let ringYaw: number;
         if (u.selected) {
-          if (ringMat.map !== this.selectedEnsoTex) {
-            ringMat.map = this.selectedEnsoTex;
-          }
           if (u.possessedByTeam != null) {
-            ringMat.color.setHex(0x9b1dff);
+            this.tmpColor.setHex(0x9b1dff);
           } else if (u.team === this.localTeam) {
-            const jadeMix = 0.16 + 0.14 * Math.sin(this.elapsedSeconds * 3.0 + vis.id * 0.5);
-            this.tmpColor.copy(ALLY_GOLD_COLOR).lerp(ALLY_JADE_COLOR, jadeMix);
-            ringMat.color.copy(this.tmpColor);
+            const jadeMix = 0.14 + 0.12 * Math.sin(this.elapsedSeconds * 3.0 + vis.id * 0.5);
+            this.tmpColor.setHex(0xffe266).lerp(ALLY_JADE_COLOR, jadeMix);
           } else if (u.team === 5) {
-            ringMat.color.setHex(0x47f0d6);
+            this.tmpColor.setHex(0x47f0d6);
           } else if (u.team === 7) {
-            ringMat.color.setHex(0xffd95a);
+            this.tmpColor.setHex(0xffd95a);
           } else if ((u.team as number) === 8) {
-            ringMat.color.setHex(0xd8bc82);
+            this.tmpColor.setHex(0xd8bc82);
           } else {
-            ringMat.color.setHex(0xff4738);
+            this.tmpColor.setHex(0xff4738);
           }
-          ringMat.opacity = 0.94;
           const pulse = 1.0 + 0.035 * Math.sin(this.elapsedSeconds * 4.0 + vis.id * 0.7);
-          vis.selectionRing.rotation.y = this.elapsedSeconds * 0.55 + vis.id * 0.6;
-          vis.selectionRing.scale.setScalar(vis.baseRingScale * pulse);
+          ringYaw = this.elapsedSeconds * 0.55 + vis.id * 0.6;
+          ringScale = vis.baseRingScale * pulse;
         } else {
-          if (ringMat.map !== this.hoverEnsoTex) {
-            ringMat.map = this.hoverEnsoTex;
-          }
-          ringMat.color.setHex(
+          this.tmpColor.setHex(
             u.team === this.localTeam
-              ? 0xfff2c2
+              ? 0x6bf0ff
               : u.team === 5
                 ? 0x62f5e2
                 : u.team === 7
                   ? 0xffe478
                   : (u.team as number) === 8
                     ? 0xd8bc82
-                    : 0xff664d,
+                    : 0xff5252,
           );
-          ringMat.opacity = u.team === this.localTeam ? 0.62 : 0.72;
           const hoverPulse = 1.02 + 0.02 * Math.sin(this.elapsedSeconds * 4.0);
-          vis.selectionRing.rotation.y = this.elapsedSeconds * 0.35 + vis.id * 0.6;
-          vis.selectionRing.scale.setScalar(vis.baseRingScale * hoverPulse);
+          ringYaw = this.elapsedSeconds * 0.35 + vis.id * 0.6;
+          ringScale = vis.baseRingScale * hoverPulse;
         }
+        this.tmpEuler.set(0, ringYaw, 0);
+        this.tmpQuat.setFromEuler(this.tmpEuler);
+        this.tmpScale.setScalar(ringScale);
+        this.tmpVec3B.set(vis.x, vis.y + 0.06, vis.z);
+        this.tmpMat4.compose(this.tmpVec3B, this.tmpQuat, this.tmpScale);
+        this.unitSelRingInstanced.setMatrixAt(selRingCount, this.tmpMat4);
+        this.unitSelRingInstanced.setColorAt(selRingCount, this.tmpColor);
+        selRingCount++;
       }
 
-      const showHp = alive && (u.selected || u.hp < u.maxHp);
-      vis.hpBarGroup.visible = showHp;
-      if (showHp) {
-        vis.hpBarGroup.quaternion.copy(cam.quaternion);
+      // GPU Instanced World-Space HP Bar (frame + left-aligned drain fill)
+      const showHp = alive && !isDevoured && (u.selected || isHovered || u.hp < u.maxHp - 0.5);
+      if (showHp && hpCount < MAX_UNIT_OVERLAYS) {
         const ratio = Math.max(0.01, Math.min(1, u.hp / Math.max(1, u.maxHp)));
-        vis.hpFill.scale.x = ratio;
-        vis.hpFill.position.x = -(1 - ratio) * 0.54;
-        vis.hpFillMat.color.setHex(
+        const isHeroOrBoss = stats.isAltarHero || u.kind === 'kansai_dragon' || u.kind === 'ozutsu';
+        const barWidthScale = isHeroOrBoss ? 1.22 : 1.0;
+        const barHeightScale = isHeroOrBoss ? 1.15 : 1.0;
+        const barY = vis.y + vis.barHeight;
+
+        this.tmpVec3B.set(vis.x, barY, vis.z);
+        this.tmpScale.set(barWidthScale, barHeightScale, 1);
+        this.tmpMat4.compose(this.tmpVec3B, camQuat, this.tmpScale);
+        this.unitHpBgInstanced.setMatrixAt(hpCount, this.tmpMat4);
+
+        const leftShift = -(1 - ratio) * 0.54 * barWidthScale;
+        this.tmpVec3B
+          .set(vis.x, barY, vis.z)
+          .addScaledVector(this.tmpVec3C, leftShift)
+          .addScaledVector(this.tmpVec3D, 0.005);
+        this.tmpScale.set(ratio * barWidthScale, barHeightScale, 1);
+        this.tmpMat4.compose(this.tmpVec3B, camQuat, this.tmpScale);
+        this.unitHpFillInstanced.setMatrixAt(hpCount, this.tmpMat4);
+
+        this.tmpColor.setHex(
           u.team === this.localTeam
-            ? ratio > 0.35
-              ? 0x45d963
-              : 0xf0ad3c
+            ? ratio > 0.6
+              ? 0x4ee875
+              : ratio > 0.3
+                ? 0xf6c445
+                : 0xff4448
             : u.team === 5
               ? 0x47f0d6
               : u.team === 7
                 ? 0xffd95a
                 : (u.team as number) === 8
                   ? 0xd8bc82
-                  : 0xe04545,
+                  : 0xf04848,
         );
+        this.unitHpFillInstanced.setColorAt(hpCount, this.tmpColor);
+        hpCount++;
       }
 
-      // Floating golden diamond / Kamon ink crest indicator above selected units
-      const showCrest = alive && u.selected;
-      vis.selectionCrest.visible = showCrest;
-      if (showCrest) {
-        vis.selectionCrest.quaternion.copy(cam.quaternion);
+      // GPU Instanced Floating Golden Diamond / Kamon Ink Crest Indicator
+      const showCrest = alive && !isDevoured && (u.selected || isHovered);
+      if (showCrest && selCrestCount < MAX_UNIT_OVERLAYS) {
         const bob = Math.sin(this.elapsedSeconds * 3.6 + vis.id * 0.9) * 0.07;
-        vis.selectionCrest.position.y = vis.crestBaseY + (showHp ? 0.32 : 0.05) + bob;
-        const crestScale = 1.0 + 0.06 * Math.sin(this.elapsedSeconds * 4.0 + vis.id);
-        vis.selectionCrest.scale.setScalar(crestScale);
-        const crestMat = vis.selectionCrest.material as THREE.MeshBasicMaterial;
-        crestMat.color.setHex(
-          u.team === this.localTeam ? 0xffdf59 : u.team === 5 ? 0x47f0d6 : (u.team as number) === 8 ? 0xd8bc82 : 0xff4738,
+        const crestY = vis.y + vis.crestBaseY + (showHp ? 0.32 : 0.05) + bob;
+        const crestScale = u.selected
+          ? 1.0 + 0.06 * Math.sin(this.elapsedSeconds * 4.0 + vis.id)
+          : 0.78;
+        this.tmpVec3B.set(vis.x, crestY, vis.z);
+        this.tmpScale.setScalar(crestScale);
+        this.tmpMat4.compose(this.tmpVec3B, camQuat, this.tmpScale);
+        this.unitSelCrestInstanced.setMatrixAt(selCrestCount, this.tmpMat4);
+        this.tmpColor.setHex(
+          u.selected
+            ? u.team === this.localTeam
+              ? 0xffdf59
+              : u.team === 5
+                ? 0x47f0d6
+                : u.team === 7
+                  ? 0xffd95a
+                  : (u.team as number) === 8
+                    ? 0xd8bc82
+                    : 0xff4738
+            : u.team === this.localTeam
+              ? 0x6bf0ff
+              : u.team === 5
+                ? 0x62f5e2
+                : u.team === 7
+                  ? 0xffe478
+                  : (u.team as number) === 8
+                    ? 0xd8bc82
+                    : 0xff5252,
         );
+        this.unitSelCrestInstanced.setColorAt(selCrestCount, this.tmpColor);
+        selCrestCount++;
+      }
+    }
+
+    this.unitSelRingInstanced.count = selRingCount;
+    if (selRingCount > 0) {
+      this.unitSelRingInstanced.instanceMatrix.needsUpdate = true;
+      if (this.unitSelRingInstanced.instanceColor) {
+        this.unitSelRingInstanced.instanceColor.needsUpdate = true;
+      }
+    }
+
+    this.unitHpBgInstanced.count = hpCount;
+    this.unitHpFillInstanced.count = hpCount;
+    if (hpCount > 0) {
+      this.unitHpBgInstanced.instanceMatrix.needsUpdate = true;
+      this.unitHpFillInstanced.instanceMatrix.needsUpdate = true;
+      if (this.unitHpFillInstanced.instanceColor) {
+        this.unitHpFillInstanced.instanceColor.needsUpdate = true;
+      }
+    }
+
+    this.unitSelCrestInstanced.count = selCrestCount;
+    if (selCrestCount > 0) {
+      this.unitSelCrestInstanced.instanceMatrix.needsUpdate = true;
+      if (this.unitSelCrestInstanced.instanceColor) {
+        this.unitSelCrestInstanced.instanceColor.needsUpdate = true;
       }
     }
 
@@ -5679,25 +6022,6 @@ export class WorldRenderer {
     const actions = this.buildActionMap<UnitAnimState>(mixer, cloned.animations, UNIT_ANIM_FALLBACKS);
 
     const baseRingScale = Math.max(0.62, stats.radius * 1.28);
-    const ringMat = new THREE.MeshBasicMaterial({
-      map: this.selectedEnsoTex,
-      color: u.team === this.localTeam ? 0xffe166 : 0xff4738,
-      transparent: true,
-      opacity: 0.94,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    const selectionRing = new THREE.Mesh(this.ensoPlaneGeo, ringMat);
-    selectionRing.scale.setScalar(baseRingScale);
-    selectionRing.position.y = 0.06;
-    selectionRing.visible = false;
-    selectionRing.renderOrder = 3;
-    selectionRing.castShadow = false;
-    selectionRing.raycast = NOOP_INDICATOR_RAYCAST;
-    group.add(selectionRing);
 
     // Distinctive 3D Clan Regalia for the 5 Exclusive Clan Units & Heroes!
     let dragonRegaliaGroup: THREE.Object3D | undefined;
@@ -5892,25 +6216,7 @@ export class WorldRenderer {
           : stats.kind === 'daimyo' || stats.kind === 'cavalry' || stats.kind === 'takeda_akazonae'
             ? 2.45
             : 2.05;
-    const { hpBarGroup, hpFill, hpFillMat } = this.createHpBar(barHeight);
-    group.add(hpBarGroup);
-
     const crestBaseY = barHeight + 0.14;
-    const crestMat = new THREE.MeshBasicMaterial({
-      map: this.selectionCrestTex,
-      color: u.team === this.localTeam ? 0xffdf59 : 0xff4738,
-      transparent: true,
-      opacity: 0.96,
-      depthTest: false,
-      depthWrite: false,
-    });
-    const selectionCrest = new THREE.Mesh(this.crestGeo, crestMat);
-    selectionCrest.position.y = crestBaseY;
-    selectionCrest.visible = false;
-    selectionCrest.renderOrder = 12;
-    selectionCrest.castShadow = false;
-    selectionCrest.raycast = NOOP_INDICATOR_RAYCAST;
-    group.add(selectionCrest);
 
     group.position.set(u.x, u.y, u.z);
     this.tagPickable(group, 'unit', u.id);
@@ -6008,16 +6314,12 @@ export class WorldRenderer {
       appliedEra: initialEra,
       villagerGear: null,
       siegeCrew,
-      selectionRing,
       baseRingScale,
-      selectionCrest,
+      barHeight,
       crestBaseY,
       outlineEntries,
       highlightState: null,
       outlineLodVisible: this.outlinesEnabled,
-      hpBarGroup,
-      hpFill,
-      hpFillMat,
       x: u.x,
       y: u.y,
       z: u.z,
@@ -8674,9 +8976,6 @@ export class WorldRenderer {
         crew.mixer.uncacheRoot(crew.root);
       }
     }
-    (vis.selectionRing.material as THREE.Material).dispose();
-    (vis.selectionCrest.material as THREE.Material).dispose();
-    vis.hpFillMat.dispose();
     vis.terracottaEyesMat?.dispose();
     if (vis.ownedDisposables) {
       for (let i = 0; i < vis.ownedDisposables.length; i++) {
@@ -8710,12 +9009,20 @@ export class WorldRenderer {
     this.lastShadowBuildingCount = -1;
     this.unitById.clear();
     this.seenTreasureIds.clear();
+    this.seenSacredSiteIds.clear();
     this.resourceCommandFlashes.clear();
     this.buildingCommandFlashes.clear();
     this.activeVillagerResourceIds.clear();
     this.waypointRibbonGroup.visible = false;
     this.ribbonNodesMesh.count = 0;
     this.ribbonLineGeo.setDrawRange(0, 0);
+    this.formationPreviewGroup.visible = false;
+    this.formationSlotMesh.count = 0;
+    this.formationLineGeo.setDrawRange(0, 0);
+    this.unitSelRingInstanced.count = 0;
+    this.unitSelCrestInstanced.count = 0;
+    this.unitHpBgInstanced.count = 0;
+    this.unitHpFillInstanced.count = 0;
 
     for (const vis of this.unitVisuals.values()) {
       this.unitsGroup.remove(vis.group);
@@ -8778,6 +9085,13 @@ export class WorldRenderer {
     this.treasuresGroup.clear();
     this.treasureVisuals.clear();
 
+    for (const vis of this.sacredSiteVisuals.values()) {
+      this.sacredSitesGroup.remove(vis.group);
+      this.disposeSacredSiteVisual(vis);
+    }
+    this.sacredSitesGroup.clear();
+    this.sacredSiteVisuals.clear();
+
     for (const rh of this.runawayHorses) {
       this.unitsGroup.remove(rh.group);
       rh.mixer.stopAllAction();
@@ -8838,6 +9152,19 @@ export class WorldRenderer {
     this.ribbonLineMat.dispose();
     this.ribbonNodeGeo.dispose();
     this.ribbonNodeMat.dispose();
+    this.ribbonNodesMesh.dispose();
+    this.unitSelRingInstanced.dispose();
+    this.unitSelRingMat.dispose();
+    this.unitSelCrestInstanced.dispose();
+    this.unitSelCrestMat.dispose();
+    this.unitHpBgInstanced.dispose();
+    this.unitHpFillInstanced.dispose();
+    this.unitHpFillMat.dispose();
+    this.formationLineGeo.dispose();
+    this.formationLineMat.dispose();
+    this.formationSlotMesh.dispose();
+    this.formationSlotGeo.dispose();
+    this.formationSlotMat.dispose();
     this.sharedCraterGeo.dispose();
     this.sharedCraterRimGeo.dispose();
     this.sharedCraterMat.dispose();
@@ -8991,6 +9318,304 @@ export class WorldRenderer {
       const pulse = 2.2 + 0.22 * Math.sin(this.elapsedSeconds * 4.4);
       entry.sprite.position.set(x, y + bob, z);
       entry.sprite.scale.set(pulse, pulse, 1);
+    }
+  }
+
+  private disposeSacredSiteVisual(vis: SacredSiteVisual): void {
+    for (let i = 0; i < vis.disposables.length; i++) {
+      vis.disposables[i]!.dispose();
+    }
+    vis.disposables.length = 0;
+  }
+
+  private createSacredSiteVisual(site: SacredSiteSnapshotItem): SacredSiteVisual {
+    const group = new THREE.Group();
+    const gy = this.map ? this.map.sampleHeight(site.x, site.z) : 0;
+    group.position.set(site.x, gy, site.z);
+
+    const disposables: Array<{ dispose: () => void }> = [];
+    const toriiMats: THREE.MeshStandardMaterial[] = [];
+    const hasExistingTorii = Boolean(
+      this.map?.toriiSpots?.some((t) => Math.hypot(t.x - site.x, t.z - site.z) <= 4.0),
+    );
+    let orbBaseY = 2.85;
+
+    if (!hasExistingTorii) {
+      if (!this.assetManager.isAssetFallback(TORII_GATE_PATH)) {
+        const torii = this.assetManager.cloneAnimatedModel(TORII_GATE_PATH, null).scene;
+        this.fitPropToSpan(torii, 5.4);
+        torii.rotation.y = Math.atan2(-site.x, -site.z);
+        torii.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            (obj as THREE.Mesh).raycast = NOOP_INDICATOR_RAYCAST;
+          }
+        });
+        group.add(torii);
+      } else {
+        orbBaseY = 2.55;
+        const toriiGroup = new THREE.Group();
+        toriiGroup.rotation.y = Math.atan2(-site.x, -site.z);
+
+        const vermilionMat = new THREE.MeshStandardMaterial({
+          color: 0xd62e20,
+          roughness: 0.54,
+          metalness: 0.08,
+          emissive: 0x380904,
+          emissiveIntensity: 0.35,
+        });
+        const sumiBaseMat = new THREE.MeshStandardMaterial({
+          color: 0x1d1920,
+          roughness: 0.82,
+          metalness: 0.12,
+        });
+        const goldTrimMat = new THREE.MeshStandardMaterial({
+          color: 0xe6b43c,
+          roughness: 0.34,
+          metalness: 0.72,
+          emissive: 0x3b2604,
+          emissiveIntensity: 0.28,
+        });
+        disposables.push(vermilionMat, sumiBaseMat, goldTrimMat);
+        toriiMats.push(vermilionMat, goldTrimMat);
+
+        const pedestalGeo = new THREE.CylinderGeometry(0.34, 0.44, 0.56, 8);
+        const pillarGeo = new THREE.CylinderGeometry(0.2, 0.25, 4.15, 10);
+        const wedgeGeo = new THREE.BoxGeometry(0.18, 0.14, 0.28);
+        disposables.push(pedestalGeo, pillarGeo, wedgeGeo);
+
+        for (const sign of [-1, 1] as const) {
+          const ped = new THREE.Mesh(pedestalGeo, sumiBaseMat);
+          ped.position.set(sign * 1.75, 0.28, 0);
+          ped.castShadow = true;
+          ped.receiveShadow = true;
+          ped.raycast = NOOP_INDICATOR_RAYCAST;
+
+          const pillar = new THREE.Mesh(pillarGeo, vermilionMat);
+          pillar.position.set(sign * 1.7, 2.34, 0);
+          pillar.rotation.z = sign * 0.032;
+          pillar.castShadow = true;
+          pillar.receiveShadow = true;
+          pillar.raycast = NOOP_INDICATOR_RAYCAST;
+
+          const wedge = new THREE.Mesh(wedgeGeo, sumiBaseMat);
+          wedge.position.set(sign * 1.65, 3.45, 0);
+          wedge.raycast = NOOP_INDICATOR_RAYCAST;
+
+          toriiGroup.add(ped, pillar, wedge);
+        }
+
+        const nukiGeo = new THREE.BoxGeometry(4.7, 0.24, 0.22);
+        const shimakiGeo = new THREE.BoxGeometry(5.1, 0.22, 0.32);
+        const kasagiCenterGeo = new THREE.BoxGeometry(4.6, 0.22, 0.42);
+        const kasagiWingGeo = new THREE.BoxGeometry(1.0, 0.2, 0.42);
+        const strutGeo = new THREE.BoxGeometry(0.34, 0.62, 0.22);
+        const plaqueGeo = new THREE.BoxGeometry(0.28, 0.44, 0.25);
+        disposables.push(nukiGeo, shimakiGeo, kasagiCenterGeo, kasagiWingGeo, strutGeo, plaqueGeo);
+
+        const nuki = new THREE.Mesh(nukiGeo, vermilionMat);
+        nuki.position.set(0, 3.45, 0);
+        nuki.castShadow = true;
+        nuki.raycast = NOOP_INDICATOR_RAYCAST;
+
+        const shimaki = new THREE.Mesh(shimakiGeo, vermilionMat);
+        shimaki.position.set(0, 4.22, 0);
+        shimaki.castShadow = true;
+        shimaki.raycast = NOOP_INDICATOR_RAYCAST;
+
+        const kasagiCenter = new THREE.Mesh(kasagiCenterGeo, sumiBaseMat);
+        kasagiCenter.position.set(0, 4.44, 0);
+        kasagiCenter.castShadow = true;
+        kasagiCenter.raycast = NOOP_INDICATOR_RAYCAST;
+
+        const kasagiWingL = new THREE.Mesh(kasagiWingGeo, sumiBaseMat);
+        kasagiWingL.position.set(-2.62, 4.55, 0);
+        kasagiWingL.rotation.z = -0.24;
+        kasagiWingL.castShadow = true;
+        kasagiWingL.raycast = NOOP_INDICATOR_RAYCAST;
+
+        const kasagiWingR = new THREE.Mesh(kasagiWingGeo, sumiBaseMat);
+        kasagiWingR.position.set(2.62, 4.55, 0);
+        kasagiWingR.rotation.z = 0.24;
+        kasagiWingR.castShadow = true;
+        kasagiWingR.raycast = NOOP_INDICATOR_RAYCAST;
+
+        const strut = new THREE.Mesh(strutGeo, sumiBaseMat);
+        strut.position.set(0, 3.84, 0);
+        strut.raycast = NOOP_INDICATOR_RAYCAST;
+
+        const plaque = new THREE.Mesh(plaqueGeo, goldTrimMat);
+        plaque.position.set(0, 3.84, 0);
+        plaque.raycast = NOOP_INDICATOR_RAYCAST;
+
+        toriiGroup.add(nuki, shimaki, kasagiCenter, kasagiWingL, kasagiWingR, strut, plaque);
+        group.add(toriiGroup);
+      }
+    }
+
+    const siteRadius = Math.max(1.5, site.radius);
+    const outerGeo = new THREE.RingGeometry(Math.max(0.5, siteRadius - 0.25), siteRadius, 48);
+    outerGeo.rotateX(-Math.PI / 2);
+    const outerRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffe082,
+      transparent: true,
+      opacity: 0.7,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const outerRing = new THREE.Mesh(outerGeo, outerRingMat);
+    outerRing.position.y = 0.12;
+    outerRing.renderOrder = 5;
+    outerRing.raycast = NOOP_INDICATOR_RAYCAST;
+    disposables.push(outerGeo, outerRingMat);
+
+    const progressGeo = new THREE.RingGeometry(siteRadius * 0.86, siteRadius * 0.94, 48);
+    progressGeo.rotateX(-Math.PI / 2);
+    const progressRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffe082,
+      transparent: true,
+      opacity: 0.4,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const progressRing = new THREE.Mesh(progressGeo, progressRingMat);
+    progressRing.position.y = 0.14;
+    progressRing.renderOrder = 6;
+    progressRing.raycast = NOOP_INDICATOR_RAYCAST;
+    disposables.push(progressGeo, progressRingMat);
+
+    const orbGeo = new THREE.OctahedronGeometry(0.34, 1);
+    const orbMat = new THREE.MeshStandardMaterial({
+      color: 0xffe082,
+      emissive: 0xffe082,
+      emissiveIntensity: 1.6,
+      roughness: 0.18,
+      metalness: 0.12,
+    });
+    const orbMesh = new THREE.Mesh(orbGeo, orbMat);
+    orbMesh.position.y = orbBaseY;
+    orbMesh.raycast = NOOP_INDICATOR_RAYCAST;
+    disposables.push(orbGeo, orbMat);
+
+    const orbHaloGeo = new THREE.SphereGeometry(0.54, 12, 10);
+    const orbHaloMat = new THREE.MeshBasicMaterial({
+      color: 0xffe082,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const orbHalo = new THREE.Mesh(orbHaloGeo, orbHaloMat);
+    orbHalo.position.y = orbBaseY;
+    orbHalo.renderOrder = 7;
+    orbHalo.raycast = NOOP_INDICATOR_RAYCAST;
+    disposables.push(orbHaloGeo, orbHaloMat);
+
+    group.add(outerRing, progressRing, orbMesh, orbHalo);
+    this.sacredSitesGroup.add(group);
+
+    return {
+      id: site.id,
+      radius: siteRadius,
+      orbBaseY,
+      group,
+      outerRing,
+      outerRingMat,
+      progressRing,
+      progressRingMat,
+      orbMesh,
+      orbMat,
+      orbHalo,
+      orbHaloMat,
+      toriiMats,
+      disposables,
+    };
+  }
+
+  private syncSacredSites(sites: SacredSiteSnapshotItem[], fog: FogLike | null): void {
+    this.seenSacredSiteIds.clear();
+
+    for (let i = 0; i < sites.length; i++) {
+      const site = sites[i]!;
+      this.seenSacredSiteIds.add(site.id);
+
+      let vis = this.sacredSiteVisuals.get(site.id);
+      if (!vis) {
+        vis = this.createSacredSiteVisual(site);
+        this.sacredSiteVisuals.set(site.id, vis);
+      }
+
+      const fogState = this.sampleFogState(fog, site.x, site.z);
+      if (fogState === 0) {
+        vis.group.visible = false;
+        continue;
+      }
+
+      vis.group.visible = true;
+      const isVisible = fogState === 2;
+      const ownerHex =
+        site.ownerTeam !== null ? (TEAM_COLORS[site.ownerTeam]?.hex ?? 0xffe082) : 0xffe082;
+      const capturingHex =
+        site.capturingTeam !== null ? (TEAM_COLORS[site.capturingTeam]?.hex ?? ownerHex) : ownerHex;
+
+      const prog = clamp(site.progress, 0, 1);
+      const bob = Math.sin(this.elapsedSeconds * 2.4 + site.id) * 0.16;
+      vis.orbMesh.position.y = vis.orbBaseY + bob;
+      vis.orbMesh.rotation.y = this.elapsedSeconds * 0.8 + site.id;
+      vis.orbHalo.position.y = vis.orbMesh.position.y;
+
+      const radiusScale = site.radius > 0 ? site.radius / vis.radius : 1;
+      vis.outerRing.scale.setScalar(radiusScale);
+
+      if (site.contested) {
+        const flash = 0.5 + 0.5 * Math.sin(this.elapsedSeconds * 8.5);
+        this.tmpColor.setHex(0xff3b30).lerp(ALLY_GOLD_COLOR, flash);
+        vis.outerRingMat.color.copy(this.tmpColor);
+        vis.progressRingMat.color.copy(this.tmpColor);
+        vis.orbMat.color.copy(this.tmpColor);
+        vis.orbMat.emissive.copy(this.tmpColor);
+        vis.orbHaloMat.color.copy(this.tmpColor);
+
+        vis.outerRingMat.opacity = isVisible ? 0.72 + 0.22 * flash : 0.26;
+        vis.progressRing.scale.setScalar(radiusScale * (0.35 + 0.65 * prog) * (0.98 + 0.04 * flash));
+        vis.progressRingMat.opacity = isVisible ? 0.52 + 0.36 * flash : 0.18;
+        vis.orbMat.emissiveIntensity = isVisible ? 1.4 + 0.85 * flash : 0.55;
+        vis.orbHaloMat.opacity = isVisible ? 0.32 + 0.22 * flash : 0.12;
+      } else {
+        vis.outerRingMat.color.setHex(ownerHex);
+        vis.progressRingMat.color.setHex(capturingHex);
+        vis.orbMat.color.setHex(ownerHex);
+        vis.orbMat.emissive.setHex(ownerHex);
+        vis.orbHaloMat.color.setHex(ownerHex);
+
+        const pulse = 0.5 + 0.5 * Math.sin(this.elapsedSeconds * 3.0 + site.id);
+        vis.outerRingMat.opacity = isVisible ? 0.68 + 0.1 * pulse : 0.24;
+        if (site.capturingTeam !== null || prog > 0.01) {
+          const progScale = 0.32 + 0.68 * prog;
+          vis.progressRing.scale.setScalar(radiusScale * progScale * (0.985 + 0.025 * pulse));
+          vis.progressRingMat.opacity = isVisible ? 0.34 + 0.56 * prog : 0.15;
+        } else {
+          vis.progressRing.scale.setScalar(radiusScale * (0.94 + 0.03 * pulse));
+          vis.progressRingMat.opacity = isVisible ? 0.22 + 0.12 * pulse : 0.1;
+        }
+        vis.orbMat.emissiveIntensity = isVisible ? 1.55 + 0.35 * pulse : 0.5;
+        vis.orbHaloMat.opacity = isVisible ? 0.3 + 0.12 * pulse : 0.12;
+      }
+
+      if (vis.toriiMats[0]) {
+        vis.toriiMats[0].emissiveIntensity = isVisible ? 0.35 : 0.08;
+      }
+      if (vis.toriiMats[1]) {
+        vis.toriiMats[1].emissiveIntensity = isVisible ? 0.28 : 0.06;
+      }
+    }
+
+    for (const [id, vis] of this.sacredSiteVisuals.entries()) {
+      if (!this.seenSacredSiteIds.has(id)) {
+        this.sacredSitesGroup.remove(vis.group);
+        this.disposeSacredSiteVisual(vis);
+        this.sacredSiteVisuals.delete(id);
+      }
     }
   }
 

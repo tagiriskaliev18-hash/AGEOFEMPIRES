@@ -21,6 +21,7 @@ import type { MpLobbySlot, MpLobbyView } from '../ui/HudController';
 
 export type NetCommand =
   | { type: 'move'; unitIds: number[]; x: number; z: number; attackMove: boolean; queued?: boolean }
+  | { type: 'move_slots'; unitIds: number[]; slots: Array<{ x: number; z: number }>; attackMove?: boolean; queued?: boolean }
   | { type: 'attack_unit'; unitIds: number[]; targetId: number; queued?: boolean }
   | { type: 'attack_building'; unitIds: number[]; targetId: number; queued?: boolean }
   | { type: 'hunt_animal'; unitIds: number[]; animalId: number; queued?: boolean }
@@ -82,6 +83,7 @@ export interface CompactStateSync {
   animals: SimSnapshot['animals'];
   projectiles: SimSnapshot['projectiles'];
   treasures?: SimSnapshot['treasures'];
+  sacredSites?: SimSnapshot['sacredSites'];
   lavaFissures: SimSnapshot['lavaFissures'];
   solarSuns: SimSnapshot['solarSuns'];
   samuraiQuest?: SimSnapshot['samuraiQuest'];
@@ -1024,6 +1026,7 @@ export class MultiplayerSession {
       animals: compactAnimals,
       projectiles: snapshot.projectiles,
       ...(sendMeta ? { treasures: snapshot.treasures } : {}),
+      sacredSites: snapshot.sacredSites,
       lavaFissures: snapshot.lavaFissures,
       solarSuns: snapshot.solarSuns,
       ...(sendMeta ? { samuraiQuest: snapshot.samuraiQuest } : {}),

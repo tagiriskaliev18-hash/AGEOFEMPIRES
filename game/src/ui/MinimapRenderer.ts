@@ -201,6 +201,7 @@ export class MinimapRenderer {
     }
 
     if (snapshot) {
+      this.drawSacredSites(ctx, snapshot, fog, now);
       this.drawQuestMarkers(ctx, snapshot, now);
     }
 
@@ -661,6 +662,93 @@ export class MinimapRenderer {
         ctx.lineWidth = 1;
         ctx.stroke();
       }
+    }
+  }
+
+  private drawSacredSites(
+    ctx: CanvasRenderingContext2D,
+    snapshot: SimSnapshot,
+    fog: MinimapFogInput,
+    now: number
+  ): void {
+    const sacredSites =
+      (
+        snapshot as {
+          sacredSites?: Array<{
+            id: number;
+            x: number;
+            z: number;
+            ownerTeam: TeamId | null;
+            capturingTeam: TeamId | null;
+            progress: number;
+            contested: boolean;
+          }>;
+        }
+      ).sacredSites ?? [];
+    if (sacredSites.length === 0) return;
+
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.007);
+    for (let i = 0; i < sacredSites.length; i++) {
+      const site = sacredSites[i];
+      if (!site) continue;
+
+      const fogState = this.sampleFogAtWorld(fog, site.x, site.z);
+      const baseAlpha = fogState === 0 ? 0.68 : 1;
+      const { sx, sy } = this.worldToCanvas(site.x, site.z);
+
+      ctx.save();
+      ctx.globalAlpha = baseAlpha;
+
+      if (site.contested || site.capturingTeam !== null) {
+        const ringColor = site.contested
+          ? '#e33d2c'
+          : site.capturingTeam !== null
+            ? (TEAM_COLORS[site.capturingTeam]?.secondary ?? '#f5cc66')
+            : '#f3c65f';
+        ctx.save();
+        ctx.globalAlpha = baseAlpha * (0.45 + 0.45 * pulse);
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 6.4 + pulse * 3.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const r = 5.4;
+      const fillColor =
+        site.ownerTeam !== null
+          ? (TEAM_COLORS[site.ownerTeam]?.primary ?? '#f3c65f')
+          : '#f3c65f';
+
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - r);
+      ctx.lineTo(sx + r, sy);
+      ctx.lineTo(sx, sy + r);
+      ctx.lineTo(sx - r, sy);
+      ctx.closePath();
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+      ctx.strokeStyle = '#120e0a';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Crisp miniature Torii silhouette inside the diamond
+      ctx.strokeStyle = site.ownerTeam !== null ? '#fff6de' : '#120e0a';
+      ctx.lineWidth = 1.1;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sx - 2.6, sy - 1.3);
+      ctx.lineTo(sx + 2.6, sy - 1.3);
+      ctx.moveTo(sx - 1.9, sy - 0.1);
+      ctx.lineTo(sx + 1.9, sy - 0.1);
+      ctx.moveTo(sx - 1.2, sy - 1.3);
+      ctx.lineTo(sx - 1.2, sy + 2.1);
+      ctx.moveTo(sx + 1.2, sy - 1.3);
+      ctx.lineTo(sx + 1.2, sy + 2.1);
+      ctx.stroke();
+
+      ctx.restore();
     }
   }
 

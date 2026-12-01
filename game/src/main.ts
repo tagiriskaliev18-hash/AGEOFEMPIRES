@@ -341,6 +341,13 @@ async function bootstrap(): Promise<void> {
         if (ids.length > 0) sim.issueMove(ids, cmd.x, cmd.z, cmd.attackMove, Boolean(cmd.queued));
         return { ok: ids.length > 0 };
       }
+      case 'move_slots': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0 && cmd.slots.length > 0) {
+          sim.issueFormationLineMove(ids, cmd.slots, Boolean(cmd.attackMove), Boolean(cmd.queued));
+        }
+        return { ok: ids.length > 0 && cmd.slots.length > 0 };
+      }
       case 'attack_unit': {
         const ids = filterOwnedUnits(cmd.unitIds);
         if (ids.length > 0) sim.issueAttackUnit(ids, cmd.targetId, Boolean(cmd.queued));
@@ -662,6 +669,7 @@ async function bootstrap(): Promise<void> {
       animals: nextAnimals,
       projectiles: state.projectiles,
       treasures: state.treasures ?? baseSnap.treasures,
+      sacredSites: state.sacredSites ?? remoteSnapshot?.sacredSites ?? baseSnap.sacredSites,
       lavaFissures: state.lavaFissures,
       solarSuns: state.solarSuns,
       samuraiQuest: state.samuraiQuest ?? baseSnap.samuraiQuest,
@@ -1430,6 +1438,17 @@ async function bootstrap(): Promise<void> {
       dispatchLocalCommand({ type: 'move', unitIds, x, z, attackMove: false, ...(queued ? { queued: true } : {}) });
       sound.playMoveOrder();
     },
+    onMoveFormationSlots: (unitIds, slots, attackMove, queued) => {
+      dispatchLocalCommand({
+        type: 'move_slots',
+        unitIds,
+        slots,
+        ...(attackMove ? { attackMove: true } : {}),
+        ...(queued ? { queued: true } : {}),
+      });
+      if (attackMove) sound.playAttackOrder();
+      else sound.playMoveOrder();
+    },
     onAttackMoveUnits: (unitIds, x, z, queued) => {
       dispatchLocalCommand({ type: 'move', unitIds, x, z, attackMove: true, ...(queued ? { queued: true } : {}) });
       sound.playAttackOrder();
@@ -1997,6 +2016,44 @@ async function bootstrap(): Promise<void> {
               tone: 'gold',
             });
             sound.playUiClick();
+            hud.markDirty();
+          }
+          break;
+        case 'sacred_site_captured':
+          if (isMatchActive) {
+            if (ev.team === localTeam) {
+              hud.showToast(
+                '鳥居 · Священные Тории захвачены!',
+                `${ev.detail ?? 'Врата'} под вашим контролем (+1.5 золота/с и +0.6 духа/с)`,
+                'gold'
+              );
+              hud.pushTacticalAlert({
+                kind: 'treasure',
+                title: ev.detail ?? 'Священные Тории',
+                subtitle: 'Под вашим контролем (+1.5 зол/с)',
+                x: ev.pos.x,
+                z: ev.pos.z,
+                tone: 'gold',
+              });
+              sound.playUiClick();
+            } else {
+              const enemyCiv = snapshot.players[ev.team]?.civ;
+              const clanName = enemyCiv ? CIVS[enemyCiv].name : 'Вражеский клан';
+              hud.showToast(
+                '警 · Враг захватил Тории!',
+                `${clanName} контролирует ${ev.detail ?? 'Священные Тории'}`,
+                'danger'
+              );
+              hud.pushTacticalAlert({
+                kind: 'under_attack',
+                title: 'Враг захватил Тории',
+                subtitle: ev.detail ?? clanName,
+                x: ev.pos.x,
+                z: ev.pos.z,
+                tone: 'danger',
+              });
+              hud.triggerAttackPing(ev.pos.x, ev.pos.z);
+            }
             hud.markDirty();
           }
           break;

@@ -13,6 +13,7 @@ import {
   type UnitEntity,
 } from '../data/types.ts';
 import { UNITS } from '../data/units.ts';
+import { resamplePolylineToSlots } from '../sim/formationMath.ts';
 import { WorldRenderer, type PickResult } from './WorldRenderer.ts';
 
 const WALL_STEP = 3.45;
@@ -83,6 +84,7 @@ export interface HoverTargetInfo {
 export interface InputCommandSink {
   onSelectionChanged?: (selection: SelectionTarget) => void;
   onMoveUnits?: (unitIds: number[], x: number, z: number, queued?: boolean) => void;
+  onMoveFormationSlots?: (unitIds: number[], slots: Array<{ x: number; z: number }>, attackMove?: boolean, queued?: boolean) => void;
   onAttackMoveUnits?: (unitIds: number[], x: number, z: number, queued?: boolean) => void;
   onAttackUnit?: (unitIds: number[], targetUnitId: number, queued?: boolean) => void;
   onAttackBuilding?: (unitIds: number[], targetBuildingId: number, queued?: boolean) => void;
@@ -158,6 +160,18 @@ export class InputController {
   private lastMouseClientX = 0;
   private lastMouseClientY = 0;
 
+  // BAR right-mouse drag-line formation state
+  private isRightDown = false;
+  private isDraggingFormation = false;
+  private rightDownClientX = 0;
+  private rightDownClientY = 0;
+  private rightDownShift = false;
+  private rightDownAlt = false;
+  private rightDownAttackMove = false;
+  private formationDragPoints: Array<{ x: number; z: number }> = [];
+  private formationDragYs: number[] = [];
+  private formationDragSlots: Array<{ x: number; z: number; role: 'front' | 'back' }> = [];
+
   // Double-click unit selection tracking
   private lastClickTime = 0;
   private lastClickUnitKind: UnitEntity['kind'] | null = null;
@@ -207,6 +221,7 @@ export class InputController {
       this.sink.onHoverTargetChanged?.(null);
     };
     this.onWindowBlurBound = () => {
+      this.resetFormationDragState();
       this.world.setHoveredTarget(null);
       this.sink.onHoverTargetChanged?.(null);
     };
@@ -280,6 +295,26 @@ export class InputController {
     }
   }
 
+  private clearFormationDragPreview(): void {
+    (
+      this.world as unknown as {
+        setFormationDragPreview?: (
+          slots: Array<{ x: number; z: number; role?: 'front' | 'back' }> | null,
+          polyline?: Array<{ x: number; z: number }>,
+        ) => void;
+      }
+    ).setFormationDragPreview?.(null);
+  }
+
+  private resetFormationDragState(): void {
+    this.isRightDown = false;
+    this.isDraggingFormation = false;
+    this.formationDragPoints = [];
+    this.formationDragYs = [];
+    this.formationDragSlots = [];
+    this.clearFormationDragPreview();
+  }
+
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
@@ -288,6 +323,7 @@ export class InputController {
       if (this.selectionBoxEl) {
         this.selectionBoxEl.hidden = true;
       }
+      this.resetFormationDragState();
       this.attackMoveMode = false;
       this.cancelHeroSkillTargeting();
       this.cancelBuildPlacement();
@@ -568,6 +604,7 @@ export class InputController {
   }
 
   public clearSelection(): void {
+    this.resetFormationDragState();
     this.selectedUnitIds = [];
     this.selectedBuildingId = null;
     this.selectedResourceId = null;
@@ -942,6 +979,21 @@ export class InputController {
         return;
       }
       const ndc = this.toNdc(e.clientX, e.clientY);
+      const playerUnitIds = this.getSelectedPlayerUnitIds();
+      if (playerUnitIds.length >= 2) {
+        const wp = this.world.screenToWorld(ndc.x, ndc.y);
+        this.isRightDown = true;
+        this.isDraggingFormation = false;
+        this.rightDownClientX = e.clientX;
+        this.rightDownClientY = e.clientY;
+        this.rightDownShift = e.shiftKey;
+        this.rightDownAlt = e.altKey;
+        this.rightDownAttackMove = this.attackMoveMode;
+        this.formationDragPoints = wp ? [{ x: wp.x, z: wp.z }] : [];
+        this.formationDragYs = wp ? [wp.y] : [];
+        this.formationDragSlots = [];
+        return;
+      }
       if (this.attackMoveMode) {
         this.issueAttackMoveOrTarget(ndc.x, ndc.y, e.shiftKey);
         this.attackMoveMode = false;
@@ -993,6 +1045,62 @@ export class InputController {
       return;
     }
 
+    if (this.isRightDown) {
+      const dx = e.clientX - this.rightDownClientX;
+      const dy = e.clientY - this.rightDownClientY;
+      if (!this.isDraggingFormation && Math.hypot(dx, dy) > 18) {
+        this.isDraggingFormation = true;
+        this.world.setHoveredTarget(null);
+        this.sink.onHoverTargetChanged?.(null);
+      }
+      if (this.isDraggingFormation) {
+        const ndc = this.toNdc(e.clientX, e.clientY);
+        const wp = this.world.screenToWorld(ndc.x, ndc.y);
+        if (wp) {
+          const lastPt = this.formationDragPoints[this.formationDragPoints.length - 1];
+          if (
+            !lastPt ||
+            (Math.hypot(wp.x - lastPt.x, wp.z - lastPt.z) >= 0.9 && this.formationDragPoints.length < 96)
+          ) {
+            this.formationDragPoints.push({ x: wp.x, z: wp.z });
+            this.formationDragYs.push(wp.y);
+          }
+        }
+        const playerUnitIds = this.getSelectedPlayerUnitIds();
+        if (playerUnitIds.length >= 2 && this.formationDragPoints.length > 0 && this.snapshot) {
+          let sumX = 0;
+          let sumZ = 0;
+          let count = 0;
+          for (let i = 0; i < playerUnitIds.length; i++) {
+            const u = this.snapshot.units.find((item) => item.id === playerUnitIds[i]);
+            if (u) {
+              sumX += u.x;
+              sumZ += u.z;
+              count++;
+            }
+          }
+          const centroid = count > 0 ? { x: sumX / count, z: sumZ / count } : undefined;
+          const slots = resamplePolylineToSlots(
+            this.formationDragPoints,
+            playerUnitIds.length,
+            1.75,
+            1.95,
+            centroid,
+          );
+          this.formationDragSlots = slots;
+          (
+            this.world as unknown as {
+              setFormationDragPreview?: (
+                slots: Array<{ x: number; z: number; role?: 'front' | 'back' }> | null,
+                polyline?: Array<{ x: number; z: number }>,
+              ) => void;
+            }
+          ).setFormationDragPreview?.(slots, this.formationDragPoints);
+        }
+      }
+      return;
+    }
+
     if (this.isLeftDown) {
       const dx = e.clientX - this.dragStartX;
       const dy = e.clientY - this.dragStartY;
@@ -1038,6 +1146,52 @@ export class InputController {
   }
 
   private handleMouseUp(e: MouseEvent): void {
+    if (e.button === 2 && this.isRightDown) {
+      const wasDragging = this.isDraggingFormation;
+      const slots = this.formationDragSlots;
+      const dragYs = this.formationDragYs;
+      this.resetFormationDragState();
+
+      if (wasDragging && slots.length > 0) {
+        const playerUnitIds = this.getSelectedPlayerUnitIds();
+        if (playerUnitIds.length >= 2) {
+          this.sink.onMoveFormationSlots?.(
+            playerUnitIds,
+            slots.map((s) => ({ x: s.x, z: s.z })),
+            this.rightDownAttackMove,
+            this.rightDownShift,
+          );
+          const frontSlots = slots.filter((s) => s.role === 'front');
+          const midSlot =
+            frontSlots[Math.floor(frontSlots.length / 2)] ?? slots[Math.floor(slots.length / 2)]!;
+          const ndc = this.toNdc(e.clientX, e.clientY);
+          const midY =
+            dragYs.length > 0
+              ? dragYs[Math.floor(dragYs.length / 2)]!
+              : (this.world.screenToWorld(ndc.x, ndc.y)?.y ?? 0);
+          if (this.rightDownAttackMove) {
+            this.world.vfx.spawnAttackMarker(midSlot.x, midY, midSlot.z);
+          } else {
+            this.world.vfx.spawnMoveMarker(midSlot.x, midY, midSlot.z);
+          }
+          if (this.rightDownAttackMove) {
+            this.attackMoveMode = false;
+            this.updateHoverCursor(e.clientX, e.clientY);
+          }
+        }
+      } else {
+        const ndc = this.toNdc(e.clientX, e.clientY);
+        if (this.rightDownAttackMove) {
+          this.issueAttackMoveOrTarget(ndc.x, ndc.y, this.rightDownShift);
+          this.attackMoveMode = false;
+          this.updateHoverCursor(e.clientX, e.clientY);
+        } else {
+          this.issueContextOrder(ndc.x, ndc.y, this.rightDownAlt, this.rightDownShift);
+        }
+      }
+      return;
+    }
+
     if (e.button === 0 && this.isDraggingWall) {
       this.isDraggingWall = false;
       const validSegs = this.wallPreviewSegments

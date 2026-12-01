@@ -165,6 +165,31 @@
       </div>
 
       <div class="top-bar-center">
+        <button
+          id="btn-sacred-sites"
+          class="top-sacred-pill"
+          type="button"
+          hidden
+          title="Священные Тории (ЛКМ — обзор): +1.5 золота/с и +0.6 духа/с за каждые врата"
+        >
+          <svg
+            class="ui-ico"
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M1.8 3.2C4.5 4.2 11.5 4.2 14.2 3.2" />
+            <path d="M3 6.2h10" />
+            <path d="M4.8 4v9.2M11.2 4v9.2M8 3.8v2.4" />
+          </svg>
+          <span id="hud-sacred-count">0/3</span>
+        </button>
         <div class="age-emblem era-age-1" id="hud-age-badge" title="Текущая эпоха клана">
           <span class="hanko-seal age-kanji" id="hud-age-kanji">弥生</span>
           <span class="age-name" id="hud-age-name">I · Яёй</span>
@@ -1312,7 +1337,13 @@
               <div class="sh-item"><kbd>Alt + мышь</kbd><span>вращение камеры</span></div>
               <div class="sh-item"><kbd>Пробел</kbd><span>Усадьба Ясики</span></div>
               <div class="sh-item"><kbd>. (точка)</kbd><span>свободный крестьянин</span></div>
+              <div class="sh-item"><kbd>Ctrl + .</kbd><span>все свободные крестьяне</span></div>
+              <div class="sh-item"><kbd>ПКМ-протяжка</kbd><span>построение в линию / дугу</span></div>
+              <div class="sh-item"><kbd>Shift + ПКМ</kbd><span>очередь приказов</span></div>
               <div class="sh-item"><kbd>A</kbd><span>атака-передвижение</span></div>
+              <div class="sh-item"><kbd>F1</kbd><span>вся армия</span></div>
+              <div class="sh-item"><kbd>Ctrl + 1–5</kbd><span>отряды (1–5 выбор)</span></div>
+              <div class="sh-item"><kbd>Backspace</kbd><span>перейти к событию</span></div>
               <div class="sh-item"><kbd>B / T / G</kbd><span>Кисть богов</span></div>
               <div class="sh-item"><kbd>Esc</kbd><span>меню / отмена</span></div>
             </div>

@@ -15,6 +15,7 @@ import {
   type ResourceKind,
   type ResourceNode,
   type Resources,
+  type SacredSiteEntity,
   type SimSnapshot,
   type TeamId,
   type TechId,
@@ -2405,6 +2406,33 @@ export class StrategicAI {
     };
 
     if (squad.state === 'FORMING') {
+      // Contest & capture Torii Sacred Sites once an attack squad of >= 5 units is ready (Normal/Hard)
+      if (!underThreat && !isHarass && this.difficulty !== 'easy' && members.length >= 5) {
+        const site = this.pickTargetSacredSite(snap, basePos, centroid);
+        if (site) {
+          const distToSite = Math.hypot(centroid.x - site.x, centroid.z - site.z);
+          if (distToSite > site.radius) {
+            squad.state = 'MARCHING';
+            squad.stateEnteredAt = now;
+            squad.targetPos = { x: site.x, z: site.z };
+            sim.issueMove(squad.unitIds, site.x, site.z, true);
+            squad.lastOrderAt = now;
+            return;
+          }
+          // Already inside the sacred circle capturing it — pull stragglers in without leaving
+          if (now - squad.lastOrderAt >= 4.0) {
+            const outsideIds = members
+              .filter((u) => Math.hypot(u.x - site.x, u.z - site.z) > site.radius * 0.75 && u.order.kind === 'idle')
+              .map((u) => u.id);
+            if (outsideIds.length > 0) {
+              sim.issueMove(outsideIds, site.x, site.z, true);
+              squad.lastOrderAt = now;
+            }
+          }
+          return;
+        }
+      }
+
       // Rally idle/far members to staging point while forming
       if (!underThreat) {
         const stragglers = members
@@ -2531,8 +2559,32 @@ export class StrategicAI {
         (eb) => Math.hypot(eb.x - centroid.x, eb.z - centroid.z) <= 22
       );
 
-      // If current objective area is cleared, either advance to next known enemy building or reform
+      // If current objective area is cleared, either hold a Sacred Site being captured, advance, or reform
       if (localEnemies.length === 0 && localBldgs.length === 0) {
+        const capturingSite =
+          !isHarass && this.difficulty !== 'easy'
+            ? snap.sacredSites?.find(
+                (s) => s.ownerTeam !== this.team && Math.hypot(centroid.x - s.x, centroid.z - s.z) <= s.radius + 3
+              )
+            : undefined;
+        if (capturingSite) {
+          squad.stateEnteredAt = now;
+          if (now - squad.lastOrderAt >= 4.0) {
+            const outsideIds = members
+              .filter(
+                (u) =>
+                  Math.hypot(u.x - capturingSite.x, u.z - capturingSite.z) > capturingSite.radius * 0.75 &&
+                  u.order.kind === 'idle'
+              )
+              .map((u) => u.id);
+            if (outsideIds.length > 0) {
+              sim.issueMove(outsideIds, capturingSite.x, capturingSite.z, true);
+              squad.lastOrderAt = now;
+            }
+          }
+          return;
+        }
+
         const nextTarget = this.pickPrimaryEnemyTargetPos(
           snap,
           centroid,
@@ -2586,6 +2638,37 @@ export class StrategicAI {
         }
       }
     }
+  }
+
+  private pickTargetSacredSite(
+    snap: SimSnapshot,
+    basePos: Vec2,
+    centroid: Vec2
+  ): SacredSiteEntity | null {
+    const sites = snap.sacredSites;
+    if (!sites || sites.length === 0) return null;
+
+    const maxRangeFromBase = snap.elapsedSeconds > 120 ? 155 : 95;
+    let best: SacredSiteEntity | null = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < sites.length; i++) {
+      const site = sites[i]!;
+      if (site.ownerTeam === this.team) continue;
+      const distFromBase = Math.hypot(site.x - basePos.x, site.z - basePos.z);
+      if (distFromBase > maxRangeFromBase) continue;
+
+      const distFromSquad = Math.hypot(site.x - centroid.x, site.z - centroid.z);
+      // Prioritize closest unowned or enemy-owned site once elapsedSeconds > 120 (slight tie-break toward unowned)
+      const ownerPenalty = site.ownerTeam === null ? 0 : 12;
+      const score = distFromSquad + ownerPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        best = site;
+      }
+    }
+
+    return best;
   }
 
   private computeSafeStagingPoint(map: MapData, basePos: Vec2, enemyPos: Vec2): Vec2 {

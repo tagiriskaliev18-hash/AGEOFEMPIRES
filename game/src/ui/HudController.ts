@@ -5,6 +5,7 @@ import { UNIT_LIST, UNITS } from '../data/units';
 import type {
   Age,
   AgeTechId,
+  AnimalEntity,
   BonusTarget,
   BrushPowerId,
   BuildingEntity,
@@ -15,6 +16,7 @@ import type {
   GameConfig,
   GameMode,
   MapSizePreset,
+  MythGuardianKind,
   PlayerState,
   ResourceKind,
   Resources,
@@ -47,6 +49,7 @@ export interface HudCallbacks {
   onSandboxSetCiv: (civ: CivId) => void;
   onSandboxBuildSelect: (kind: BuildingKind) => void;
   onSandboxSpawnUnit: (kind: UnitKind, team: TeamId) => void;
+  onSandboxSpawnYokai?: (kind: MythGuardianKind) => void;
   onSandboxAddResources: () => void;
   onSandboxAddSpirit: () => void;
   onSandboxToggleAi: () => void;
@@ -158,6 +161,99 @@ const ORDER_LABELS: Record<UnitOrderKind, string> = {
   patrol: 'Патруль',
 };
 
+interface CreatureLoreInfo {
+  name: string;
+  kanji: string;
+  hanko: string;
+  subtitle: string;
+  badgeColor: string;
+  iconPath?: string;
+  trait: string;
+  rewardText?: string;
+  description: string;
+}
+
+const CREATURE_LORE: Record<AnimalEntity['kind'], CreatureLoreInfo> = {
+  oni: {
+    name: 'Они · Багровый Демон',
+    kanji: '鬼',
+    hanko: '鬼',
+    subtitle: 'Мифический ёкай · Страж сокровищ',
+    badgeColor: '#b32820',
+    iconPath: 'icons/yokai_oni.png',
+    trait: 'Удар канабо по площади + отбрасывание',
+    rewardText: '+60 Золота, +25 Духа',
+    description:
+      'Свирепый рогатый великан в тигровой шкуре из японских преданий. Одним взмахом шипастой железной дубины канабо он сокрушает и раскидывает целые шеренги воинов.',
+  },
+  tengu: {
+    name: 'Дай-Тэнгу · Горный Ворон',
+    kanji: '大天狗',
+    hanko: '天',
+    subtitle: 'Мифический ёкай · Мастер ветров',
+    badgeColor: '#9e1c28',
+    iconPath: 'icons/yokai_tengu.png',
+    trait: 'Дальние удары вихрем веера Ха-Утива',
+    rewardText: '+60 Золота, +25 Духа',
+    description:
+      'Крылатый дух-аскет священных гор в алой маске и доспехах ямабуси. Парит над землёй и взмахом перьевого веера обрушивает режущие порывы горного ветра.',
+  },
+  kitsune: {
+    name: 'Кюби-но Кицунэ · Девятихвостая',
+    kanji: '九尾の狐',
+    hanko: '狐',
+    subtitle: 'Мифический ёкай · Дух святилища',
+    badgeColor: '#c94b2e',
+    iconPath: 'icons/yokai_kitsune.png',
+    trait: 'Дальние залпы духовных огней Кицунэби',
+    rewardText: '+60 Золота, +25 Духа',
+    description:
+      'Древняя девятихвостая лиса-оборотень, увенчанная храмовой лентой и золотым колокольчиком судзу. Окружена парящими огнями кицунэби, сжигающими незваных гостей издалека.',
+  },
+  kappa: {
+    name: 'Каппа · Речной Дух',
+    kanji: '河童',
+    hanko: '河',
+    subtitle: 'Мифический ёкай · Хозяин бродов',
+    badgeColor: '#2d7a4c',
+    iconPath: 'icons/yokai_kappa.png',
+    trait: 'Быстрые двойные удары когтями',
+    rewardText: '+60 Золота, +25 Духа',
+    description:
+      'Проворный речной дух с прочным черепашьим панцирем и сияющей чашей воды «сара» на макушке, в которой хранится его колдовская сила. Опасен в стремительном ближнем бою.',
+  },
+  amaterasu_wolf: {
+    name: 'Аматэрасу · Белая Волчица',
+    kanji: '天照',
+    hanko: '神',
+    subtitle: 'Священный Дух Ками · Покровительница',
+    badgeColor: '#d99e26',
+    trait: 'Дарит Дух Ками и исцеляет союзников рядом',
+    description:
+      'Воплощение солнечной богини Аматэрасу с пылающим солнечным диском за спиной. Её присутствие наполняет союзных воинов силой и пробуждает Небесную Кисть.',
+  },
+  deer: {
+    name: 'Священный олень Нары',
+    kanji: '鹿',
+    hanko: '鹿',
+    subtitle: 'Дикая фауна · Источник пищи',
+    badgeColor: '#7a623c',
+    trait: 'Пугливый зверь',
+    description:
+      'Грациозный лесной олень, почитаемый вестником духов в древней Японии. Крестьяне могут добыть с него богатый запас провизии для роста деревни.',
+  },
+  fox: {
+    name: 'Лесная лисица Инари',
+    kanji: '狐',
+    hanko: '狐',
+    subtitle: 'Дикая фауна · Источник пищи',
+    badgeColor: '#b55628',
+    trait: 'Быстрый пугливый зверь',
+    description:
+      'Рыжая посланница рисового божества Инари, рыскающая среди сакур и холмов. Приближение солдат обращает её в стремительное бегство.',
+  },
+};
+
 const BONUS_TARGET_LABELS: Record<BonusTarget, string> = {
   infantry: 'пехоты',
   cavalry: 'конницы',
@@ -237,6 +333,7 @@ export class HudController {
   private sandboxAgesWrap = this.reqEl('sandbox-ages-wrap');
   private sandboxBuildingsGrid = this.reqEl('sandbox-buildings-grid');
   private sandboxUnitsGrid = this.reqEl('sandbox-units-grid');
+  private sandboxYokaiGrid = document.getElementById('sandbox-yokai-grid');
   private sandboxTeamToggle = this.reqEl('sandbox-team-toggle');
   private btnSandboxRes = this.reqEl('btn-sandbox-res');
   private btnSandboxSpirit = this.reqEl('btn-sandbox-spirit');
@@ -645,7 +742,8 @@ export class HudController {
     cameraBounds: MinimapCameraBounds,
     activeBuildKind: BuildingKind | null,
     activeBrushPower: BrushPowerId | null = this.activeBrushPower,
-    sandboxState?: { aiEnabled: boolean; revealMap: boolean; activeSandboxBuildKind: BuildingKind | null }
+    sandboxState?: { aiEnabled: boolean; revealMap: boolean; activeSandboxBuildKind: BuildingKind | null },
+    selectedAnimalId: number | null = null
   ): void {
     const buildChanged = activeBuildKind !== this.lastActiveBuildKind;
     const brushChanged = activeBrushPower !== this.activeBrushPower;
@@ -680,7 +778,7 @@ export class HudController {
 
     this.updateTopBar(snapshot, player);
     this.updateBrushBar(player);
-    this.updateSelectionPanel(snapshot, player);
+    this.updateSelectionPanel(snapshot, player, selectedAnimalId);
     this.updateCommandGrid(snapshot, player, activeBuildKind);
 
     if (this.hoveredSlotIndex !== null) {
@@ -1207,6 +1305,42 @@ export class HudController {
       this.sandboxUnitsGrid.appendChild(btn);
     }
 
+    // 4b. All 4 Mythological Yokai Guardians (Oni, Tengu, Kitsune, Kappa)
+    if (this.sandboxYokaiGrid) {
+      this.sandboxYokaiGrid.innerHTML = '';
+      const yokaiKinds: ReadonlyArray<{ kind: MythGuardianKind; label: string }> = [
+        { kind: 'oni', label: 'Они' },
+        { kind: 'tengu', label: 'Тэнгу' },
+        { kind: 'kitsune', label: 'Кицунэ' },
+        { kind: 'kappa', label: 'Каппа' },
+      ];
+      for (const y of yokaiKinds) {
+        const lore = CREATURE_LORE[y.kind];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sandbox-icon-btn';
+        btn.title = `${lore.name} (${lore.kanji}) — ${lore.description}`;
+
+        const img = document.createElement('img');
+        img.alt = lore.name;
+        const fb = document.createElement('span');
+        fb.className = 'sandbox-icon-fallback';
+        this.setImgWithFallback(img, fb, lore.iconPath, lore.hanko);
+        const lbl = document.createElement('span');
+        lbl.className = 'sandbox-icon-label';
+        lbl.textContent = y.label;
+        btn.append(img, fb, lbl);
+
+        btn.addEventListener('click', () => {
+          this.sound?.unlock();
+          this.sound?.playUiClick();
+          this.callbacks.onSandboxSpawnYokai?.(y.kind);
+          this.markDirty();
+        });
+        this.sandboxYokaiGrid.appendChild(btn);
+      }
+    }
+
     // 5. Quick Actions (+5000 res, +Spirit, AI toggle, Fog toggle)
     this.btnSandboxRes.addEventListener('click', () => {
       this.sound?.unlock();
@@ -1708,12 +1842,31 @@ export class HudController {
     }
   }
 
-  private updateSelectionPanel(snapshot: SimSnapshot, player: PlayerState): void {
+  private updateSelectionPanel(
+    snapshot: SimSnapshot,
+    player: PlayerState,
+    selectedAnimalId: number | null = null
+  ): void {
     const selectedUnits = snapshot.units.filter((u) => u.selected && u.hp > 0);
     const selectedBuildings = snapshot.buildings.filter((b) => b.selected && b.hp > 0);
     const totalCount = selectedUnits.length + selectedBuildings.length;
 
     if (totalCount === 0) {
+      const selectedAnimal =
+        selectedAnimalId !== null
+          ? (snapshot.animals.find((a) => a.id === selectedAnimalId) ?? null)
+          : null;
+      if (selectedAnimal) {
+        const sig = `a:${selectedAnimal.id}:${Math.ceil(selectedAnimal.hp)}/${Math.ceil(selectedAnimal.maxHp)}:${selectedAnimal.animState}:${selectedAnimal.dead ? 1 : 0}:${Math.floor(selectedAnimal.foodRemaining)}`;
+        if (sig === this.lastSelectionSig) return;
+        this.lastSelectionSig = sig;
+        this.selectionEmpty.hidden = true;
+        this.selectionSingle.hidden = false;
+        this.selectionMulti.hidden = true;
+        this.renderSingleAnimal(selectedAnimal, snapshot);
+        return;
+      }
+
       if (this.lastSelectionSig === 'empty') return;
       this.lastSelectionSig = 'empty';
       this.selectionEmpty.hidden = false;
@@ -1759,6 +1912,66 @@ export class HudController {
     this.selectionSingle.hidden = true;
     this.selectionMulti.hidden = false;
     this.renderMultiSelection(selectedUnits, selectedBuildings);
+  }
+
+  private renderSingleAnimal(animal: AnimalEntity, snapshot: SimSnapshot): void {
+    const lore = CREATURE_LORE[animal.kind];
+    this.setImgWithFallback(
+      this.selPortraitImg,
+      this.selPortraitFallback,
+      lore.iconPath,
+      lore.hanko
+    );
+    this.selTeamTag.style.background = lore.badgeColor;
+    if (this.selHankoStamp) {
+      this.selHankoStamp.textContent = lore.hanko;
+    }
+    this.updateHpBar(Math.max(0, animal.hp), Math.max(1, animal.maxHp));
+
+    this.selName.textContent = lore.name;
+    const stateLabel = animal.dead
+      ? 'Побеждён'
+      : animal.animState === 'Attack'
+        ? 'В бою'
+        : animal.animState === 'Run'
+          ? 'Преследует'
+          : animal.animState === 'Walk'
+            ? 'Патрулирует'
+            : lore.subtitle;
+    this.selSub.textContent = `${lore.kanji} · ${stateLabel}`;
+
+    const statsSig = `sa:${animal.id}:${animal.kind}:${animal.dead ? 1 : 0}:${Math.floor(animal.foodRemaining)}`;
+    if (statsSig !== this.lastSelStatsSig) {
+      this.lastSelStatsSig = statsSig;
+      const badges: string[] = [];
+      if (animal.isMythic || (animal.attackDamage ?? 0) > 0) {
+        badges.push(`<span class="stat-badge">Атака: <strong>${animal.attackDamage ?? 16}</strong></span>`);
+        const rng = animal.attackRange ?? 1.9;
+        badges.push(
+          `<span class="stat-badge">${rng > 3 ? `Дальность: <strong>${rng.toFixed(1)}</strong>` : 'Ближний бой'}</span>`
+        );
+      }
+      if (lore.rewardText) {
+        badges.push(`<span class="stat-badge">Награда: <strong>${lore.rewardText}</strong></span>`);
+      } else if (animal.foodRemaining > 0) {
+        badges.push(`<span class="stat-badge">Пища: <strong>${Math.ceil(animal.foodRemaining)}</strong></span>`);
+      }
+      badges.push(`<span class="stat-badge">${lore.trait}</span>`);
+      this.selStatsRow.innerHTML = badges.join('');
+    }
+
+    // Check if guarding an unclaimed nearby Treasure Shrine
+    let extraText = lore.description;
+    if (animal.isMythic && snapshot.treasures && snapshot.treasures.length > 0) {
+      const guarded = snapshot.treasures.find(
+        (tr) => !tr.claimed && Math.hypot(tr.x - animal.homePos.x, tr.z - animal.homePos.z) < 9.0
+      );
+      if (guarded) {
+        extraText = `${lore.description} Охраняет: «${guarded.name}».`;
+      }
+    }
+    this.selExtraRow.textContent = extraText;
+    this.selQueueWrap.hidden = true;
   }
 
   private renderSingleUnit(unit: UnitEntity, player: PlayerState, techSig: string): void {

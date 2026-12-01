@@ -13,6 +13,7 @@ import type {
   DifficultyLevel,
   FormationKind,
   GameConfig,
+  MythGuardianKind,
   SimEvent,
   SimSnapshot,
   TeamId,
@@ -236,6 +237,7 @@ async function bootstrap(): Promise<void> {
   let simAccumulator = 0;
   let sandboxBuildKind: BuildingKind | null = null;
   let activeBrushPower: BrushPowerId | null = null;
+  let selectedAnimalId: number | null = null;
 
   let fpsFrames = 0;
   let fpsAccum = 0;
@@ -340,6 +342,18 @@ async function bootstrap(): Promise<void> {
       if (spawned) {
         vfx.spawnMoveMarker(spawned.x, spawned.y, spawned.z);
       }
+      hud.markDirty();
+    },
+    onSandboxSpawnYokai: (kind: MythGuardianKind) => {
+      if (sim.getMode() !== 'training') return;
+      const target = camera.getTarget();
+      const ox = (Math.random() - 0.5) * 4.5;
+      const oz = (Math.random() - 0.5) * 4.5;
+      const animal = sim.sandboxSpawnYokai(kind, target.x + ox, target.z + oz);
+      vfx.spawnSakuraSparkle(animal.x, animal.y + 0.6, animal.z);
+      selectedAnimalId = animal.id;
+      sim.setSelection([], []);
+      worldRenderer.setSelectedAnimalId(selectedAnimalId);
       hud.markDirty();
     },
     onSandboxAddResources: () => {
@@ -512,6 +526,8 @@ async function bootstrap(): Promise<void> {
       hud.markDirty();
       const snap = sim.getSnapshot();
       if (selection.kind === 'units') {
+        selectedAnimalId = null;
+        worldRenderer.setSelectedAnimalId(null);
         sim.setSelection(selection.unitIds, []);
         const playerUnits = selection.unitIds
           .map((id) => snap.units.find((u) => u.id === id))
@@ -521,12 +537,21 @@ async function bootstrap(): Promise<void> {
           sound.playSelectUnit(isMilitary);
         }
       } else if (selection.kind === 'building') {
+        selectedAnimalId = null;
+        worldRenderer.setSelectedAnimalId(null);
         sim.setSelection([], [selection.buildingId]);
         const b = snap.buildings.find((item) => item.id === selection.buildingId);
         if (b && b.team === 0) {
           sound.playUiClick();
         }
+      } else if (selection.kind === 'animal') {
+        selectedAnimalId = selection.animalId;
+        worldRenderer.setSelectedAnimalId(selectedAnimalId);
+        sim.setSelection([], []);
+        sound.playUiClick();
       } else {
+        selectedAnimalId = null;
+        worldRenderer.setSelectedAnimalId(null);
         sim.setSelection([], []);
       }
     },
@@ -1125,7 +1150,8 @@ async function bootstrap(): Promise<void> {
           aiEnabled: sim.isAiEnabled(),
           revealMap: sim.isRevealMap(),
           activeSandboxBuildKind: sandboxBuildKind,
-        }
+        },
+        selectedAnimalId
       );
     }
   });

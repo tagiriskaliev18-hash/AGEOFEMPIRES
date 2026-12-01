@@ -11,7 +11,6 @@ import type {
   BuildingKind,
   CivId,
   FogState,
-  MythGuardianKind,
   PlayerState,
   ResourceNode,
   SimSnapshot,
@@ -22,13 +21,10 @@ import type {
 } from '../data/types.ts';
 import {
   animateEraDecorBanners,
-  animateMythGuardian,
   animateTreasureShrine,
   buildEraBuildingDecor,
-  createMythGuardianVisual,
   createTreeStumpVisual,
   createTreasureShrineVisual,
-  type MythGuardianRig,
   type TreasureShrineVisual,
 } from './MythicAndEraDecor.ts';
 import { UNITS } from '../data/units.ts';
@@ -182,6 +178,7 @@ interface ResourceBatch {
     instancedMesh: THREE.InstancedMesh;
     outlineMesh?: THREE.InstancedMesh;
     localMatrix: THREE.Matrix4;
+    isCanopy: boolean;
   }>;
   instanceIds: number[];
 }
@@ -209,16 +206,19 @@ type AnimalAnimState = AnimalEntity['animState'];
 interface AnimalVisual {
   id: number;
   kind: AnimalEntity['kind'];
+  isMythic: boolean;
   team: TeamId | null;
   group: THREE.Group;
   modelRoot: THREE.Object3D;
+  selectionRing: THREE.Mesh;
+  baseRingScale: number;
   mixer: THREE.AnimationMixer | null;
   actions: Map<AnimalAnimState, THREE.AnimationAction>;
   activeAction: THREE.AnimationAction | null;
   currentState: AnimalAnimState | null;
   pendingAnimationDt: number;
   sunDiscHalo: THREE.Group | null;
-  mythRig?: MythGuardianRig;
+  kitsuneOrbs?: THREE.Mesh[];
   hpBarGroup?: THREE.Group;
   hpFill?: THREE.Mesh;
   hpFillMat?: THREE.MeshBasicMaterial;
@@ -286,6 +286,10 @@ const ANIMAL_MODEL_PATHS: Partial<Record<AnimalEntity['kind'], string>> = {
   deer: 'models/animal_deer.glb',
   fox: 'models/animal_fox.glb',
   amaterasu_wolf: 'models/animal_amaterasu_wolf.glb',
+  oni: 'models/yokai_oni.glb',
+  tengu: 'models/yokai_tengu.glb',
+  kitsune: 'models/yokai_kitsune.glb',
+  kappa: 'models/yokai_kappa.glb',
 };
 
 const DRUM_BRIDGE_PATH = 'models/prop_drum_bridge.glb';
@@ -958,7 +962,15 @@ export class WorldRenderer {
   private readonly animalVisuals = new Map<number, AnimalVisual>();
   private readonly treasureVisuals = new Map<number, TreasureShrineVisual>();
   private readonly resourceStumps = new Map<number, THREE.Group>();
-  private readonly resourceHitShakes = new Map<number, { t: number; dur: number; amp: number }>();
+  private readonly resourceHitShakes = new Map<
+    number,
+    { t: number; dur: number; isMine: boolean; dirAngle: number }
+  >();
+  private selectedAnimalId: number | null = null;
+
+  public setSelectedAnimalId(id: number | null): void {
+    this.selectedAnimalId = id;
+  }
   private readonly resourceLastAmountRatio = new Map<number, number>();
 
   // Resource InstancedMesh batches + falling tree pool
@@ -4147,6 +4159,7 @@ export class WorldRenderer {
         instancedMesh: THREE.InstancedMesh;
         outlineMesh?: THREE.InstancedMesh;
         localMatrix: THREE.Matrix4;
+        isCanopy: boolean;
       }> = [];
 
       for (let s = 0; s < submeshes.length; s++) {
@@ -4227,7 +4240,7 @@ export class WorldRenderer {
           this.resourcesGroup.add(outlineMesh);
         }
 
-        batchMeshes.push({ instancedMesh: im, outlineMesh, localMatrix: sub.localMatrix });
+        batchMeshes.push({ instancedMesh: im, outlineMesh, localMatrix: sub.localMatrix, isCanopy: sub.isCanopy });
       }
 
       for (let i = 0; i < list.length; i++) {
@@ -4293,10 +4306,13 @@ export class WorldRenderer {
   }
 
   public triggerResourceHit(resourceId: number, isMine = false): void {
+    const prev = this.resourceHitShakes.get(resourceId);
+    const dirAngle = prev ? prev.dirAngle : hashId(resourceId, 11) * Math.PI * 2;
     this.resourceHitShakes.set(resourceId, {
       t: 0,
-      dur: isMine ? 0.28 : 0.42,
-      amp: isMine ? 0.045 : 0.115,
+      dur: isMine ? 0.16 : 0.26,
+      isMine,
+      dirAngle,
     });
   }
 
@@ -4344,7 +4360,8 @@ export class WorldRenderer {
       shake.t += dt;
       if (shake.t >= shake.dur) {
         this.resourceHitShakes.delete(rid);
-        // Restore clean rest matrix after shake settles
+        // Trigger one clean rest update in the loop below (preserves mine wear & pre-fall tree lean!)
+        this.resourceLastAmountRatio.delete(rid);
         const slot = this.resourceSlots.get(rid);
         if (slot && slot.visibleInMesh) {
           const batch = this.resourceBatches.get(slot.kind);
@@ -4376,45 +4393,81 @@ export class WorldRenderer {
       slot.depleted = r.depleted;
 
       const shake = this.resourceHitShakes.get(r.id);
+      const remainRatio = clamp(r.amount / Math.max(1, r.maxAmount), 0.05, 1);
       const mineRatio = isMine ? clamp(r.amount / Math.max(1, r.maxAmount), 0.15, 1) : 1;
       const prevRatio = this.resourceLastAmountRatio.get(r.id) ?? 1;
       const mineShrank = isMine && Math.abs(mineRatio - prevRatio) >= 0.04;
+      const treePreLean = isTree && remainRatio < 0.25;
+      const treeLeanChanged = treePreLean && Math.abs(remainRatio - prevRatio) >= 0.03;
 
-      if (shouldShowInBatch !== slot.visibleInMesh || (shouldShowInBatch && (shake !== undefined || mineShrank))) {
+      if (
+        shouldShowInBatch !== slot.visibleInMesh ||
+        (shouldShowInBatch && (shake !== undefined || mineShrank || treeLeanChanged))
+      ) {
         slot.visibleInMesh = shouldShowInBatch;
         if (mineShrank) this.resourceLastAmountRatio.set(r.id, mineRatio);
+        if (treeLeanChanged) this.resourceLastAmountRatio.set(r.id, remainRatio);
         const batch = this.resourceBatches.get(slot.kind);
         if (batch) {
-          let activeBase = slot.baseMatrix;
-          if (shouldShowInBatch && (shake !== undefined || (isMine && mineRatio < 0.99))) {
-            // Compose shaken / worn matrix cleanly around resource pivot
-            const safeScale = clamp(r.scale, 0.6, 1.35);
-            if (isTree) {
-              const xzScale = safeScale * (0.88 + hashId(r.id, 1) * 0.25);
-              const yScale = safeScale * (0.84 + hashId(r.id, 2) * 0.34);
-              this.tmpScale.set(xzScale, yScale, xzScale);
-            } else if (isMine) {
-              const wear = 0.58 + 0.42 * mineRatio;
-              this.tmpScale.set(safeScale * (0.76 + 0.24 * mineRatio), safeScale * wear, safeScale * (0.76 + 0.24 * mineRatio));
-            } else {
-              this.tmpScale.setScalar(safeScale);
-            }
-            const wobble = shake ? Math.sin(shake.t * 38) * Math.exp(-shake.t * 8.5) * shake.amp : 0;
-            this.tmpEuler.set(wobble, r.rotation, wobble * 0.72);
-            this.tmpQuat.setFromEuler(this.tmpEuler);
-            this.tmpVec3.set(r.x, r.y, r.z);
-            this.tmpMat4.compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
-            activeBase = this.tmpMat4;
-          }
+          const safeScale = clamp(r.scale, 0.6, 1.35);
+          const treeXzScale = safeScale * (0.88 + hashId(r.id, 1) * 0.25);
+          const treeYScale = safeScale * (0.84 + hashId(r.id, 2) * 0.34);
+
+          // Natural subtle pre-fall lean only when a tree is heavily notched (<25% wood left)
+          const leanAmt = treePreLean ? (1 - remainRatio / 0.25) * 0.055 : 0;
+          const leanAngle = r.rotation + hashId(r.id, 7) * Math.PI * 2;
+          const leanX = Math.cos(leanAngle) * leanAmt;
+          const leanZ = Math.sin(leanAngle) * leanAmt;
 
           for (let m = 0; m < batch.meshes.length; m++) {
             const entry = batch.meshes[m]!;
-            if (shouldShowInBatch) {
-              this.tmpMat4B.multiplyMatrices(activeBase, entry.localMatrix);
-              entry.instancedMesh.setMatrixAt(slot.batchIndex, this.tmpMat4B);
-            } else {
+            if (!shouldShowInBatch) {
               entry.instancedMesh.setMatrixAt(slot.batchIndex, this.zeroScaleMatrix);
+              entry.instancedMesh.instanceMatrix.needsUpdate = true;
+              continue;
             }
+
+            let activeBase = slot.baseMatrix;
+            if (shake !== undefined || (isMine && mineRatio < 0.99) || leanAmt > 0.001) {
+              if (isTree) {
+                this.tmpScale.set(treeXzScale, treeYScale, treeXzScale);
+                let tiltX = leanX;
+                let tiltZ = leanZ;
+                if (shake) {
+                  // Realistic heavy timber chop physics:
+                  // - Trunk stays solidly rooted (tiny single damped thud <= 0.008 rad)
+                  // - Canopy branches shiver subtly (~0.022 rad) as leaves/petals shed
+                  const p = Math.min(1, shake.t / Math.max(0.05, shake.dur));
+                  const impulse = entry.isCanopy
+                    ? Math.sin(shake.t * 16.0) * Math.exp(-shake.t * 9.0) * 0.021
+                    : Math.sin(p * Math.PI) * Math.exp(-shake.t * 10.5) * 0.008;
+                  tiltX += Math.cos(shake.dirAngle) * impulse;
+                  tiltZ += Math.sin(shake.dirAngle) * impulse;
+                }
+                this.tmpEuler.set(tiltX, r.rotation, tiltZ);
+              } else if (isMine) {
+                // Rock/ore deposits NEVER wobble like rubber — subtle compression recoil only
+                const wearY = 0.58 + 0.42 * mineRatio;
+                const wearXZ = 0.76 + 0.24 * mineRatio;
+                const recoil = shake ? Math.sin((shake.t / shake.dur) * Math.PI) * 0.018 : 0;
+                this.tmpScale.set(
+                  safeScale * wearXZ * (1 + recoil * 0.6),
+                  safeScale * wearY * (1 - recoil),
+                  safeScale * wearXZ * (1 + recoil * 0.6),
+                );
+                this.tmpEuler.set(0, r.rotation, 0);
+              } else {
+                this.tmpScale.setScalar(safeScale);
+                this.tmpEuler.set(0, r.rotation, 0);
+              }
+              this.tmpQuat.setFromEuler(this.tmpEuler);
+              this.tmpVec3.set(r.x, r.y, r.z);
+              this.tmpMat4.compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
+              activeBase = this.tmpMat4;
+            }
+
+            this.tmpMat4B.multiplyMatrices(activeBase, entry.localMatrix);
+            entry.instancedMesh.setMatrixAt(slot.batchIndex, this.tmpMat4B);
             entry.instancedMesh.instanceMatrix.needsUpdate = true;
           }
         }
@@ -4538,16 +4591,71 @@ export class WorldRenderer {
       this.updateAnimalAnim(vis, a.animState);
       if (inFrustum) {
         const distSq = camPos.distanceToSquared(this.tmpVec3);
-        if (vis.mythRig) {
-          animateMythGuardian(vis.mythRig, a.animState, this.elapsedSeconds, a.id);
+        const isSelected = !a.dead && this.selectedAnimalId === vis.id;
+        vis.selectionRing.visible = isSelected;
+        if (isSelected) {
+          const pulse = 1 + Math.sin(this.elapsedSeconds * 5.0) * 0.05;
+          vis.selectionRing.rotation.y = this.elapsedSeconds * 0.65 + vis.id * 0.4;
+          vis.selectionRing.scale.setScalar(vis.baseRingScale * pulse);
+        }
+
+        if (vis.mixer) {
+          vis.pendingAnimationDt += dt;
+          // Update mythic yokai animations EVERY frame for ultra-fluid skeletal motion!
+          if (vis.isMythic || distSq <= 64 * 64 || ((this.frameCounter + vis.id) & 1) === 0) {
+            vis.mixer.update(vis.pendingAnimationDt);
+            vis.pendingAnimationDt = 0;
+          }
+        }
+
+        if (vis.isMythic) {
           if (a.hitFlashTimer && a.hitFlashTimer > 0) {
-            const punch = 1 + (a.hitFlashTimer / 0.18) * 0.12;
+            const punch = 1 + (a.hitFlashTimer / 0.18) * 0.1;
             vis.modelRoot.scale.setScalar(punch);
           } else {
             vis.modelRoot.scale.setScalar(1);
           }
+
+          // Orbiting luminous Kitsunebi foxfire orbs around Kyubi-no-Kitsune
+          if (vis.kitsuneOrbs) {
+            const orbSpd = a.animState === 'Attack' ? 4.8 : a.animState === 'Run' ? 3.4 : 1.9;
+            const orbRad = a.animState === 'Attack' ? 1.15 : 0.88;
+            for (let oi = 0; oi < vis.kitsuneOrbs.length; oi++) {
+              const orb = vis.kitsuneOrbs[oi]!;
+              orb.visible = !a.dead;
+              if (!a.dead) {
+                const ang = this.elapsedSeconds * orbSpd + (oi / vis.kitsuneOrbs.length) * Math.PI * 2 + vis.id;
+                orb.position.set(
+                  Math.cos(ang) * orbRad,
+                  1.18 + Math.sin(this.elapsedSeconds * 3.4 + oi * 2.1) * 0.2,
+                  Math.sin(ang) * orbRad,
+                );
+              }
+            }
+          }
+
+          // Expressive mythic combat & spirit aura particles
+          if (!a.dead) {
+            vis.sparkleTimer += dt;
+            const interval = a.animState === 'Attack' ? 0.22 : 0.85;
+            if (vis.sparkleTimer >= interval) {
+              vis.sparkleTimer = 0;
+              if (a.animState === 'Attack') {
+                if (a.kind === 'oni') {
+                  this.vfx.spawnDustPuff(vis.x + Math.sin(vis.rotation) * 1.1, vis.y + 0.25, vis.z + Math.cos(vis.rotation) * 1.1, vis.rotation);
+                } else if (a.kind === 'tengu' || a.kind === 'kitsune') {
+                  this.vfx.spawnSakuraSparkle(vis.x, vis.y + 1.2, vis.z);
+                } else if (a.kind === 'kappa') {
+                  this.vfx.spawnDustPuff(vis.x, vis.y + 0.3, vis.z, vis.rotation);
+                }
+              } else if (a.kind === 'kitsune') {
+                this.vfx.spawnSakuraSparkle(vis.x, vis.y + 0.8, vis.z);
+              }
+            }
+          }
+
           if (vis.hpBarGroup && vis.hpFill && vis.hpFillMat) {
-            const showHp = !a.dead && a.hp < a.maxHp;
+            const showHp = !a.dead && (a.hp < a.maxHp || isSelected);
             vis.hpBarGroup.visible = showHp;
             if (showHp) {
               vis.hpBarGroup.quaternion.copy(cam.quaternion);
@@ -4556,12 +4664,6 @@ export class WorldRenderer {
               vis.hpFill.position.x = -(1 - ratio) * 0.54;
               vis.hpFillMat.color.setHex(0xe85238);
             }
-          }
-        } else if (vis.mixer) {
-          vis.pendingAnimationDt += dt;
-          if (distSq <= 58 * 58 || ((this.frameCounter + vis.id) & 1) === 0) {
-            vis.mixer.update(vis.pendingAnimationDt);
-            vis.pendingAnimationDt = 0;
           }
         }
 
@@ -4597,6 +4699,13 @@ export class WorldRenderer {
       if (!this.seenAnimalIds.has(id)) {
         this.animalsGroup.remove(vis.group);
         vis.mixer?.stopAllAction();
+        (vis.selectionRing.material as THREE.Material).dispose();
+        if (vis.kitsuneOrbs) {
+          for (const orb of vis.kitsuneOrbs) {
+            orb.geometry.dispose();
+            (orb.material as THREE.Material).dispose();
+          }
+        }
         if (vis.sunDiscHalo) {
           vis.sunDiscHalo.traverse((o) => {
             const m = o as THREE.Mesh;
@@ -4657,50 +4766,11 @@ export class WorldRenderer {
     const group = new THREE.Group();
     group.position.set(a.x, a.y, a.z);
 
-    if (a.isMythic || a.kind === 'oni' || a.kind === 'tengu' || a.kind === 'kitsune' || a.kind === 'kappa') {
-      const mythRig = createMythGuardianVisual(a.kind as MythGuardianKind);
-      const modelRoot = mythRig.root;
-      modelRoot.rotation.y = a.rotation;
-      this.assetManager.attachMangaOutlines(modelRoot, 1.09, false);
-      if (!this.outlinesEnabled) {
-        modelRoot.traverse((obj) => {
-          if (obj.userData?.isMangaOutline) obj.visible = false;
-        });
-      }
-      group.add(modelRoot);
-
-      const barH = a.kind === 'oni' ? 2.85 : a.kind === 'tengu' ? 2.65 : 1.95;
-      const { hpBarGroup, hpFill, hpFillMat } = this.createHpBar(barH);
-      group.add(hpBarGroup);
-
-      this.tagPickable(group, 'animal', a.id);
-
-      return {
-        id: a.id,
-        kind: a.kind,
-        team: a.team,
-        group,
-        modelRoot,
-        mixer: null,
-        actions: new Map(),
-        activeAction: null,
-        currentState: a.animState,
-        pendingAnimationDt: 0,
-        sunDiscHalo: null,
-        mythRig,
-        hpBarGroup,
-        hpFill,
-        hpFillMat,
-        sparkleTimer: 0,
-        x: a.x,
-        y: a.y,
-        z: a.z,
-        rotation: a.rotation,
-      };
-    }
-
+    const isMythic = Boolean(
+      a.isMythic || a.kind === 'oni' || a.kind === 'tengu' || a.kind === 'kitsune' || a.kind === 'kappa',
+    );
     const path = ANIMAL_MODEL_PATHS[a.kind] ?? 'models/animal_fox.glb';
-    const cloned = this.assetManager.cloneAnimatedModel(path, a.team);
+    const cloned = this.assetManager.cloneAnimatedModel(path, isMythic ? null : a.team);
     const modelRoot = cloned.scene;
     if (!this.outlinesEnabled) {
       modelRoot.traverse((obj) => {
@@ -4710,10 +4780,69 @@ export class WorldRenderer {
     modelRoot.rotation.y = a.rotation;
     group.add(modelRoot);
 
+    // Calligraphic Enso selection ring under every creature (clickable!)
+    const baseRingScale = isMythic
+      ? Math.max(1.05, a.radius * 1.55)
+      : Math.max(0.68, a.radius * 1.45);
+    const ringColor = isMythic
+      ? 0xff5a36
+      : a.kind === 'amaterasu_wolf'
+        ? 0xffdf78
+        : 0xe6c86e;
+    const ringMat = new THREE.MeshBasicMaterial({
+      map: this.selectedEnsoTex,
+      color: ringColor,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const selectionRing = new THREE.Mesh(this.ensoPlaneGeo, ringMat);
+    selectionRing.scale.setScalar(baseRingScale);
+    selectionRing.position.y = 0.06;
+    selectionRing.visible = false;
+    selectionRing.renderOrder = 3;
+    selectionRing.castShadow = false;
+    selectionRing.raycast = NOOP_INDICATOR_RAYCAST;
+    group.add(selectionRing);
+
     let sunDiscHalo: THREE.Group | null = null;
     if (a.kind === 'amaterasu_wolf') {
       sunDiscHalo = this.createAmaterasuSunHalo();
       modelRoot.add(sunDiscHalo);
+    }
+
+    // Orbiting luminous Kitsunebi spirit fire wisps around Kyubi-no-Kitsune
+    let kitsuneOrbs: THREE.Mesh[] | undefined;
+    if (a.kind === 'kitsune') {
+      kitsuneOrbs = [];
+      for (let i = 0; i < 3; i++) {
+        const orbMat = new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? 0x62f2ff : 0xffdf7a,
+          transparent: true,
+          opacity: 0.9,
+        });
+        const orb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), orbMat);
+        orb.castShadow = false;
+        orb.raycast = NOOP_INDICATOR_RAYCAST;
+        group.add(orb);
+        kitsuneOrbs.push(orb);
+      }
+    }
+
+    let hpBarGroup: THREE.Group | undefined;
+    let hpFill: THREE.Mesh | undefined;
+    let hpFillMat: THREE.MeshBasicMaterial | undefined;
+    if (isMythic) {
+      const barH = a.kind === 'oni' ? 3.25 : a.kind === 'tengu' ? 3.0 : a.kind === 'kitsune' ? 2.25 : 2.1;
+      const bar = this.createHpBar(barH);
+      hpBarGroup = bar.hpBarGroup;
+      hpFill = bar.hpFill;
+      hpFillMat = bar.hpFillMat;
+      group.add(hpBarGroup);
     }
 
     const mixer = new THREE.AnimationMixer(modelRoot);
@@ -4724,15 +4853,22 @@ export class WorldRenderer {
     const vis: AnimalVisual = {
       id: a.id,
       kind: a.kind,
+      isMythic,
       team: a.team,
       group,
       modelRoot,
+      selectionRing,
+      baseRingScale,
       mixer,
       actions,
       activeAction: null,
       currentState: null,
       pendingAnimationDt: 0,
       sunDiscHalo,
+      kitsuneOrbs,
+      hpBarGroup,
+      hpFill,
+      hpFillMat,
       sparkleTimer: 0,
       x: a.x,
       y: a.y,
@@ -5005,6 +5141,32 @@ export class WorldRenderer {
       return {
         type: 'unit',
         id: bestUnitId,
+        point: new THREE.Vector3(vis.x, vis.y, vis.z),
+      };
+    }
+
+    // Screen-space fallback for creatures (mythic yokai & wildlife) so clicking them is effortless
+    let bestAnimalId: number | null = null;
+    let bestAnimalDistSq = 0.044 * 0.044;
+    for (const vis of this.animalVisuals.values()) {
+      if (!vis.group.visible) continue;
+      const aimY = vis.isMythic ? 1.25 : 0.65;
+      this.tmpVec3.set(vis.x, vis.y + aimY, vis.z).project(cam);
+      if (this.tmpVec3.z > 1) continue;
+      const dx = this.tmpVec3.x - ndcX;
+      const dy = this.tmpVec3.y - ndcY;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestAnimalDistSq) {
+        bestAnimalDistSq = dSq;
+        bestAnimalId = vis.id;
+      }
+    }
+
+    if (bestAnimalId !== null) {
+      const vis = this.animalVisuals.get(bestAnimalId)!;
+      return {
+        type: 'animal',
+        id: bestAnimalId,
         point: new THREE.Vector3(vis.x, vis.y, vis.z),
       };
     }

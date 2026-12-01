@@ -3769,7 +3769,16 @@ export class GameSimulation implements SimCommandHost {
                 const oppTeam: TeamId = target.team === 0 ? 1 : 0;
                 this.applyDamageToUnit(target, dmg, 'melee', oppTeam);
                 if (a.kind === 'oni') {
-                  this.applyKnockback(target, a.x, a.z, 5.8);
+                  this.applyKnockback(target, a.x, a.z, 6.2);
+                  // Sweeping Kanabo splash slam damages adjacent enemies!
+                  for (let k = 0; k < this.units.length; k++) {
+                    const other = this.units[k]!;
+                    if (other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) continue;
+                    if (Math.hypot(other.x - target.x, other.z - target.z) <= 2.3) {
+                      this.applyDamageToUnit(other, Math.round(dmg * 0.45), 'melee', oppTeam);
+                      this.applyKnockback(other, a.x, a.z, 4.2);
+                    }
+                  }
                 }
                 this.events.push({
                   type: 'melee_hit',
@@ -3782,29 +3791,30 @@ export class GameSimulation implements SimCommandHost {
             }
           }
         } else {
-          // Patrol serenely around Treasure Shrine & gently recover health out of combat
+          // Lively patrol around Treasure Shrine so players clearly see Walk + Idle skeletal animations
           if (a.hp < a.maxHp) {
             a.hp = Math.min(a.maxHp, a.hp + dt * 5.0);
           }
-          if (distHome > 4.5) {
+          if (distHome > 5.0) {
             this.moveAnimalToward(a, a.homePos.x, a.homePos.z, 3.0, dt, 'Walk');
           } else if (a.targetPos) {
             const d = Math.hypot(a.targetPos.x - a.x, a.targetPos.z - a.z);
-            if (d < 0.6) {
+            if (d < 0.65) {
               a.targetPos = null;
               a.vx = 0;
               a.vz = 0;
               a.animState = 'Idle';
             } else {
-              this.moveAnimalToward(a, a.targetPos.x, a.targetPos.z, 1.9, dt, 'Walk');
+              const patrolSpd = a.kind === 'tengu' ? 2.5 : a.kind === 'kitsune' ? 2.6 : a.kind === 'kappa' ? 2.1 : 1.75;
+              this.moveAnimalToward(a, a.targetPos.x, a.targetPos.z, patrolSpd, dt, 'Walk');
             }
           } else {
             a.vx = 0;
             a.vz = 0;
             a.animState = 'Idle';
-            if (this.rng() < 0.018) {
+            if (this.rng() < 0.042) {
               const ang = this.rng() * Math.PI * 2;
-              const r = 1.6 + this.rng() * 2.4;
+              const r = 2.0 + this.rng() * 3.0;
               const nx = clamp(a.homePos.x + Math.cos(ang) * r, -MAP_HALF + 4, MAP_HALF - 4);
               const nz = clamp(a.homePos.z + Math.sin(ang) * r, -MAP_HALF + 4, MAP_HALF - 4);
               if (this.nav.isWorldWalkable(nx, nz)) {
@@ -4700,6 +4710,48 @@ export class GameSimulation implements SimCommandHost {
       }
     }
     return best;
+  }
+
+  public sandboxSpawnYokai(kind: MythGuardianKind, x: number, z: number): AnimalEntity {
+    const stats: Record<MythGuardianKind, { hp: number; radius: number; dmg: number; range: number }> = {
+      oni: { hp: 230, radius: 0.9, dmg: 24, range: 2.1 },
+      tengu: { hp: 155, radius: 0.72, dmg: 16, range: 8.5 },
+      kitsune: { hp: 140, radius: 0.68, dmg: 15, range: 9.2 },
+      kappa: { hp: 135, radius: 0.65, dmg: 16, range: 1.85 },
+    };
+    const st = stats[kind];
+    const sx = clamp(x, -MAP_HALF + 4, MAP_HALF - 4);
+    const sz = clamp(z, -MAP_HALF + 4, MAP_HALF - 4);
+    const sy = this.map.sampleHeight(sx, sz);
+    const entity: AnimalEntity = {
+      id: this.nextId++,
+      kind,
+      team: null,
+      x: sx,
+      y: sy,
+      z: sz,
+      vx: 0,
+      vz: 0,
+      rotation: this.rng() * Math.PI * 2,
+      radius: st.radius,
+      hp: st.hp,
+      maxHp: st.hp,
+      foodRemaining: 0,
+      isHostile: true,
+      isSacred: false,
+      isMythic: true,
+      attackDamage: st.dmg,
+      attackRange: st.range,
+      hitFlashTimer: 0,
+      dead: false,
+      animState: 'Idle',
+      targetUnitId: null,
+      targetPos: null,
+      homePos: { x: sx, z: sz },
+      attackCooldown: 0,
+    };
+    this.animals.push(entity);
+    return entity;
   }
 
   private findNearestEnemyBuildingInRange(

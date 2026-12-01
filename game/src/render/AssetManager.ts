@@ -118,6 +118,10 @@ export const NATURE_WILDLIFE_PATHS: readonly string[] = [
   'models/animal_deer.glb',
   'models/animal_fox.glb',
   'models/animal_amaterasu_wolf.glb',
+  'models/yokai_oni.glb',
+  'models/yokai_tengu.glb',
+  'models/yokai_kitsune.glb',
+  'models/yokai_kappa.glb',
 ];
 
 export const LANDMARK_PROP_PATHS: readonly string[] = [
@@ -1227,13 +1231,20 @@ export class AssetManager {
     if (file.startsWith('bldg_')) return `Японское зодчество: ${file.replace('bldg_jp_', '').replace('.glb', '')}`;
     if (file.startsWith('unit_')) return `Самураи и войска: ${file.replace('unit_', '').replace('.glb', '')}`;
     if (file.startsWith('animal_')) return `Духи и звери: ${file.replace('animal_', '').replace('.glb', '')}`;
+    if (file.startsWith('yokai_')) return `Мифические ёкаи: ${file.replace('yokai_', '').replace('.glb', '')}`;
     if (file.startsWith('prop_')) return `Храмовые врата и мосты: ${file.replace('prop_', '').replace('.glb', '')}`;
     return `Природа Синсю: ${file.replace('.glb', '')}`;
   }
 
   public prewarmTeamMaterials(): void {
     for (const [path, asset] of this.assets.entries()) {
-      if (FOLIAGE_PATHS.has(path) || path.includes('res_') || path.includes('scaffolding') || path.includes('prop_')) {
+      if (
+        FOLIAGE_PATHS.has(path) ||
+        path.includes('res_') ||
+        path.includes('scaffolding') ||
+        path.includes('prop_') ||
+        path.includes('yokai_')
+      ) {
         continue;
       }
       asset.scene.traverse((obj) => {

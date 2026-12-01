@@ -349,27 +349,35 @@ export class StrategicAI {
   ): void {
     const hasMarket = myBuildings.some((b) => b.kind === 'market' && b.isConstructed);
     if (!hasMarket) return;
-    const res = snap.players[this.team].resources;
+    const player = snap.players[this.team];
+    const res = player.resources;
+    const nextAge = AGE_TECH_BY_CURRENT_AGE[player.age];
+    const woodKeep = Math.max(950, (nextAge?.cost.wood ?? 0) + 250);
+    const foodKeep = Math.max(1050, (nextAge?.cost.food ?? 0) + 300);
+    const stoneKeep = Math.max(900, (nextAge?.cost.stone ?? 0) + 250);
+    const goldNeed = Math.max(350, nextAge?.cost.gold ?? 350);
 
-    // Sell surplus (> 850) into gold
-    if (res.wood > 880 && res.gold < 320) {
+    // Sell surplus above next-era savings into gold
+    if (res.wood > woodKeep && res.gold < goldNeed) {
       sim.marketTrade(this.team, 'sell', 'wood');
       return;
     }
-    if (res.food > 950 && res.gold < 320) {
+    if (res.food > foodKeep && res.gold < goldNeed) {
       sim.marketTrade(this.team, 'sell', 'food');
       return;
     }
-    if (res.stone > 900 && res.gold < 320) {
+    if (res.stone > stoneKeep && res.gold < goldNeed) {
       sim.marketTrade(this.team, 'sell', 'stone');
       return;
     }
 
-    // Buy bottleneck resource when rich in gold (> 550)
-    if (res.gold > 580) {
-      if (res.wood < 110) sim.marketTrade(this.team, 'buy', 'wood');
-      else if (res.food < 120) sim.marketTrade(this.team, 'buy', 'food');
-      else if (snap.players[this.team].age >= 3 && res.stone < 200) sim.marketTrade(this.team, 'buy', 'stone');
+    // Buy bottleneck resource when rich in gold beyond next-era reserve
+    if (res.gold > goldNeed + 450) {
+      if (res.wood < 180) sim.marketTrade(this.team, 'buy', 'wood');
+      else if (res.food < 220) sim.marketTrade(this.team, 'buy', 'food');
+      else if (player.age >= 2 && res.stone < Math.max(200, nextAge?.cost.stone ?? 200)) {
+        sim.marketTrade(this.team, 'buy', 'stone');
+      }
     }
   }
 

@@ -20,18 +20,22 @@ import type {
 import type { MpLobbySlot, MpLobbyView } from '../ui/HudController';
 
 export type NetCommand =
-  | { type: 'move'; unitIds: number[]; x: number; z: number; attackMove: boolean }
-  | { type: 'attack_unit'; unitIds: number[]; targetId: number }
-  | { type: 'attack_building'; unitIds: number[]; targetId: number }
-  | { type: 'hunt_animal'; unitIds: number[]; animalId: number }
-  | { type: 'gather'; unitIds: number[]; resourceId: number }
-  | { type: 'gather_farm'; unitIds: number[]; farmId: number }
-  | { type: 'repair'; unitIds: number[]; buildingId: number }
-  | { type: 'return_resource'; unitIds: number[]; dropoffId: number }
-  | { type: 'garrison'; unitIds: number[]; buildingId: number }
+  | { type: 'move'; unitIds: number[]; x: number; z: number; attackMove: boolean; queued?: boolean }
+  | { type: 'attack_unit'; unitIds: number[]; targetId: number; queued?: boolean }
+  | { type: 'attack_building'; unitIds: number[]; targetId: number; queued?: boolean }
+  | { type: 'hunt_animal'; unitIds: number[]; animalId: number; queued?: boolean }
+  | { type: 'attack_animal'; unitIds: number[]; targetId: number; queued?: boolean }
+  | { type: 'gather'; unitIds: number[]; resourceId: number; queued?: boolean }
+  | { type: 'gather_farm'; unitIds: number[]; farmId: number; queued?: boolean }
+  | { type: 'work_farm'; unitIds: number[]; farmId: number; queued?: boolean }
+  | { type: 'repair'; unitIds: number[]; buildingId: number; queued?: boolean }
+  | { type: 'return_resource'; unitIds: number[]; dropoffId: number; queued?: boolean }
+  | { type: 'garrison'; unitIds: number[]; buildingId: number; queued?: boolean }
+  | { type: 'patrol'; unitIds: number[]; x: number; z: number; queued?: boolean }
   | { type: 'ungarrison'; buildingId: number }
-  | { type: 'set_rally'; buildingId: number; x: number; z: number }
-  | { type: 'build'; unitIds: number[]; kind: BuildingKind; x: number; z: number; rotation: number }
+  | { type: 'set_rally'; buildingId: number; x: number; z: number; kind?: string; targetId?: number; resourceKind?: string }
+  | { type: 'rally'; buildingId: number; x: number; z: number; kind?: string; targetId?: number; resourceKind?: string }
+  | { type: 'build'; unitIds: number[]; kind: BuildingKind; x: number; z: number; rotation: number; queued?: boolean }
   | { type: 'build_wall_line'; unitIds: number[]; segments: Array<{ x: number; z: number; rotation: number }> }
   | { type: 'queue_unit'; buildingId: number; unitKind: UnitKind }
   | { type: 'queue_tech'; buildingId: number; techId: TechId }
@@ -41,6 +45,7 @@ export type NetCommand =
   | { type: 'demolish_building'; buildingId: number }
   | { type: 'toggle_gate_lock'; buildingId: number }
   | { type: 'convert_wall_to_gate'; wallBuildingId: number }
+  | { type: 'call_town_guards'; buildingId: number }
   | { type: 'accept_peasant_quest'; questId: number }
   | { type: 'decline_peasant_quest'; questId: number }
   | { type: 'pray_at_altar'; buildingId: number }
@@ -61,6 +66,7 @@ export interface CompactResourceDelta {
 
 export interface CompactStateSync {
   isDelta?: boolean;
+  syncIntervalMs?: number;
   removedUnitIds?: number[];
   removedBuildingIds?: number[];
   removedAnimalIds?: number[];
@@ -96,7 +102,10 @@ export interface MpSessionCallbacks {
   onStateSync: (state: CompactStateSync) => void;
   onHostClosed: (reason: string) => void;
   onPingUpdated?: (rttMs: number, syncHz: number) => void;
+  onCommandFeedback?: (msg: { ok: boolean; reason?: string }) => void;
 }
+
+export type MultiplayerCallbacks = MpSessionCallbacks;
 
 export interface MpOpenRoom {
   roomCode: string;
@@ -196,6 +205,107 @@ function normalizeWsUrl(rawAddress: string): string {
 }
 
 const DEFAULT_LOBBY_CIVS: CivId[] = ['oda', 'takeda', 'tokugawa', 'iga', 'uesugi'];
+const SYNC_TIERS_MS = [85, 105, 130, 165] as const;
+const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000] as const;
+
+const FNV1A_OFFSET = 0x811c9dc5;
+const FNV1A_PRIME = 0x01000193;
+
+function fnvMixInt(h: number, val: number): number {
+  h ^= val | 0;
+  return Math.imul(h, FNV1A_PRIME);
+}
+
+function fnvMixStr(h: number, str: string | null | undefined): number {
+  if (!str) return fnvMixInt(h, 0);
+  h = fnvMixInt(h, str.length);
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, FNV1A_PRIME);
+  }
+  return h;
+}
+
+function computeUnitSigHash(u: UnitEntity): number {
+  let h1 = FNV1A_OFFSET;
+  let h2 = 0x9e3779b9;
+
+  const qx = Math.round(u.x * 10);
+  const qy = Math.round(u.y * 10);
+  const qz = Math.round(u.z * 10);
+  const qvx = Math.round(u.vx * 10);
+  const qvz = Math.round(u.vz * 10);
+  const qrot = Math.round(u.rotation * 10);
+  const qhp = Math.round(u.hp);
+
+  h1 = fnvMixInt(h1, qx);
+  h1 = fnvMixInt(h1, qy);
+  h1 = fnvMixInt(h1, qz);
+  h1 = fnvMixInt(h1, qvx);
+  h1 = fnvMixInt(h1, qvz);
+  h1 = fnvMixInt(h1, qrot);
+  h1 = fnvMixInt(h1, qhp);
+  h1 = fnvMixInt(h1, u.team);
+  h1 = fnvMixInt(h1, u.garrisonedInId ?? -1);
+  h1 = fnvMixInt(h1, u.carryAmount);
+  h1 = fnvMixInt(h1, u.attackSeq ?? 0);
+  h1 = fnvMixInt(h1, u.devouredByHeroId ?? -1);
+  h1 = fnvMixInt(h1, u.possessingTargetId ?? -1);
+  h1 = fnvMixInt(h1, u.beingPossessedById ?? -1);
+  h1 = fnvMixInt(h1, Math.round((u.possessProgress ?? 0) * 20));
+  h1 = fnvMixInt(h1, u.possessedByTeam ?? -1);
+  h1 = fnvMixInt(h1, u.heroLevel ?? 0);
+  h1 = fnvMixInt(h1, Math.floor(u.heroMana ?? 0));
+  h1 = fnvMixInt(h1, Math.ceil(u.stealthTimer ?? 0));
+
+  const cds = u.heroSkillCooldowns;
+  if (cds) {
+    h1 = fnvMixInt(h1, Math.ceil(cds[0]));
+    h1 = fnvMixInt(h1, Math.ceil(cds[1]));
+    h1 = fnvMixInt(h1, Math.ceil(cds[2]));
+    h1 = fnvMixInt(h1, Math.ceil(cds[3]));
+  } else {
+    h1 = fnvMixInt(h1, -1);
+  }
+
+  let flags = 0;
+  if ((u.stealthTimer ?? 0) > 0) flags |= 1 << 0;
+  if ((u.stunTimer ?? 0) > 0) flags |= 1 << 1;
+  if ((u.burnTimer ?? 0) > 0) flags |= 1 << 2;
+  if ((u.slowTimer ?? 0) > 0) flags |= 1 << 3;
+  if ((u.poisonTimer ?? 0) > 0) flags |= 1 << 4;
+  if ((u.invulnerableTimer ?? 0) > 0) flags |= 1 << 5;
+  if ((u.transcendenceTimer ?? 0) > 0) flags |= 1 << 6;
+  if ((u.regenOrbTimer ?? 0) > 0) flags |= 1 << 7;
+  if ((u.curseTimer ?? 0) > 0) flags |= 1 << 8;
+  if ((u.solarBuffTimer ?? 0) > 0) flags |= 1 << 9;
+  if ((u.emergeTimer ?? 0) > 0) flags |= 1 << 10;
+  if ((u.flyingTimer ?? 0) > 0) flags |= 1 << 11;
+  if ((u.shiroDismountedTimer ?? 0) > 0) flags |= 1 << 12;
+  if (u.isTownGuard) flags |= 1 << 13;
+  if (u.jorogumoMutated) flags |= 1 << 14;
+  if (u.ondekoSpinning) flags |= 1 << 15;
+  if ((u.danceTranceTimer ?? 0) > 0) flags |= 1 << 16;
+  if (u.isDemonCopy) flags |= 1 << 17;
+  if (u.eyesAwakened) flags |= 1 << 18;
+  h1 = fnvMixInt(h1, flags);
+
+  h1 = fnvMixStr(h1, u.animState);
+  h1 = fnvMixStr(h1, u.order.kind);
+  h1 = fnvMixStr(h1, u.heroCastAnimState);
+  h1 = fnvMixStr(h1, u.carryKind);
+
+  // Secondary 21-bit fold for a 53-bit collision-free JS numeric hash
+  h2 = fnvMixInt(h2, qx ^ qz);
+  h2 = fnvMixInt(h2, qhp);
+  h2 = fnvMixInt(h2, flags);
+  h2 = fnvMixInt(h2, u.possessedByTeam ?? -1);
+  h2 = fnvMixInt(h2, Math.floor(u.heroMana ?? 0));
+  h2 = fnvMixStr(h2, u.order.kind);
+  h2 = fnvMixStr(h2, u.animState);
+
+  return (h2 & 0x1fffff) * 4294967296 + (h1 >>> 0);
+}
 
 export class MultiplayerSession {
   private ws: WebSocket | null = null;
@@ -205,6 +315,14 @@ export class MultiplayerSession {
   private browserUrl = '';
   private roomCode = '';
   private inviteUrl = '';
+  private reconnectToken = '';
+  private intentionalLeave = false;
+  private playerName = '';
+  private lastWsUrl = '';
+  private reconnectAttempt = 0;
+  private reconnectTimer: number | null = null;
+  private awaitingRejoin = false;
+  private forceNextKeyframe = false;
   private cloudMode = false;
   private modeProbed = false;
   private lastLobby: RawServerLobby = {
@@ -221,17 +339,27 @@ export class MultiplayerSession {
   private lastSyncSentMs = 0;
   private pingTimer: number | null = null;
   private myRttMs = 0;
+  private prevRttSampleMs = 0;
+  private jitterMs = 0;
   private clientRtts = new Map<number, number>();
   private currentSyncIntervalMs = 85;
+  private lastSyncIntervalMs = 85;
+  private consecutiveDownshiftSamples = 0;
+  private consecutiveUpshiftSamples = 0;
+  private consecutiveHighBufferSamples = 0;
   private syncSeq = 0;
   private lastResSent = new Map<number, string>();
-  private lastUnitSig = new Map<number, string>();
+  private lastUnitSig = new Map<number, number>();
   private lastBldgSig = new Map<number, string>();
   private lastAnimalSig = new Map<number, string>();
   private lastMetaSig = '';
 
   constructor(callbacks: MpSessionCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  public getLastSyncIntervalMs(): number {
+    return this.lastSyncIntervalMs;
   }
 
   public detectCloudMode(): boolean {
@@ -296,6 +424,8 @@ export class MultiplayerSession {
     startingAge: Age
   ): Promise<void> {
     this.disconnect(false);
+    this.intentionalLeave = false;
+    this.playerName = hostName;
     this.roomCode = '';
     this.inviteUrl = '';
 
@@ -349,6 +479,7 @@ export class MultiplayerSession {
       this.browserUrl = `http://${displayIp}:${serverPort}/`;
       wsUrl = `ws://127.0.0.1:${serverPort}/ws`;
     }
+    this.lastWsUrl = wsUrl;
 
     const disabledAiTeams = this.lastLobby.slots
       .slice(0, playerCount)
@@ -392,9 +523,12 @@ export class MultiplayerSession {
 
   public joinHost(playerName: string, address: string, explicitRoomCode?: string): void {
     this.disconnect(false);
+    this.intentionalLeave = false;
+    this.playerName = playerName;
     const { cleanAddress, roomCode } = parseJoinInput(address, explicitRoomCode, this.detectCloudMode());
     this.roomCode = roomCode;
     const wsUrl = normalizeWsUrl(cleanAddress);
+    this.lastWsUrl = wsUrl;
     this.callbacks.onStatus(
       roomCode ? `Подключение к ${wsUrl} (комната ${roomCode})...` : `Подключение к ${wsUrl}...`,
       'neutral'
@@ -438,10 +572,24 @@ export class MultiplayerSession {
   }
 
   public disconnect(notifyStatus = true): void {
+    this.intentionalLeave = true;
+    this.clearReconnectTimer();
     this.clearPingTimer();
+    this.reconnectAttempt = 0;
+    this.awaitingRejoin = false;
+    this.forceNextKeyframe = false;
+    this.reconnectToken = '';
+    this.lastWsUrl = '';
+    this.playerName = '';
     this.myRttMs = 0;
+    this.prevRttSampleMs = 0;
+    this.jitterMs = 0;
     this.clientRtts.clear();
     this.currentSyncIntervalMs = 85;
+    this.lastSyncIntervalMs = 85;
+    this.consecutiveDownshiftSamples = 0;
+    this.consecutiveUpshiftSamples = 0;
+    this.consecutiveHighBufferSamples = 0;
     this.resetSyncCaches();
     if (this.ws) {
       try {
@@ -581,6 +729,16 @@ export class MultiplayerSession {
     this.sendRaw({ type: 'net_cmd', cmd });
   }
 
+  public sendCommandFeedback(targetTeam: number, ok: boolean, reason?: string): void {
+    if (this.role !== 'host') return;
+    this.sendRaw({
+      type: 'cmd_feedback',
+      targetTeam,
+      ok,
+      ...(reason !== undefined ? { reason } : {}),
+    });
+  }
+
   public queueHostEvents(events: SimEvent[]): void {
     if (this.role !== 'host' || events.length === 0) return;
     for (let i = 0; i < events.length; i++) {
@@ -595,6 +753,13 @@ export class MultiplayerSession {
     }
   }
 
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
   private resetSyncCaches(): void {
     this.syncSeq = 0;
     this.lastSyncSentMs = 0;
@@ -605,31 +770,83 @@ export class MultiplayerSession {
     this.lastMetaSig = '';
   }
 
+  private downshiftSyncInterval(): void {
+    const idx = SYNC_TIERS_MS.indexOf(this.currentSyncIntervalMs as (typeof SYNC_TIERS_MS)[number]);
+    const nextIdx = idx === -1 ? 1 : Math.min(SYNC_TIERS_MS.length - 1, idx + 1);
+    const nextInterval = SYNC_TIERS_MS[nextIdx] ?? 165;
+    if (nextInterval > this.currentSyncIntervalMs) {
+      this.currentSyncIntervalMs = nextInterval;
+      this.lastSyncIntervalMs = nextInterval;
+    }
+  }
+
   private updateAdaptiveSyncInterval(worstRtt: number): void {
-    if (worstRtt <= 60) {
-      this.currentSyncIntervalMs = 85;
-    } else if (worstRtt <= 130) {
-      this.currentSyncIntervalMs = 105;
-    } else if (worstRtt <= 220) {
-      this.currentSyncIntervalMs = 130;
+    const effectiveRtt = worstRtt + Math.round(this.jitterMs * 0.5);
+    let targetInterval: (typeof SYNC_TIERS_MS)[number];
+    if (effectiveRtt <= 60) {
+      targetInterval = 85;
+    } else if (effectiveRtt <= 130) {
+      targetInterval = 105;
+    } else if (effectiveRtt <= 220) {
+      targetInterval = 130;
     } else {
-      this.currentSyncIntervalMs = 165;
+      targetInterval = 165;
+    }
+
+    if (targetInterval > this.currentSyncIntervalMs) {
+      this.consecutiveDownshiftSamples++;
+      this.consecutiveUpshiftSamples = 0;
+      if (this.consecutiveDownshiftSamples >= 2) {
+        this.currentSyncIntervalMs = targetInterval;
+        this.lastSyncIntervalMs = targetInterval;
+        this.consecutiveDownshiftSamples = 0;
+      }
+    } else if (targetInterval < this.currentSyncIntervalMs) {
+      if (this.ws && this.ws.bufferedAmount > 24_000) {
+        this.consecutiveUpshiftSamples = 0;
+        return;
+      }
+      this.consecutiveUpshiftSamples++;
+      this.consecutiveDownshiftSamples = 0;
+      if (this.consecutiveUpshiftSamples >= 2) {
+        this.currentSyncIntervalMs = targetInterval;
+        this.lastSyncIntervalMs = targetInterval;
+        this.consecutiveUpshiftSamples = 0;
+      }
+    } else {
+      this.consecutiveDownshiftSamples = 0;
+      this.consecutiveUpshiftSamples = 0;
     }
   }
 
   public maybeBroadcastState(snapshot: SimSnapshot, force = false): void {
     if (this.role !== 'host' || this.ws?.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
-    if (!force && now - this.lastSyncSentMs < this.currentSyncIntervalMs) return;
+    const forceKeyframe = force || this.forceNextKeyframe;
+    if (!forceKeyframe && now - this.lastSyncSentMs < this.currentSyncIntervalMs) return;
+
+    if (this.ws.bufferedAmount > 24_000) {
+      this.consecutiveHighBufferSamples++;
+      this.consecutiveUpshiftSamples = 0;
+      if (this.consecutiveHighBufferSamples >= 2) {
+        this.downshiftSyncInterval();
+        this.consecutiveHighBufferSamples = 0;
+      }
+    } else {
+      this.consecutiveHighBufferSamples = 0;
+    }
+
     if (!force && this.ws.bufferedAmount > 48_000) return; // Stricter Radmin VPN anti-bufferbloat cap
     this.lastSyncSentMs = now;
+    this.forceNextKeyframe = false;
+    this.lastSyncIntervalMs = this.currentSyncIntervalMs;
 
-    const isKeyframe = force || this.syncSeq % 25 === 0;
+    const isKeyframe = forceKeyframe || this.syncSeq % 25 === 0;
     this.syncSeq++;
     const isDelta = !isKeyframe;
     const q2 = (n: number): number => Math.round(n * 100) / 100;
 
-    // Delta units: strip waypoints & host-only AI fields, send only changed/new units on delta frames
+    // Delta units: zero-GC numeric FNV-1a hash, strip waypoints & host-only AI fields
     const compactUnits: UnitEntity[] = [];
     const removedUnitIds: number[] = [];
     if (isKeyframe) {
@@ -639,14 +856,7 @@ export class MultiplayerSession {
     for (let i = 0; i < snapshot.units.length; i++) {
       const u = snapshot.units[i]!;
       if (currentUnitIds) currentUnitIds.add(u.id);
-      const sig =
-        `${Math.round(u.x * 10)}|${Math.round(u.z * 10)}|${Math.round(u.y * 10)}|` +
-        `${Math.round(u.vx * 10)}|${Math.round(u.vz * 10)}|${Math.round(u.rotation * 10)}|` +
-        `${Math.round(u.hp)}|${u.animState}|${u.team}|${u.garrisonedInId ?? ''}|` +
-        `${u.carryAmount}|${Math.round(u.heroMana ?? 0)}|${u.attackSeq ?? 0}|` +
-        `${u.flyingTimer ? 1 : 0}|${u.possessedByTeam ?? ''}|${u.jorogumoMutated ? 1 : 0}|` +
-        `${u.ondekoSpinning ? 1 : 0}|${u.danceTranceTimer ? 1 : 0}|${u.stealthTimer ? 1 : 0}|` +
-        `${u.devouredByHeroId ?? ''}|${u.heroCastAnimState ?? ''}|${u.shiroDismountedTimer ? 1 : 0}`;
+      const sig = computeUnitSigHash(u);
       if (isKeyframe || this.lastUnitSig.get(u.id) !== sig) {
         this.lastUnitSig.set(u.id, sig);
         const cu: UnitEntity = {
@@ -783,8 +993,22 @@ export class MultiplayerSession {
       this.lastMetaSig = metaSig;
     }
 
+    // Ensure townGuardCooldown is explicitly synced per player
+    const syncedPlayers: SimSnapshot['players'] = { ...snapshot.players };
+    for (const teamKey of Object.keys(syncedPlayers)) {
+      const t = Number(teamKey) as keyof SimSnapshot['players'];
+      const p = syncedPlayers[t];
+      if (p) {
+        syncedPlayers[t] = {
+          ...p,
+          townGuardCooldown: q2(p.townGuardCooldown ?? 0),
+        };
+      }
+    }
+
     const state: CompactStateSync = {
       isDelta,
+      syncIntervalMs: this.currentSyncIntervalMs,
       ...(removedUnitIds.length > 0 ? { removedUnitIds } : {}),
       ...(removedBuildingIds.length > 0 ? { removedBuildingIds } : {}),
       ...(removedAnimalIds.length > 0 ? { removedAnimalIds } : {}),
@@ -794,7 +1018,7 @@ export class MultiplayerSession {
       gameSpeed: snapshot.gameSpeed,
       winner: snapshot.winner,
       playerCount: snapshot.playerCount,
-      players: snapshot.players,
+      players: syncedPlayers,
       units: compactUnits,
       buildings: compactBuildings,
       animals: compactAnimals,
@@ -827,8 +1051,14 @@ export class MultiplayerSession {
     ws.onopen = () => {
       this.clearPingTimer();
       this.myRttMs = 0;
+      this.prevRttSampleMs = 0;
+      this.jitterMs = 0;
       this.clientRtts.clear();
       this.currentSyncIntervalMs = 85;
+      this.lastSyncIntervalMs = 85;
+      this.consecutiveDownshiftSamples = 0;
+      this.consecutiveUpshiftSamples = 0;
+      this.consecutiveHighBufferSamples = 0;
       this.sendRaw({ type: 'net_ping', t: Date.now() });
       this.pingTimer = window.setInterval(() => {
         this.sendRaw({ type: 'net_ping', t: Date.now() });
@@ -846,6 +1076,14 @@ export class MultiplayerSession {
 
       switch (msg.type) {
         case 'welcome': {
+          const isRejoin = Boolean(msg.rejoined) || this.awaitingRejoin;
+          this.awaitingRejoin = false;
+          this.reconnectAttempt = 0;
+          this.clearReconnectTimer();
+          if (typeof msg.reconnectToken === 'string' && msg.reconnectToken.length > 0) {
+            this.reconnectToken = msg.reconnectToken;
+          }
+
           this.myTeam = (Number(msg.team) || 0) as PlayableTeamId;
           this.role = msg.isHost ? 'host' : 'client';
           if (msg.lobby) this.lastLobby = msg.lobby as RawServerLobby;
@@ -860,13 +1098,19 @@ export class MultiplayerSession {
             ? `${baseUrl}?room=${encodeURIComponent(this.roomCode)}`
             : baseUrl;
 
+          if (isRejoin && this.role === 'host') {
+            this.forceNextKeyframe = true;
+          }
+
           this.callbacks.onLobbyUpdated(this.getLobbyView());
           this.callbacks.onStatus(
-            this.role === 'host'
-              ? this.roomCode
-                ? `Комната ${this.roomCode} открыта! Отправьте ссылку друзьям.`
-                : `Сервер активен (${this.hostAddress}). Ожидание игроков...`
-              : `Подключено к хосту! Вы играете за Клан ${this.myTeam + 1}.`,
+            isRejoin
+              ? `Переподключено к комнате ${this.roomCode}!`
+              : this.role === 'host'
+                ? this.roomCode
+                  ? `Комната ${this.roomCode} открыта! Отправьте ссылку друзьям.`
+                  : `Сервер активен (${this.hostAddress}). Ожидание игроков...`
+                : `Подключено к хосту! Вы играете за Клан ${this.myTeam + 1}.`,
             'ok'
           );
           break;
@@ -901,16 +1145,53 @@ export class MultiplayerSession {
           }
           break;
         }
+        case 'cmd_feedback': {
+          this.callbacks.onCommandFeedback?.({
+            ok: Boolean(msg.ok),
+            reason: typeof msg.reason === 'string' ? msg.reason : undefined,
+          });
+          break;
+        }
         case 'state_sync': {
           if (this.role === 'client' && msg.state) {
-            this.callbacks.onStateSync(msg.state as CompactStateSync);
+            const syncState = msg.state as CompactStateSync;
+            if (
+              typeof syncState.syncIntervalMs === 'number' &&
+              Number.isFinite(syncState.syncIntervalMs) &&
+              syncState.syncIntervalMs > 0
+            ) {
+              this.lastSyncIntervalMs = syncState.syncIntervalMs;
+              this.currentSyncIntervalMs = syncState.syncIntervalMs;
+            }
+            this.callbacks.onStateSync(syncState);
           }
+          break;
+        }
+        case 'peer_reconnecting': {
+          const graceSec = Number(msg.graceSeconds) || 25;
+          const peerName = String(msg.name ?? 'Игрок');
+          this.callbacks.onStatus(
+            `${peerName} потерял связь. Ожидание переподключения (${graceSec}с)...`,
+            'neutral'
+          );
+          break;
+        }
+        case 'peer_rejoined': {
+          const peerName = String(msg.name ?? 'Игрок');
+          if (this.role === 'host') {
+            this.forceNextKeyframe = true;
+          }
+          this.callbacks.onStatus(`${peerName} вернулся в игру!`, 'ok');
           break;
         }
         case 'net_pong': {
           const sentAt = Number(msg.t);
           if (!Number.isFinite(sentAt) || sentAt <= 0) break;
           const rtt = Math.max(1, Math.min(2000, Date.now() - sentAt));
+          if (this.prevRttSampleMs > 0) {
+            this.jitterMs += (Math.abs(rtt - this.prevRttSampleMs) - this.jitterMs) * 0.25;
+          }
+          this.prevRttSampleMs = rtt;
           this.myRttMs = this.myRttMs === 0 ? rtt : Math.round(this.myRttMs * 0.65 + rtt * 0.35);
           if (this.role === 'client') {
             this.sendRaw({ type: 'client_rtt', rtt: this.myRttMs });
@@ -941,7 +1222,17 @@ export class MultiplayerSession {
           break;
         }
         case 'error': {
-          this.callbacks.onStatus(String(msg.message ?? 'Ошибка сервера.'), 'err');
+          const errMsg = String(msg.message ?? 'Ошибка сервера.');
+          if (this.awaitingRejoin) {
+            const wasStarted = this.lastLobby.started;
+            this.disconnect(false);
+            this.callbacks.onStatus(errMsg, 'err');
+            if (wasStarted) {
+              this.callbacks.onHostClosed(errMsg);
+            }
+          } else {
+            this.callbacks.onStatus(errMsg, 'err');
+          }
           break;
         }
         default:
@@ -950,28 +1241,80 @@ export class MultiplayerSession {
     };
 
     ws.onerror = () => {
-      this.callbacks.onStatus(
-        'Не удалось подключиться к серверу. Проверьте IP:Порт и запущен ли сервер у хоста.',
-        'err'
-      );
+      if (this.reconnectAttempt === 0 && !this.awaitingRejoin) {
+        this.callbacks.onStatus(
+          'Не удалось подключиться к серверу. Проверьте IP:Порт и запущен ли сервер у хоста.',
+          'err'
+        );
+      }
     };
 
     ws.onclose = () => {
-      if (this.ws === ws) {
-        this.clearPingTimer();
-        this.myRttMs = 0;
-        this.clientRtts.clear();
-        this.currentSyncIntervalMs = 85;
-        this.resetSyncCaches();
-        const wasRole = this.role;
-        this.ws = null;
-        this.role = 'idle';
-        this.roomCode = '';
-        this.inviteUrl = '';
-        if (wasRole === 'client') {
-          this.callbacks.onStatus('Соединение с хостом потеряно.', 'err');
-        }
-        this.callbacks.onLobbyUpdated(this.getLobbyView());
+      if (this.ws !== ws) return;
+      this.clearPingTimer();
+      this.ws = null;
+
+      const canAutoReconnect =
+        !this.intentionalLeave &&
+        Boolean(this.roomCode) &&
+        Boolean(this.reconnectToken) &&
+        Boolean(this.lastWsUrl) &&
+        this.reconnectAttempt < RECONNECT_BACKOFF_MS.length;
+
+      if (canAutoReconnect) {
+        const delayMs = RECONNECT_BACKOFF_MS[this.reconnectAttempt] ?? 8000;
+        this.reconnectAttempt++;
+        this.awaitingRejoin = true;
+        this.callbacks.onStatus(
+          `Переподключение к комнате... (попытка ${this.reconnectAttempt}/${RECONNECT_BACKOFF_MS.length})`,
+          'neutral'
+        );
+        this.clearReconnectTimer();
+        this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = null;
+          if (this.intentionalLeave || !this.roomCode || !this.reconnectToken || !this.lastWsUrl) {
+            return;
+          }
+          this.openSocket(this.lastWsUrl, () => {
+            this.sendRaw({
+              type: 'rejoin',
+              roomCode: this.roomCode,
+              reconnectToken: this.reconnectToken,
+              name: this.playerName,
+            });
+          });
+        }, delayMs);
+        return;
+      }
+
+      const wasRole = this.role;
+      const wasStarted = this.lastLobby.started;
+      this.clearReconnectTimer();
+      this.reconnectAttempt = 0;
+      this.awaitingRejoin = false;
+      this.forceNextKeyframe = false;
+      this.reconnectToken = '';
+      this.lastWsUrl = '';
+      this.playerName = '';
+      this.myRttMs = 0;
+      this.prevRttSampleMs = 0;
+      this.jitterMs = 0;
+      this.clientRtts.clear();
+      this.currentSyncIntervalMs = 85;
+      this.lastSyncIntervalMs = 85;
+      this.consecutiveDownshiftSamples = 0;
+      this.consecutiveUpshiftSamples = 0;
+      this.consecutiveHighBufferSamples = 0;
+      this.resetSyncCaches();
+      this.role = 'idle';
+      this.roomCode = '';
+      this.inviteUrl = '';
+      if (wasRole === 'client' || wasRole === 'host') {
+        this.callbacks.onStatus('Соединение с комнатой потеряно.', 'err');
+      }
+      this.callbacks.onLobbyUpdated(this.getLobbyView());
+      if (wasStarted && wasRole === 'client') {
+        this.callbacks.onHostClosed('Соединение с сервером потеряно.');
       }
     };
   }

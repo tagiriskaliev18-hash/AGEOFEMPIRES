@@ -51,6 +51,8 @@ export class TerrainRenderer {
   private readonly uWorldSize = { value: 300 };
   private readonly uWorldHalf = { value: 150 };
   private readonly uWaterLevel = { value: 0 };
+  private readonly uTime = { value: 0 };
+  private readonly uCloudShadowStrength = { value: 0.48 };
 
   private decalTexture: THREE.CanvasTexture | null = null;
   private decalMaterial: THREE.MeshStandardMaterial | null = null;
@@ -310,6 +312,11 @@ export class TerrainRenderer {
     this.uRoughArray.value = nextRough;
   }
 
+  public update(elapsedSeconds: number, cloudStrength = 0.48): void {
+    this.uTime.value = elapsedSeconds;
+    this.uCloudShadowStrength.value = cloudStrength;
+  }
+
   public updateFog(fog: FogLike, dt = 0.016): void {
     if (fog.version !== undefined) {
       if (this.fogUploadedOnce && fog.version === this.lastFogVersion) {
@@ -542,6 +549,8 @@ export class TerrainRenderer {
       shader.uniforms.uWorldSize = this.uWorldSize;
       shader.uniforms.uWorldHalf = this.uWorldHalf;
       shader.uniforms.uWaterLevel = this.uWaterLevel;
+      shader.uniforms.uTime = this.uTime;
+      shader.uniforms.uCloudShadowStrength = this.uCloudShadowStrength;
 
       shader.vertexShader =
         `varying vec3 vTerrainWorldPos;
@@ -567,6 +576,8 @@ export class TerrainRenderer {
         uniform float uWorldSize;
         uniform float uWorldHalf;
         uniform float uWaterLevel;
+        uniform float uTime;
+        uniform float uCloudShadowStrength;
         varying vec3 vTerrainWorldPos;
         varying vec3 vTerrainWorldNormal;
         varying vec3 vTerrainViewTangent;
@@ -786,12 +797,21 @@ export class TerrainRenderer {
         float tAlbedoLum = max( 0.04, dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) );
         float tDirectLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
         float tLightLvl = clamp( tDirectLum / tAlbedoLum, 0.0, 1.6 );
-        float tBrushLight = tLightLvl + ( brushSweep - 0.5 ) * 0.12;
+
+        // Drifting painted cloud shadows BEFORE tBrushLight cel quantization
+        vec2 tCloudUv = vTerrainWorldPos.xz * 0.015 + vec2( uTime * 0.022, uTime * 0.013 );
+        float tCloudField = terrainMacroNoise( tCloudUv ) * 0.65 + terrainMacroNoise( tCloudUv * 2.1 + vec2( 7.3, -4.1 ) ) * 0.35;
+        float tCloudFw = max( 0.025, fwidth( tCloudField ) * 1.4 );
+        float tCloudClear = smoothstep( 0.44 - tCloudFw, 0.56 + tCloudFw, tCloudField );
+        float tCloudMask = mix( 1.0, mix( 0.54, 1.0, tCloudClear ), clamp( uCloudShadowStrength, 0.0, 1.0 ) );
+
+        float tBrushLight = tLightLvl * tCloudMask + ( brushSweep - 0.5 ) * 0.12;
         float tBandMid = smoothstep( 0.16, 0.26, tBrushLight );
         float tBandHi = smoothstep( 0.56, 0.68, tBrushLight );
         float tDdLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
         vec3 tVividDirect = max( vec3( 0.0 ), mix( vec3( tDdLum ), reflectedLight.directDiffuse, 1.26 ) );
-        reflectedLight.directDiffuse = tVividDirect * mix( 0.58, mix( 1.10, 1.24, tBandHi ), tBandMid );
+        vec3 tCloudTint = mix( vec3( 1.0 ), mix( vec3( 0.72, 0.77, 0.96 ), vec3( 1.0 ), tCloudClear ), clamp( uCloudShadowStrength, 0.0, 1.0 ) );
+        reflectedLight.directDiffuse = tVividDirect * tCloudTint * mix( 0.58, mix( 1.10, 1.24, tBandHi ), tBandMid );
 
         float tIdLum = dot( reflectedLight.indirectDiffuse, vec3( 0.299, 0.587, 0.114 ) );
         vec3 tVividIndirect = max( vec3( 0.0 ), mix( vec3( tIdLum ), reflectedLight.indirectDiffuse, 1.22 ) );
@@ -826,10 +846,20 @@ export class TerrainRenderer {
 
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <fog_fragment>',
-        `#include <fog_fragment>
-        // Silky, large-scale world-anchored washi paper warmth (zero screen-space 2px pixel grain!)
+        `// Silky, large-scale world-anchored washi paper warmth (zero screen-space 2px pixel grain!)
         float tPaperWarmth = ( brushSweep - 0.5 ) * 0.035;
         gl_FragColor.rgb *= ( 1.0 + tPaperWarmth );
+
+        // Warm-Foreground -> Watercolor-Indigo Hiroshige Aerial Perspective (STRICTLY before Fog-of-War shroudScroll!)
+        // 0..42m stays 100% punchy with ZERO fog wash; outer hills/skirts softly shift to luminous Prussian-indigo / warm horizon glow.
+        float tAerialDist = length( vViewPosition );
+        float tIndigoBand = smoothstep( 42.0, 155.0, tAerialDist );
+        float tHorizonBand = smoothstep( 115.0, 245.0, tAerialDist );
+        vec3 hiroshigeIndigo = vec3( 0.40, 0.54, 0.78 );
+        vec3 hiroshigeHorizon = vec3( 0.90, 0.84, 0.72 );
+        vec3 aerialTarget = mix( hiroshigeIndigo, hiroshigeHorizon, tHorizonBand );
+        float aerialMix = clamp( tIndigoBand * 0.44 + tHorizonBand * 0.36, 0.0, 0.76 );
+        gl_FragColor.rgb = mix( gl_FragColor.rgb, aerialTarget, aerialMix );
 
         float fogRaw = texture2D( uFogMap, tMapUv ).r * 255.0;
         float exploredT = smoothstep( 0.15, 0.85, fogRaw );
@@ -857,7 +887,7 @@ export class TerrainRenderer {
         gl_FragColor.rgb = mix( shroudScroll, litOrMemory, exploredT );`,
       );
     };
-    mat.customProgramCacheKey = () => 'okami-shinshu-terrain-comic-v7';
+    mat.customProgramCacheKey = () => 'okami-shinshu-terrain-comic-v8';
     return mat;
   }
 

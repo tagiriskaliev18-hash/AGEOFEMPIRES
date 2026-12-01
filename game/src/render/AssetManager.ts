@@ -31,6 +31,8 @@ export interface OkamiMaterialOptions {
   isCanopy?: boolean;
   isBuilding?: boolean;
   swayWind?: boolean;
+  isGoldMine?: boolean;
+  isLantern?: boolean;
   canopyGlowColor?: THREE.Color;
   canopyGlowStrength?: number;
   sunRimStrength?: number;
@@ -169,6 +171,8 @@ export class AssetManager {
   private readonly outlineMaterialCache = new Map<string, THREE.MeshBasicMaterial>();
   private readonly nightGlowMaterials: Array<{ mat: THREE.MeshStandardMaterial; baseIntensity: number }> = [];
   public readonly sharedTime = { value: 0 };
+  public readonly sharedSunDir = { value: new THREE.Vector3(0.52, 0.82, 0.40).normalize() };
+  public readonly sharedCloudShadowStrength = { value: 0.45 };
   private maxAnisotropy = 8;
   private lastNightGlow = -1;
   private loaded = false;
@@ -358,6 +362,25 @@ export class AssetManager {
     });
   }
 
+  private buildWindSwayGlsl(): string {
+    return `#include <begin_vertex>
+          float windHeight = max( 0.0, transformed.y - 0.35 );
+          #ifdef USE_INSTANCING
+            vec4 windWorldPos = modelMatrix * instanceMatrix * vec4( transformed, 1.0 );
+          #else
+            vec4 windWorldPos = modelMatrix * vec4( transformed, 1.0 );
+          #endif
+          vec2 windDir = normalize( vec2( 0.82, 0.57 ) );
+          float windAlong = dot( windWorldPos.xz, windDir );
+          float gustBase = sin( uTime * 0.85 - windAlong * 0.14 + sin( windWorldPos.x * 0.06 + windWorldPos.z * 0.05 ) * 1.2 );
+          float gustMacro = gustBase * gustBase;
+          float swayPhase = windAlong * 0.48 + windWorldPos.z * 0.22;
+          float flutter = sin( uTime * 2.15 + swayPhase ) * 0.036 + cos( uTime * 3.4 + swayPhase * 1.65 ) * 0.012;
+          float swayMag = ( 0.35 + 0.95 * gustMacro ) * flutter + gustMacro * 0.028;
+          transformed.x += windDir.x * swayMag * windHeight;
+          transformed.z += windDir.y * swayMag * windHeight;`;
+  }
+
   private buildOutlineMaterial(
     cacheKey: string,
     opts: {
@@ -403,17 +426,7 @@ export class AssetManager {
       if (swayWind) {
         shader.vertexShader = shader.vertexShader.replace(
           '#include <begin_vertex>',
-          `#include <begin_vertex>
-          float windHeight = max( 0.0, transformed.y - 0.35 );
-          #ifdef USE_INSTANCING
-            vec4 windWorldPos = modelMatrix * instanceMatrix * vec4( transformed, 1.0 );
-          #else
-            vec4 windWorldPos = modelMatrix * vec4( transformed, 1.0 );
-          #endif
-          float swayPhase = windWorldPos.x * 0.45 + windWorldPos.z * 0.35;
-          float sway = sin( uTime * 1.85 + swayPhase ) * 0.045 + cos( uTime * 3.1 + swayPhase * 1.7 ) * 0.015;
-          transformed.x += sway * windHeight;
-          transformed.z += sway * 0.6 * windHeight;`,
+          this.buildWindSwayGlsl(),
         );
       }
 
@@ -478,7 +491,7 @@ export class AssetManager {
       }
     };
 
-    mat.customProgramCacheKey = () => `manga-outline-v5-${cacheKey}`;
+    mat.customProgramCacheKey = () => `manga-outline-v6-${cacheKey}`;
     this.outlineMaterialCache.set(cacheKey, mat);
     return mat;
   }
@@ -591,6 +604,8 @@ export class AssetManager {
     const isCanopy = opts.isCanopy ?? false;
     const isBuilding = opts.isBuilding ?? false;
     const swayWind = opts.swayWind ?? false;
+    const isGoldMine = opts.isGoldMine ?? false;
+    const isLantern = opts.isLantern ?? false;
     const usePlayerColor = Boolean(opts.playerColor && !mat.transparent && mat.alphaTest === 0 && mat.map);
     const playerColor = opts.playerColor ?? new THREE.Color(0xffffff);
     const canopyGlowColor = opts.canopyGlowColor ?? null;
@@ -603,6 +618,8 @@ export class AssetManager {
       isCanopy,
       isBuilding,
       swayWind,
+      isGoldMine,
+      isLantern,
       canopyGlowColor,
       canopyGlowStrength,
       sunRimStrength,
@@ -610,9 +627,12 @@ export class AssetManager {
     };
 
     mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.sharedTime;
+      shader.uniforms.uSunDir = this.sharedSunDir;
+      shader.uniforms.uCloudShadowStrength = this.sharedCloudShadowStrength;
+
       let vertHeader = 'varying vec3 vOkamiWorldPos;\nvarying vec3 vOkamiWorldNormal;\n';
       if (swayWind) {
-        shader.uniforms.uTime = this.sharedTime;
         vertHeader += 'uniform float uTime;\n';
       }
       shader.vertexShader = vertHeader + shader.vertexShader;
@@ -620,17 +640,7 @@ export class AssetManager {
       if (swayWind) {
         shader.vertexShader = shader.vertexShader.replace(
           '#include <begin_vertex>',
-          `#include <begin_vertex>
-          float windHeight = max(0.0, transformed.y - 0.35);
-          #ifdef USE_INSTANCING
-            vec4 windWorldPos = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
-          #else
-            vec4 windWorldPos = modelMatrix * vec4(transformed, 1.0);
-          #endif
-          float swayPhase = windWorldPos.x * 0.45 + windWorldPos.z * 0.35;
-          float sway = sin(uTime * 1.85 + swayPhase) * 0.045 + cos(uTime * 3.1 + swayPhase * 1.7) * 0.015;
-          transformed.x += sway * windHeight;
-          transformed.z += sway * 0.6 * windHeight;`,
+          this.buildWindSwayGlsl(),
         );
       }
 
@@ -654,6 +664,9 @@ export class AssetManager {
       );
 
       let fragHeader = `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform float uCloudShadowStrength;
       varying vec3 vOkamiWorldPos;
       varying vec3 vOkamiWorldNormal;
       float okamiHash21( vec2 p ) {
@@ -760,6 +773,11 @@ export class AssetManager {
           ? `totalEmissiveRadiance += mix( diffuseColor.rgb, uOkamiCanopyGlow, 0.55 ) * ${canopyGlowStrength.toFixed(3)};`
           : '';
 
+      const lanternFlickerCode = isLantern
+        ? `float lanternFlicker = 0.90 + 0.10 * sin( uTime * 6.5 + vOkamiWorldPos.x * 3.1 );
+        totalEmissiveRadiance *= lanternFlicker;`
+        : '';
+
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
@@ -767,10 +785,18 @@ export class AssetManager {
         float okamiDirectLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
         float okamiLightLvl = clamp( okamiDirectLum / okamiAlbedoLum, 0.0, 1.8 );
 
+        // Drifting World-Space Cloud Shadows BEFORE cel-ramp quantization (fwidth soft comic edge)
+        vec2 cloudProjXZ = vOkamiWorldPos.xz - ( uSunDir.xz / max( 0.25, uSunDir.y ) ) * vOkamiWorldPos.y;
+        vec2 cloudUv = cloudProjXZ * 0.015 + vec2( uTime * 0.022, uTime * 0.013 );
+        float cloudField = okamiValueNoise( cloudUv ) * 0.64 + okamiValueNoise( cloudUv * 2.15 + vec2( 7.3, -4.1 ) ) * 0.36;
+        float cloudFw = max( 0.025, fwidth( cloudField ) * 1.4 );
+        float cloudClear = smoothstep( 0.44 - cloudFw, 0.56 + cloudFw, cloudField );
+        float cloudMask = mix( 1.0, mix( 0.56, 1.0, cloudClear ), clamp( uCloudShadowStrength, 0.0, 1.0 ) );
+
         // World-space dry-brush fude terminator — anchored cleanly on the 3D surface (zero screen-space shimmer!)
         float okamiBrushStroke = okamiBrushField( vOkamiWorldPos );
         float brushNoise = okamiBrushStroke - 0.5;
-        float okamiWobbledLvl = okamiLightLvl + brushNoise * 0.14;
+        float okamiWobbledLvl = okamiLightLvl * cloudMask + brushNoise * 0.14;
 
         // 3 crisp graphic-novel comic cel bands with dry-brush terminator wobble
         float okamiBandMid = smoothstep( 0.16, 0.24, okamiWobbledLvl );
@@ -787,11 +813,29 @@ export class AssetManager {
         vec3 okamiMidBoost = mix( vec3( 1.18 ), vec3( 1.10, 1.02, 1.14 ), pigmentEdge * 0.42 );
         vec3 okamiWarmHi = vec3( 1.12, 1.05, 0.88 );
         vec3 okamiBandTint = mix( okamiMidBoost, okamiWarmHi, okamiBandHigh );
+        vec3 cloudDirectTint = mix( vec3( 1.0 ), mix( vec3( 0.74, 0.78, 0.96 ), vec3( 1.0 ), cloudClear ), clamp( uCloudShadowStrength, 0.0, 1.0 ) );
         reflectedLight.directDiffuse = mix(
           vec3( 0.0 ),
-          okamiVividDirect * okamiBandTint * okamiDirectScale,
+          okamiVividDirect * okamiBandTint * cloudDirectTint * okamiDirectScale,
           okamiBandMid
         );
+
+        // Toksvig / fwidth-stabilized crisp comic cel specular (zero sub-pixel sparkle on distant roofs/spears!)
+        vec3 okamiSpecN = normalize( vOkamiWorldNormal );
+        vec3 okamiSpecV = normalize( cameraPosition - vOkamiWorldPos );
+        vec3 okamiSpecL = normalize( uSunDir );
+        vec3 okamiSpecH = normalize( okamiSpecL + okamiSpecV );
+        float okamiNdotH = max( dot( okamiSpecN, okamiSpecH ), 0.0 );
+        float nCurvature = length( fwidth( vOkamiWorldNormal ) );
+        float toksvigRough = clamp( max( material.roughness, 0.18 ) + nCurvature * 0.65, 0.18, 0.96 );
+        float specThresh = mix( 0.92, 0.72, toksvigRough );
+        float specFw = clamp( fwidth( okamiNdotH ) * 1.35 + nCurvature * 0.28, 0.015, 0.24 );
+        float specBand = smoothstep( specThresh - specFw, specThresh + specFw, okamiNdotH );
+        float specCurvFade = 1.0 - smoothstep( 0.45, 1.35, nCurvature );
+        float specGlossWeight = ( 1.0 - smoothstep( 0.40, 0.88, toksvigRough ) ) * mix( 0.45, 1.0, metalnessFactor );
+        vec3 comicSpecTint = mix( vec3( 1.0, 0.96, 0.82 ), diffuseColor.rgb * 1.15 + vec3( 0.35, 0.30, 0.18 ), metalnessFactor * 0.55 );
+        reflectedLight.directSpecular = comicSpecTint * specBand * specCurvFade * specGlossWeight * okamiBandMid * cloudMask * ${isCanopy ? '0.0' : '0.68'};
+        reflectedLight.indirectSpecular *= mix( 0.32, 0.65, specCurvFade ) * ( 1.0 - smoothstep( 0.55, 0.92, toksvigRough ) );
 
         // Luminous royal-indigo / amethyst shadow wash (never muddy grey!)
         float okamiIdLum = dot( reflectedLight.indirectDiffuse, vec3( 0.299, 0.587, 0.114 ) );
@@ -799,7 +843,8 @@ export class AssetManager {
         vec3 okamiIndigoTint = vec3( 0.22, 0.24, 0.52 ) * diffuseColor.rgb * ( 0.52 + okamiBrushStroke * 0.18 );
         vec3 okamiShadowAmbient = max( okamiVividIndirect * vec3( 0.70, 0.72, 1.18 ), okamiIndigoTint );
         reflectedLight.indirectDiffuse = mix( okamiShadowAmbient, okamiVividIndirect * 1.12, okamiBandMid );
-        ${canopyBounceCode}`,
+        ${canopyBounceCode}
+        ${lanternFlickerCode}`,
       );
 
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -875,12 +920,30 @@ export class AssetManager {
             : ''
         }
 
-        // Bold sumi-e calligraphy ink rim + warm golden-white comic highlight along sunlit edges
+        // Bold sumi-e calligraphy ink rim + warm golden-white comic highlight along sunlit edges (fwidth-stabilized!)
         float rim = 1.0 - clamp( abs( dot( nF, normalize( vViewPosition ) ) ), 0.0, 1.0 );
-        float ink = smoothstep( 0.58, 0.84, rim );
-        float sunRim = smoothstep( 0.42, 0.62, rim ) * ( 1.0 - ink ) * smoothstep( 0.20, 0.72, okamiLightLvl ) * max( 0.26, nF.y );
+        float rimFw = clamp( fwidth( rim ), 0.015, 0.16 );
+        float ink = smoothstep( 0.58 - rimFw * 0.6, 0.84 + rimFw * 0.8, rim ) * ( 1.0 - smoothstep( 0.10, 0.16, rimFw ) * 0.45 );
+        float sunRim = smoothstep( 0.42 - rimFw * 0.6, 0.62 + rimFw * 0.7, rim ) * ( 1.0 - ink ) * smoothstep( 0.20, 0.72, okamiLightLvl * cloudMask ) * max( 0.26, nF.y ) * ( 1.0 - smoothstep( 0.11, 0.16, rimFw ) * 0.55 );
         outgoingLight += vec3( 1.0, 0.95, 0.80 ) * sunRim * ${(sunRimStrength * 1.25).toFixed(3)};
         outgoingLight = mix( outgoingLight, vec3( 0.016, 0.012, 0.024 ), ink * ${(inkStrength * 0.94).toFixed(3)} );
+
+        ${
+          isGoldMine
+            ? `// Sparkling Gold-Vein Shimmer: fwidth-anti-aliased golden diamond gleam pulsing softly across gold ore veins
+        float goldMask = smoothstep( 0.12, 0.34, diffuseColor.r - diffuseColor.b ) * smoothstep( 0.16, 0.42, diffuseColor.g );
+        vec2 goldGrid = vOkamiWorldPos.xz * 2.1 + vec2( vOkamiWorldPos.y * 1.4, -vOkamiWorldPos.y * 1.1 );
+        vec2 gCell = floor( goldGrid );
+        vec2 gLocal = fract( goldGrid ) - 0.5;
+        float gHash = okamiHash21( gCell );
+        float gDiamond = abs( gLocal.x ) + abs( gLocal.y );
+        float gFw = clamp( length( fwidth( goldGrid ) ), 0.04, 0.45 );
+        float gPulse = pow( 0.5 + 0.5 * sin( uTime * 2.4 + gHash * 6.2831 ), 4.0 );
+        float gStar = ( 1.0 - smoothstep( 0.08, 0.22 + gFw * 0.65, gDiamond ) ) * ( 1.0 - smoothstep( 0.24, 0.42, gFw ) );
+        float gShimmer = gStar * gPulse * step( 0.58, gHash ) * goldMask;
+        outgoingLight += vec3( 1.0, 0.88, 0.42 ) * gShimmer * 1.35;`
+            : ''
+        }
 
         // Soft watercolor petal/leaf rim ink on tree canopies (clean painted foliage clouds, no harsh black speckle)
         ${
@@ -898,7 +961,7 @@ export class AssetManager {
     const pcKey = usePlayerColor ? playerColor.getHexString() : 'none';
     const glowKey = canopyGlowColor ? canopyGlowColor.getHexString() : '0';
     mat.customProgramCacheKey = () =>
-      `okami-comic-v9-${pcKey}-${isCanopy ? 1 : 0}-${isBuilding ? 1 : 0}-${swayWind ? 1 : 0}-${glowKey}-${inkStrength.toFixed(2)}`;
+      `okami-comic-v10-${pcKey}-${isCanopy ? 1 : 0}-${isBuilding ? 1 : 0}-${swayWind ? 1 : 0}-${isGoldMine ? 1 : 0}-${isLantern ? 1 : 0}-${glowKey}-${inkStrength.toFixed(2)}`;
     mat.needsUpdate = true;
   }
 
@@ -916,8 +979,9 @@ export class AssetManager {
     const glowSpec = getFoliageGlowSpec(path);
     const isSakuraOrMaple = path.includes('tree_sakura') || path.includes('tree_maple');
     const isLantern = path.includes('prop_stone_lantern') || path.includes('prop_chochin_stand');
+    const isGoldMine = path.includes('res_gold_mine');
     const isNightGlowPath =
-      isLantern || path.includes('prop_jizo_shrine') || path.includes('res_gold_mine');
+      isLantern || path.includes('prop_jizo_shrine') || isGoldMine;
 
     root.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
@@ -983,6 +1047,8 @@ export class AssetManager {
               isCanopy: false,
               isBuilding: isBuildingPath,
               swayWind: false,
+              isGoldMine,
+              isLantern: isLantern && (hasEmissiveColor || isGlowMatName),
             });
           }
         }

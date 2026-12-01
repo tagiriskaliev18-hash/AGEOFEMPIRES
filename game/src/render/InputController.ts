@@ -6,6 +6,8 @@ import {
   type BuildingEntity,
   type BuildingKind,
   type CivId,
+  type RallyTarget,
+  type ResourceKind,
   type SimSnapshot,
   type TeamId,
   type UnitEntity,
@@ -80,18 +82,23 @@ export interface HoverTargetInfo {
 
 export interface InputCommandSink {
   onSelectionChanged?: (selection: SelectionTarget) => void;
-  onMoveUnits?: (unitIds: number[], x: number, z: number) => void;
-  onAttackMoveUnits?: (unitIds: number[], x: number, z: number) => void;
-  onAttackUnit?: (unitIds: number[], targetUnitId: number) => void;
-  onAttackBuilding?: (unitIds: number[], targetBuildingId: number) => void;
-  onAttackAnimal?: (unitIds: number[], targetAnimalId: number) => void;
-  onGatherResource?: (unitIds: number[], resourceId: number) => void;
-  onWorkFarm?: (unitIds: number[], farmBuildingId: number) => void;
-  onBuildBuilding?: (unitIds: number[], buildingId: number) => void;
-  onRepairBuilding?: (unitIds: number[], buildingId: number) => void;
-  onReturnResource?: (unitIds: number[], dropoffBuildingId: number) => void;
-  onGarrisonUnits?: (unitIds: number[], buildingId: number) => void;
-  onSetRallyPoint?: (buildingId: number, x: number, z: number) => void;
+  onMoveUnits?: (unitIds: number[], x: number, z: number, queued?: boolean) => void;
+  onAttackMoveUnits?: (unitIds: number[], x: number, z: number, queued?: boolean) => void;
+  onAttackUnit?: (unitIds: number[], targetUnitId: number, queued?: boolean) => void;
+  onAttackBuilding?: (unitIds: number[], targetBuildingId: number, queued?: boolean) => void;
+  onAttackAnimal?: (unitIds: number[], targetAnimalId: number, queued?: boolean) => void;
+  onGatherResource?: (unitIds: number[], resourceId: number, queued?: boolean) => void;
+  onWorkFarm?: (unitIds: number[], farmBuildingId: number, queued?: boolean) => void;
+  onBuildBuilding?: (unitIds: number[], buildingId: number, queued?: boolean) => void;
+  onRepairBuilding?: (unitIds: number[], buildingId: number, queued?: boolean) => void;
+  onReturnResource?: (unitIds: number[], dropoffBuildingId: number, queued?: boolean) => void;
+  onGarrisonUnits?: (unitIds: number[], buildingId: number, queued?: boolean) => void;
+  onSetRallyPoint?: (
+    buildingId: number,
+    x: number,
+    z: number,
+    opts?: { kind?: RallyTarget['kind']; targetId?: number; resourceKind?: ResourceKind },
+  ) => void;
   onPlaceBuilding?: (kind: BuildingKind, x: number, z: number, rotation?: number) => boolean;
   onPlaceWallLine?: (segments: Array<{ x: number; z: number; rotation: number }>) => boolean;
   canPlaceBuilding?: (kind: BuildingKind, x: number, z: number) => boolean;
@@ -161,7 +168,14 @@ export class InputController {
   private readonly controlGroups = new Map<number, number[]>();
   private lastGroupTapKey = -1;
   private lastGroupTapTime = 0;
+  private lastF1TapTime = 0;
   private idleVillagerCycleIndex = 0;
+  private readonly resourceCycleIndex: Record<ResourceKind, number> = {
+    wood: 0,
+    food: 0,
+    gold: 0,
+    stone: 0,
+  };
   private lastHoverCheckTime = 0;
 
   private readonly onMouseDownBound: (e: MouseEvent) => void;
@@ -581,6 +595,223 @@ export class InputController {
     this.world.cameraController.focusOn(v.x, v.z);
   }
 
+  public selectAllIdleVillagers(): void {
+    if (!this.snapshot) return;
+    const idleVillagers = this.snapshot.units.filter(
+      (u) =>
+        u.team === this.localTeam &&
+        u.kind === 'villager' &&
+        u.hp > 0 &&
+        u.garrisonedInId === null &&
+        u.order.kind === 'idle',
+    );
+    if (idleVillagers.length === 0) return;
+    this.selectUnits(idleVillagers.map((u) => u.id));
+  }
+
+  public selectAllMilitary(): void {
+    if (!this.snapshot) return;
+    const military = this.snapshot.units.filter(
+      (u) =>
+        u.team === this.localTeam &&
+        u.hp > 0 &&
+        u.garrisonedInId === null &&
+        !UNITS[u.kind].canGather &&
+        u.kind !== 'villager' &&
+        u.kind !== 'peaceful_peasant' &&
+        u.kind !== 'edoia_villager' &&
+        u.kind !== 'quest_wife',
+    );
+    if (military.length === 0) return;
+    this.selectUnits(military.map((u) => u.id));
+
+    const now = performance.now();
+    if (now - this.lastF1TapTime < 360) {
+      let bestClusterSumX = military[0]!.x;
+      let bestClusterSumZ = military[0]!.z;
+      let bestClusterCount = 0;
+      const CLUSTER_RADIUS_SQ = 18 * 18;
+      for (let i = 0; i < military.length; i++) {
+        const anchor = military[i]!;
+        let sumX = 0;
+        let sumZ = 0;
+        let count = 0;
+        for (let j = 0; j < military.length; j++) {
+          const other = military[j]!;
+          const dx = other.x - anchor.x;
+          const dz = other.z - anchor.z;
+          if (dx * dx + dz * dz <= CLUSTER_RADIUS_SQ) {
+            sumX += other.x;
+            sumZ += other.z;
+            count++;
+          }
+        }
+        if (count > bestClusterCount) {
+          bestClusterCount = count;
+          bestClusterSumX = sumX;
+          bestClusterSumZ = sumZ;
+        }
+      }
+      if (bestClusterCount > 0) {
+        this.world.cameraController.focusOn(bestClusterSumX / bestClusterCount, bestClusterSumZ / bestClusterCount);
+      }
+    }
+    this.lastF1TapTime = now;
+  }
+
+  private getVillagerGatherKind(u: UnitEntity): ResourceKind | null {
+    if (u.order.kind === 'gather' || u.order.kind === 'return_resource') {
+      if (u.targetGatherKind) return u.targetGatherKind;
+      if (u.carryKind) return u.carryKind;
+      if (u.order.kind === 'gather' && u.order.targetId !== undefined && this.snapshot) {
+        const res = this.snapshot.resources.find((r) => r.id === u.order.targetId);
+        if (res) return res.resourceKind;
+        const farm = this.snapshot.buildings.find((b) => b.id === u.order.targetId && b.kind === 'farm');
+        if (farm) return 'food';
+      }
+      return null;
+    }
+    if (u.order.kind === 'attack_animal') return 'food';
+    if ((u.order.kind === 'build' || u.order.kind === 'repair') && u.targetGatherKind === 'food') return 'food';
+    return null;
+  }
+
+  public selectVillagersByResource(kind: ResourceKind, selectAll: boolean): void {
+    if (!this.snapshot) return;
+    const workers = this.snapshot.units.filter(
+      (u) =>
+        u.team === this.localTeam &&
+        u.kind === 'villager' &&
+        u.hp > 0 &&
+        u.garrisonedInId === null &&
+        this.getVillagerGatherKind(u) === kind,
+    );
+    if (workers.length === 0) return;
+
+    if (selectAll) {
+      this.selectUnits(workers.map((u) => u.id));
+      return;
+    }
+
+    const idx = this.resourceCycleIndex[kind] % workers.length;
+    const worker = workers[idx]!;
+    this.resourceCycleIndex[kind] = (idx + 1) % workers.length;
+    this.selectUnits([worker.id]);
+    this.world.cameraController.focusOn(worker.x, worker.z);
+  }
+
+  public getControlGroupSummary(): Array<{
+    group: number;
+    count: number;
+    iconKind: UnitEntity['kind'] | null;
+    avgHpRatio: number;
+    active: boolean;
+  }> {
+    const result: Array<{
+      group: number;
+      count: number;
+      iconKind: UnitEntity['kind'] | null;
+      avgHpRatio: number;
+      active: boolean;
+    }> = [];
+    const selectedSet = new Set(this.selectedUnitIds);
+    const unitById = new Map<number, UnitEntity>();
+    if (this.snapshot) {
+      for (let i = 0; i < this.snapshot.units.length; i++) {
+        const u = this.snapshot.units[i]!;
+        if (u.team === this.localTeam && u.hp > 0 && u.garrisonedInId === null) {
+          unitById.set(u.id, u);
+        }
+      }
+    }
+
+    for (let group = 1; group <= 5; group++) {
+      const rawIds = this.controlGroups.get(group);
+      if (!rawIds || rawIds.length === 0 || unitById.size === 0) {
+        result.push({ group, count: 0, iconKind: null, avgHpRatio: 0, active: false });
+        continue;
+      }
+      const alive: UnitEntity[] = [];
+      for (let i = 0; i < rawIds.length; i++) {
+        const u = unitById.get(rawIds[i]!);
+        if (u) alive.push(u);
+      }
+      if (alive.length === 0) {
+        result.push({ group, count: 0, iconKind: null, avgHpRatio: 0, active: false });
+        continue;
+      }
+
+      const counts = new Map<UnitEntity['kind'], number>();
+      let hpRatioSum = 0;
+      let allSelected = this.selectedUnitIds.length === alive.length;
+      let heroKind: UnitEntity['kind'] | null = null;
+
+      for (let i = 0; i < alive.length; i++) {
+        const u = alive[i]!;
+        counts.set(u.kind, (counts.get(u.kind) ?? 0) + 1);
+        hpRatioSum += Math.max(0, Math.min(1, u.hp / Math.max(1, u.maxHp)));
+        if (allSelected && !selectedSet.has(u.id)) {
+          allSelected = false;
+        }
+        if (!heroKind && UNITS[u.kind].isAltarHero) {
+          heroKind = u.kind;
+        }
+      }
+
+      let bestKind: UnitEntity['kind'] = heroKind ?? alive[0]!.kind;
+      if (!heroKind) {
+        let bestCount = -1;
+        for (const [k, c] of counts.entries()) {
+          if (c > bestCount) {
+            bestCount = c;
+            bestKind = k;
+          }
+        }
+      }
+
+      result.push({
+        group,
+        count: alive.length,
+        iconKind: bestKind,
+        avgHpRatio: hpRatioSum / alive.length,
+        active: allSelected,
+      });
+    }
+    return result;
+  }
+
+  public activateControlGroup(group: number, focus: boolean): void {
+    const ids = this.controlGroups.get(group);
+    if (!ids || ids.length === 0 || !this.snapshot) return;
+
+    const aliveUnits: UnitEntity[] = [];
+    const aliveIds: number[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      const u = this.snapshot.units.find(
+        (item) => item.id === id && item.team === this.localTeam && item.hp > 0 && item.garrisonedInId === null,
+      );
+      if (u) {
+        aliveUnits.push(u);
+        aliveIds.push(u.id);
+      }
+    }
+
+    this.controlGroups.set(group, aliveIds);
+    if (aliveIds.length === 0) return;
+
+    this.selectUnits(aliveIds);
+    if (focus) {
+      let sx = 0;
+      let sz = 0;
+      for (let i = 0; i < aliveUnits.length; i++) {
+        sx += aliveUnits[i]!.x;
+        sz += aliveUnits[i]!.z;
+      }
+      this.world.cameraController.focusOn(sx / aliveUnits.length, sz / aliveUnits.length, false);
+    }
+  }
+
   public focusTownCenter(): void {
     if (!this.snapshot) return;
     const tc = this.snapshot.buildings.find(
@@ -686,7 +917,7 @@ export class InputController {
 
       if (this.attackMoveMode) {
         const ndc = this.toNdc(e.clientX, e.clientY);
-        this.issueAttackMoveOrTarget(ndc.x, ndc.y);
+        this.issueAttackMoveOrTarget(ndc.x, ndc.y, e.shiftKey);
         this.attackMoveMode = false;
         this.updateHoverCursor(e.clientX, e.clientY);
         return;
@@ -712,12 +943,12 @@ export class InputController {
       }
       const ndc = this.toNdc(e.clientX, e.clientY);
       if (this.attackMoveMode) {
-        this.issueAttackMoveOrTarget(ndc.x, ndc.y);
+        this.issueAttackMoveOrTarget(ndc.x, ndc.y, e.shiftKey);
         this.attackMoveMode = false;
         this.updateHoverCursor(e.clientX, e.clientY);
         return;
       }
-      this.issueContextOrder(ndc.x, ndc.y, e.altKey);
+      this.issueContextOrder(ndc.x, ndc.y, e.altKey, e.shiftKey);
     }
   }
 
@@ -942,7 +1173,7 @@ export class InputController {
     });
   }
 
-  private issueAttackMoveOrTarget(ndcX: number, ndcY: number): void {
+  private issueAttackMoveOrTarget(ndcX: number, ndcY: number, queued = false): void {
     const unitIds = this.getSelectedPlayerUnitIds();
     if (unitIds.length === 0) return;
 
@@ -952,11 +1183,11 @@ export class InputController {
       if (target && target.team !== this.localTeam) {
         if (target.team === NEUTRAL_TEAM_EDOIA) {
           this.sink.onBlockedActionHint?.('Племя Эдуя защищено нерушимым щитом богини Суньмо!');
-          this.sink.onMoveUnits?.(unitIds, target.x, target.z);
+          this.sink.onMoveUnits?.(unitIds, target.x, target.z, queued);
           return;
         }
         if (target.team === NEUTRAL_TEAM_QUEST) {
-          this.sink.onMoveUnits?.(unitIds, target.x, target.z);
+          this.sink.onMoveUnits?.(unitIds, target.x, target.z, queued);
           this.world.vfx.spawnMoveMarker(target.x, target.y, target.z);
           return;
         }
@@ -970,11 +1201,11 @@ export class InputController {
             this.sink.onBlockedActionHint?.('Дракон в небе! В полёте его могут атаковать только стрелки и дальний бой!');
             return;
           }
-          this.sink.onAttackUnit?.(rangedIds, target.id);
+          this.sink.onAttackUnit?.(rangedIds, target.id, queued);
           this.world.vfx.spawnAttackMarker(target.x, target.y, target.z);
           return;
         }
-        this.sink.onAttackUnit?.(unitIds, target.id);
+        this.sink.onAttackUnit?.(unitIds, target.id, queued);
         this.world.vfx.spawnAttackMarker(target.x, target.y, target.z);
         return;
       }
@@ -984,11 +1215,11 @@ export class InputController {
       if (target && target.team !== this.localTeam) {
         if (target.team === NEUTRAL_TEAM_EDOIA) {
           this.sink.onBlockedActionHint?.('Постройки Эдуя под щитом богини Суньмо — их нельзя атаковать!');
-          this.sink.onMoveUnits?.(unitIds, target.x, target.z);
+          this.sink.onMoveUnits?.(unitIds, target.x, target.z, queued);
           return;
         }
         if (target.team === NEUTRAL_TEAM_QUEST) {
-          this.sink.onMoveUnits?.(unitIds, target.x, target.z);
+          this.sink.onMoveUnits?.(unitIds, target.x, target.z, queued);
           this.world.vfx.spawnMoveMarker(target.x, target.y, target.z);
           return;
         }
@@ -996,7 +1227,7 @@ export class InputController {
           this.sink.onBlockedActionHint?.('Дар Суньмо: атаки по постройкам запрещены во время перемирия!');
           return;
         }
-        this.sink.onAttackBuilding?.(unitIds, target.id);
+        this.sink.onAttackBuilding?.(unitIds, target.id, queued);
         this.world.vfx.spawnAttackMarker(target.x, target.y, target.z);
         return;
       }
@@ -1004,22 +1235,81 @@ export class InputController {
 
     const wp = this.world.screenToWorld(ndcX, ndcY);
     if (wp) {
-      this.sink.onAttackMoveUnits?.(unitIds, wp.x, wp.z);
+      this.sink.onAttackMoveUnits?.(unitIds, wp.x, wp.z, queued);
       this.world.vfx.spawnAttackMarker(wp.x, wp.y, wp.z);
     }
   }
 
-  private issueContextOrder(ndcX: number, ndcY: number, altKey: boolean): void {
+  private issueContextOrder(ndcX: number, ndcY: number, altKey: boolean, queued = false): void {
     const playerUnitIds = this.getSelectedPlayerUnitIds();
 
     if (playerUnitIds.length === 0) {
-      // Rally point for selected player building
+      // Typed rally point for selected player production building
       if (this.selectedBuildingId !== null) {
         const b = this.snapshot?.buildings.find((item) => item.id === this.selectedBuildingId);
         if (b && b.team === this.localTeam && BUILDINGS[b.kind].trainableUnits.length > 0) {
+          const rallyPick = this.world.pickEntityAt(ndcX, ndcY, {
+            ignoreFriendlyUnits: true,
+            preferResources: true,
+          });
+          if (rallyPick) {
+            if (rallyPick.type === 'resource') {
+              const res = this.snapshot?.resources.find((r) => r.id === rallyPick.id);
+              if (res && !res.depleted) {
+                this.sink.onSetRallyPoint?.(b.id, res.x, res.z, {
+                  kind: 'gather',
+                  targetId: res.id,
+                  resourceKind: res.resourceKind,
+                });
+                this.world.flashResourceHighlight(res.id);
+                this.world.vfx.spawnGatherMarker(res.x, res.y, res.z);
+                return;
+              }
+            }
+            if (rallyPick.type === 'building') {
+              const tb = this.snapshot?.buildings.find((item) => item.id === rallyPick.id && item.hp > 0);
+              if (tb && tb.team === this.localTeam) {
+                if (tb.kind === 'farm') {
+                  this.sink.onSetRallyPoint?.(b.id, tb.x, tb.z, {
+                    kind: 'work_farm',
+                    targetId: tb.id,
+                    resourceKind: 'food',
+                  });
+                  this.world.flashBuildingHighlight(tb.id);
+                  this.world.vfx.spawnGatherMarker(tb.x, tb.y, tb.z);
+                  return;
+                }
+                if (!tb.isConstructed) {
+                  this.sink.onSetRallyPoint?.(b.id, tb.x, tb.z, {
+                    kind: 'build',
+                    targetId: tb.id,
+                  });
+                  this.world.flashBuildingHighlight(tb.id);
+                  this.world.vfx.spawnGatherMarker(tb.x, tb.y, tb.z);
+                  return;
+                }
+              }
+            }
+            if (rallyPick.type === 'animal') {
+              const an = this.snapshot?.animals.find((item) => item.id === rallyPick.id);
+              if (an && !an.isSacred && (!an.dead || an.foodRemaining > 0)) {
+                this.sink.onSetRallyPoint?.(b.id, an.x, an.z, {
+                  kind: 'hunt',
+                  targetId: an.id,
+                  resourceKind: 'food',
+                });
+                if (an.dead) {
+                  this.world.vfx.spawnGatherMarker(an.x, an.y, an.z);
+                } else {
+                  this.world.vfx.spawnAttackMarker(an.x, an.y, an.z);
+                }
+                return;
+              }
+            }
+          }
           const wp = this.world.screenToWorld(ndcX, ndcY);
           if (wp) {
-            this.sink.onSetRallyPoint?.(b.id, wp.x, wp.z);
+            this.sink.onSetRallyPoint?.(b.id, wp.x, wp.z, { kind: 'move' });
             this.world.vfx.spawnMoveMarker(wp.x, wp.y, wp.z);
           }
         }
@@ -1038,12 +1328,12 @@ export class InputController {
         if (targetUnit && targetUnit.team !== this.localTeam) {
           if (targetUnit.team === NEUTRAL_TEAM_EDOIA) {
             this.sink.onBlockedActionHint?.('Племя Эдуя защищено щитом богини Суньмо — подходим с миром.');
-            this.sink.onMoveUnits?.(playerUnitIds, targetUnit.x, targetUnit.z);
+            this.sink.onMoveUnits?.(playerUnitIds, targetUnit.x, targetUnit.z, queued);
             this.world.vfx.spawnMoveMarker(targetUnit.x, targetUnit.y, targetUnit.z);
             return;
           }
           if (targetUnit.team === NEUTRAL_TEAM_QUEST) {
-            this.sink.onMoveUnits?.(playerUnitIds, targetUnit.x, targetUnit.z);
+            this.sink.onMoveUnits?.(playerUnitIds, targetUnit.x, targetUnit.z, queued);
             this.world.vfx.spawnMoveMarker(targetUnit.x, targetUnit.y, targetUnit.z);
             return;
           }
@@ -1057,11 +1347,11 @@ export class InputController {
               this.sink.onBlockedActionHint?.('Дракон в небе! В полёте его могут атаковать только стрелки и дальний бой!');
               return;
             }
-            this.sink.onAttackUnit?.(rangedIds, targetUnit.id);
+            this.sink.onAttackUnit?.(rangedIds, targetUnit.id, queued);
             this.world.vfx.spawnAttackMarker(targetUnit.x, targetUnit.y, targetUnit.z);
             return;
           }
-          this.sink.onAttackUnit?.(playerUnitIds, targetUnit.id);
+          this.sink.onAttackUnit?.(playerUnitIds, targetUnit.id, queued);
           this.world.vfx.spawnAttackMarker(targetUnit.x, targetUnit.y, targetUnit.z);
           return;
         }
@@ -1073,12 +1363,12 @@ export class InputController {
           if (targetBldg.team !== this.localTeam) {
             if (targetBldg.team === NEUTRAL_TEAM_EDOIA) {
               this.sink.onBlockedActionHint?.('Город Эдуя под щитом Суньмо — подходим для беседы.');
-              this.sink.onMoveUnits?.(playerUnitIds, targetBldg.x, targetBldg.z);
+              this.sink.onMoveUnits?.(playerUnitIds, targetBldg.x, targetBldg.z, queued);
               this.world.vfx.spawnMoveMarker(targetBldg.x, targetBldg.y, targetBldg.z);
               return;
             }
             if (targetBldg.team === NEUTRAL_TEAM_QUEST) {
-              this.sink.onMoveUnits?.(playerUnitIds, targetBldg.x, targetBldg.z);
+              this.sink.onMoveUnits?.(playerUnitIds, targetBldg.x, targetBldg.z, queued);
               this.world.vfx.spawnMoveMarker(targetBldg.x, targetBldg.y, targetBldg.z);
               return;
             }
@@ -1086,11 +1376,11 @@ export class InputController {
               this.sink.onBlockedActionHint?.('Дар Суньмо активен: атаковать здания нельзя!');
               return;
             }
-            this.sink.onAttackBuilding?.(playerUnitIds, targetBldg.id);
+            this.sink.onAttackBuilding?.(playerUnitIds, targetBldg.id, queued);
             this.world.vfx.spawnAttackMarker(targetBldg.x, targetBldg.y, targetBldg.z);
             return;
           }
-          this.handleRightClickOwnBuilding(playerUnitIds, targetBldg, altKey);
+          this.handleRightClickOwnBuilding(playerUnitIds, targetBldg, altKey, queued);
           return;
         }
       }
@@ -1100,9 +1390,9 @@ export class InputController {
         if (res && !res.depleted) {
           const villagers = this.filterVillagers(playerUnitIds);
           if (villagers.length > 0) {
-            this.sink.onGatherResource?.(villagers, res.id);
+            this.sink.onGatherResource?.(villagers, res.id, queued);
             this.world.flashResourceHighlight(res.id);
-            this.world.vfx.spawnMoveMarker(res.x, res.y, res.z);
+            this.world.vfx.spawnGatherMarker(res.x, res.y, res.z);
             return;
           }
         }
@@ -1112,20 +1402,20 @@ export class InputController {
         const animal = this.snapshot?.animals.find((a) => a.id === pick.id);
         if (animal && !animal.dead) {
           if (animal.isHostile || animal.team === 1) {
-            this.sink.onAttackAnimal?.(playerUnitIds, animal.id);
+            this.sink.onAttackAnimal?.(playerUnitIds, animal.id, queued);
             this.world.vfx.spawnAttackMarker(animal.x, animal.y, animal.z);
           } else {
             const villagers = this.filterVillagers(playerUnitIds);
             const targets = villagers.length > 0 ? villagers : playerUnitIds;
-            this.sink.onAttackAnimal?.(targets, animal.id);
+            this.sink.onAttackAnimal?.(targets, animal.id, queued);
             this.world.vfx.spawnAttackMarker(animal.x, animal.y, animal.z);
           }
           return;
         } else if (animal && animal.dead && animal.foodRemaining > 0) {
           const villagers = this.filterVillagers(playerUnitIds);
           if (villagers.length > 0) {
-            this.sink.onAttackAnimal?.(villagers, animal.id);
-            this.world.vfx.spawnMoveMarker(animal.x, animal.y, animal.z);
+            this.sink.onAttackAnimal?.(villagers, animal.id, queued);
+            this.world.vfx.spawnGatherMarker(animal.x, animal.y, animal.z);
             return;
           }
         }
@@ -1134,30 +1424,30 @@ export class InputController {
 
     const wp = this.world.screenToWorld(ndcX, ndcY);
     if (wp) {
-      this.sink.onMoveUnits?.(playerUnitIds, wp.x, wp.z);
+      this.sink.onMoveUnits?.(playerUnitIds, wp.x, wp.z, queued);
       this.world.vfx.spawnMoveMarker(wp.x, wp.y, wp.z);
     }
   }
 
-  private handleRightClickOwnBuilding(unitIds: number[], b: BuildingEntity, altKey: boolean): void {
+  private handleRightClickOwnBuilding(unitIds: number[], b: BuildingEntity, altKey: boolean, queued = false): void {
     const villagers = this.filterVillagers(unitIds);
 
     if (!b.isConstructed && villagers.length > 0) {
-      this.sink.onBuildBuilding?.(villagers, b.id);
-      this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+      this.sink.onBuildBuilding?.(villagers, b.id, queued);
+      this.world.vfx.spawnGatherMarker(b.x, b.y, b.z);
       return;
     }
 
     if (b.kind === 'farm' && b.isConstructed && villagers.length > 0) {
-      this.sink.onWorkFarm?.(villagers, b.id);
+      this.sink.onWorkFarm?.(villagers, b.id, queued);
       this.world.flashBuildingHighlight(b.id);
-      this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+      this.world.vfx.spawnGatherMarker(b.x, b.y, b.z);
       return;
     }
 
     if (b.isConstructed && b.hp < b.maxHp && villagers.length > 0 && !altKey) {
-      this.sink.onRepairBuilding?.(villagers, b.id);
-      this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+      this.sink.onRepairBuilding?.(villagers, b.id, queued);
+      this.world.vfx.spawnGatherMarker(b.x, b.y, b.z);
       return;
     }
 
@@ -1169,19 +1459,19 @@ export class InputController {
         return v && v.carryAmount > 0 && v.carryKind !== null && stats.dropoffKinds.includes(v.carryKind);
       });
       if (carriers.length > 0) {
-        this.sink.onReturnResource?.(carriers, b.id);
-        this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
+        this.sink.onReturnResource?.(carriers, b.id, queued);
+        this.world.vfx.spawnGatherMarker(b.x, b.y, b.z);
         return;
       }
     }
 
     if (b.isConstructed && stats.garrisonCap > 0) {
-      this.sink.onGarrisonUnits?.(unitIds, b.id);
+      this.sink.onGarrisonUnits?.(unitIds, b.id, queued);
       this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
       return;
     }
 
-    this.sink.onMoveUnits?.(unitIds, b.x, b.z);
+    this.sink.onMoveUnits?.(unitIds, b.x, b.z, queued);
     this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
   }
 
@@ -1790,9 +2080,19 @@ export class InputController {
       return;
     }
 
+    if (e.code === 'F1') {
+      e.preventDefault();
+      this.selectAllMilitary();
+      return;
+    }
+
     if (e.code === 'Period' || e.key === '.') {
       e.preventDefault();
-      this.focusIdleVillager();
+      if (e.ctrlKey || e.metaKey) {
+        this.selectAllIdleVillagers();
+      } else {
+        this.focusIdleVillager();
+      }
       return;
     }
 
@@ -1873,35 +2173,11 @@ export class InputController {
         }
 
         e.preventDefault();
-        const ids = this.controlGroups.get(groupNum);
-        if (ids && ids.length > 0 && this.snapshot) {
-          const alive = ids.filter((id) =>
-            this.snapshot!.units.some((u) => u.id === id && u.team === this.localTeam && u.hp > 0 && u.garrisonedInId === null),
-          );
-          this.controlGroups.set(groupNum, alive);
-          if (alive.length > 0) {
-            this.selectUnits(alive);
-            const now = performance.now();
-            if (this.lastGroupTapKey === groupNum && now - this.lastGroupTapTime < 360) {
-              let sx = 0;
-              let sz = 0;
-              let count = 0;
-              for (const id of alive) {
-                const u = this.snapshot.units.find((item) => item.id === id);
-                if (u) {
-                  sx += u.x;
-                  sz += u.z;
-                  count++;
-                }
-              }
-              if (count > 0) {
-                this.world.cameraController.focusOn(sx / count, sz / count);
-              }
-            }
-            this.lastGroupTapKey = groupNum;
-            this.lastGroupTapTime = now;
-          }
-        }
+        const now = performance.now();
+        const isDoubleTap = this.lastGroupTapKey === groupNum && now - this.lastGroupTapTime < 360;
+        this.activateControlGroup(groupNum, isDoubleTap);
+        this.lastGroupTapKey = groupNum;
+        this.lastGroupTapTime = now;
       }
     }
   }

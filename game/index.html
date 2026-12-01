@@ -77,7 +77,7 @@
     <header id="top-bar" class="top-bar-aaa era-age-1" hidden>
       <div class="top-bar-left">
         <!-- Wood: Stacked Cedar Timber Logs -->
-        <div class="res-chip" data-res="wood" title="Дерево и бамбук">
+        <div class="res-chip res-chip-clickable" data-res="wood" title="Дерево и бамбук · ЛКМ — следующий лесоруб · ПКМ / Shift+ЛКМ — все">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
             <rect x="3" y="13" width="14" height="6" rx="2.5" fill="#c9742c" stroke="#120d10" stroke-width="1.6" />
             <circle cx="17" cy="16" r="2.8" fill="#ffdba8" stroke="#120d10" stroke-width="1.5" />
@@ -89,10 +89,11 @@
             <span class="res-name">Дерево</span>
             <span id="res-wood" class="res-val">200</span>
           </div>
+          <span class="res-workers" id="res-workers-wood" title="Крестьяне на добыче · ЛКМ — следующий · Shift+ЛКМ — все">0</span>
         </div>
 
         <!-- Food: Rice Bowl & Golden Sheaf -->
-        <div class="res-chip" data-res="food" title="Рис и провизия">
+        <div class="res-chip res-chip-clickable" data-res="food" title="Рис и провизия · ЛКМ — следующий фермер · ПКМ / Shift+ЛКМ — все">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M5 12.5a7 7 0 0 1 14 0z" fill="#fff3d6" stroke="#120d10" stroke-width="1.5" />
             <path d="M3.8 12.5h16.4c0 4.6-3.3 7.4-8.2 7.4S3.8 17.1 3.8 12.5z" fill="#d93829" stroke="#120d10" stroke-width="1.5" />
@@ -105,10 +106,11 @@
             <span class="res-name">Еда</span>
             <span id="res-food" class="res-val">200</span>
           </div>
+          <span class="res-workers" id="res-workers-food" title="Крестьяне на добыче · ЛКМ — следующий · Shift+ЛКМ — все">0</span>
         </div>
 
         <!-- Gold: Radiant Koban Oval Coin -->
-        <div class="res-chip" data-res="gold" title="Золото (Кобан)">
+        <div class="res-chip res-chip-clickable" data-res="gold" title="Золото (Кобан) · ЛКМ — следующий рудокоп · ПКМ / Shift+ЛКМ — все">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
             <rect x="6" y="2.5" width="12" height="19" rx="6" fill="#f0a91a" stroke="#120d10" stroke-width="1.6" />
             <rect x="8.2" y="4.8" width="7.6" height="14.4" rx="3.8" fill="#ffd447" stroke="#8c5a08" stroke-width="1" />
@@ -118,10 +120,11 @@
             <span class="res-name">Золото</span>
             <span id="res-gold" class="res-val">100</span>
           </div>
+          <span class="res-workers" id="res-workers-gold" title="Крестьяне на добыче · ЛКМ — следующий · Shift+ЛКМ — все">0</span>
         </div>
 
         <!-- Stone: Chiseled Slate-Silver Block -->
-        <div class="res-chip" data-res="stone" title="Камень (Исигаки)">
+        <div class="res-chip res-chip-clickable" data-res="stone" title="Камень (Исигаки) · ЛКМ — следующий каменотёс · ПКМ / Shift+ЛКМ — все">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
             <polygon points="3.5,16 6.8,6.5 14.5,4.2 20.5,8.8 19.2,17.5 10,19.8" fill="#a8c0d8" stroke="#120d10" stroke-width="1.6" stroke-linejoin="round" />
             <polygon points="6.8,6.5 14.5,4.2 14.8,11.6 8.8,12.8" fill="#dceaf7" />
@@ -131,6 +134,7 @@
             <span class="res-name">Камень</span>
             <span id="res-stone" class="res-val">200</span>
           </div>
+          <span class="res-workers" id="res-workers-stone" title="Крестьяне на добыче · ЛКМ — следующий · Shift+ЛКМ — все">0</span>
         </div>
 
         <!-- Population: Sky-Azure Samurai Kabuto -->
@@ -218,6 +222,9 @@
 
     <!-- Celestial Brush Powers Bar (Suzuribako Ink-Stone Palette) -->
     <div id="brush-bar" class="aoe-panel brush-bar" hidden role="toolbar" aria-label="Силы Небесной Кисти"></div>
+
+    <!-- Global Production Queue Strip (AoE2:DE / AoE4 Standard) -->
+    <div id="global-queue-bar" class="global-queue-bar" hidden role="region" aria-label="Глобальная очередь производства"></div>
 
     <!-- Gift of Goddess Sunmo: 30s Global Peace Countdown Banner -->
     <div id="sunmo-peace-banner" class="sunmo-peace-banner" hidden aria-live="polite">
@@ -318,6 +325,9 @@
       </div>
     </aside>
 
+    <!-- Clickable Tactical Event Alert Feed (AoE4 / SC2 Standard) -->
+    <div id="hud-alert-feed" class="hud-alert-feed" hidden aria-live="polite" aria-label="Тактические уведомления"></div>
+
     <!-- Age / Celestial Event Unfurled Scroll Banner Toast -->
     <div id="banner-toast" class="banner-toast" hidden aria-live="polite">
       <div class="banner-toast-crest">印</div>
@@ -371,6 +381,19 @@
       <div class="time-banner-body">
         <div id="time-banner-title" class="time-banner-title">昼 · ДЕНЬ · Сияние Солнца</div>
       </div>
+    </div>
+
+    <!-- Visual Control Group Tabs [1..5] + [F1] Army Strip -->
+    <div id="control-groups-bar" class="control-groups-bar" hidden role="toolbar" aria-label="Боевые отряды и группы управления">
+      <button id="btn-select-all-military" class="cg-pill cg-army-btn" type="button" title="Выбрать всю армию [F1]">
+        <svg class="cg-army-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 13L12.5 3.5M10.5 3.5h2v2M4 9.5l2.5 2.5M13 13L3.5 3.5M5.5 3.5h-2v2M12 9.5L9.5 12" />
+        </svg>
+        <kbd class="cg-kbd">F1</kbd>
+        <span class="cg-army-label">Армия</span>
+        <span id="cg-army-count" class="cg-army-count">0</span>
+      </button>
+      <div id="control-groups-list" class="control-groups-list"></div>
     </div>
 
     <!-- Bottom 4-Column Emakimono Command Deck (Minimap + Karma LEFT · Actions CENTER · Info Scroll FAR RIGHT) -->
@@ -635,7 +658,7 @@
           <div class="intro-banner-glow" aria-hidden="true"></div>
           <div class="intro-crest-row">
             <div class="intro-rising-sun" aria-hidden="true">
-              <span class="intro-sun-core">☀</span>
+              <span class="intro-sun-core">日</span>
             </div>
             <div class="intro-hanko-seal" title="Печать Аматэрасу — Оками">大神</div>
           </div>
@@ -1143,7 +1166,7 @@
             <strong>鬼 Как растить Они:</strong> убийство вражеских крестьян (+18), разбой и убийство мирных жителей или разграбление построек их хуторов (+10..+18 Они / −Кицунэ), постройка Казарм Демонов (+20 Они), призыв демонов (+6 Они) и Демона Онидзюцу (+55).
           </div>
           <div>
-            <strong>⚖ Кара отступничества:</strong> рост одной шкалы снижает другую. При падении ниже рубежа дары изымаются обратно (ресурсы — вплоть до отрицательного долга, отряды — переходят врагу).
+            <strong>律 · Кара отступничества:</strong> рост одной шкалы снижает другую. При падении ниже рубежа дары изымаются обратно (ресурсы — вплоть до отрицательного долга, отряды — переходят врагу).
           </div>
         </footer>
       </div>
@@ -1203,6 +1226,23 @@
             <div class="settings-btn-row">
               <button id="btn-settings-mute" type="button" class="settings-opt-btn is-active">Звук: Вкл</button>
               <button id="btn-settings-fullscreen" type="button" class="settings-opt-btn" title="Полноэкранный режим [F11]">Полный экран</button>
+            </div>
+            <div class="settings-audio-sliders">
+              <div class="settings-audio-row">
+                <span class="settings-audio-name">Общая громкость</span>
+                <input id="settings-vol-master" class="settings-range-slider settings-gold-slider" type="range" min="0" max="100" step="1" value="80" />
+                <span id="settings-vol-master-val" class="settings-scale-readout settings-audio-val">80%</span>
+              </div>
+              <div class="settings-audio-row">
+                <span class="settings-audio-name">Музыка</span>
+                <input id="settings-vol-music" class="settings-range-slider settings-gold-slider" type="range" min="0" max="100" step="1" value="65" />
+                <span id="settings-vol-music-val" class="settings-scale-readout settings-audio-val">65%</span>
+              </div>
+              <div class="settings-audio-row">
+                <span class="settings-audio-name">Эффекты</span>
+                <input id="settings-vol-sfx" class="settings-range-slider settings-gold-slider" type="range" min="0" max="100" step="1" value="85" />
+                <span id="settings-vol-sfx-val" class="settings-scale-readout settings-audio-val">85%</span>
+              </div>
             </div>
           </div>
 

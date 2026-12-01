@@ -27,6 +27,8 @@ const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const WS_PING_FRAME = Buffer.from([0x89, 0x00]);
 const WS_CLOSE_FRAME = Buffer.from([0x88, 0x00]);
 const WS_KEEPALIVE_MS = 25000;
+const RECONNECT_GRACE_MS = 25000;
+const STATE_SYNC_BACKPRESSURE_LIMIT = 64000;
 const MAX_WS_PAYLOAD = 16 * 1024 * 1024;
 
 const DEFAULT_CIVS = ['oda', 'takeda', 'tokugawa', 'iga', 'uesugi'];
@@ -145,6 +147,8 @@ function createWsPeer(socket, onMessage, onClose) {
 
   const peer = {
     id: crypto.randomUUID(),
+    reconnectToken: crypto.randomBytes(12).toString('hex'),
+    replacedByRejoin: false,
     socket,
     roomCode: null,
     team: -1,
@@ -152,6 +156,16 @@ function createWsPeer(socket, onMessage, onClose) {
     name: 'Игрок',
     send(obj) {
       if (closed || socket.destroyed) return;
+      if (obj && obj.type === 'state_sync') {
+        const isKeyframe =
+          obj.isKeyframe === true ||
+          obj.full === true ||
+          obj.state?.full === true ||
+          obj.state?.isDelta === false;
+        if (!isKeyframe && socket.writableLength > STATE_SYNC_BACKPRESSURE_LIMIT) {
+          return;
+        }
+      }
       try {
         socket.write(encodeWsFrame(JSON.stringify(obj)));
       } catch {
@@ -389,7 +403,58 @@ function findDefaultJoinRoom() {
   return firstOpen || firstAny;
 }
 
-function leaveCurrentRoom(peer) {
+function clearRoomGraceTimers(room) {
+  if (!room || !room.graceSlots) return;
+  for (const entry of room.graceSlots.values()) {
+    clearTimeout(entry.timer);
+  }
+  room.graceSlots.clear();
+}
+
+function closeRoomPermanently(room, reason) {
+  if (!room) return;
+  clearRoomGraceTimers(room);
+  room.hostPeer = null;
+  room.lobby.started = false;
+  for (const p of room.peers) {
+    p.roomCode = null;
+    p.team = -1;
+    p.isHost = false;
+    p.send({
+      type: 'host_closed',
+      reason,
+      message: reason,
+    });
+  }
+  room.peers.clear();
+  rooms.delete(room.code);
+}
+
+function finalizeClientLeave(room, team, peerName) {
+  if (!room || !room.lobby.slots[team]) return;
+  const prevSlot = room.lobby.slots[team];
+  const aiEnabled = prevSlot.aiEnabled !== false;
+  room.lobby.slots[team] = {
+    team,
+    name: aiEnabled ? `ИИ Клан ${team + 1}` : 'Пустой слот (без ИИ)',
+    civ: prevSlot.civ,
+    isHuman: false,
+    isHost: false,
+    connected: false,
+    aiEnabled,
+  };
+  broadcastLobby(room);
+  broadcastToRoom(room, {
+    type: 'chat',
+    sender: 'Система',
+    text: `${peerName} покинул матч (${aiEnabled ? 'слот передан ИИ' : 'слот освобождён'}).`,
+  });
+  if (room.peers.size === 0 && (!room.graceSlots || room.graceSlots.size === 0)) {
+    rooms.delete(room.code);
+  }
+}
+
+function leaveCurrentRoom(peer, allowGrace = false) {
   const room = getPeerRoom(peer);
   if (!room) {
     peer.roomCode = null;
@@ -399,29 +464,64 @@ function leaveCurrentRoom(peer) {
   }
 
   room.peers.delete(peer);
+  const wasHost = peer === room.hostPeer || peer.isHost;
+  const wasTeam = peer.team;
+  const peerName = peer.name;
+  const token = peer.reconnectToken;
 
-  if (peer === room.hostPeer) {
-    room.hostPeer = null;
-    room.lobby.started = false;
-    for (const p of room.peers) {
-      p.roomCode = null;
-      p.team = -1;
-      p.isHost = false;
-      p.send({
-        type: 'host_closed',
-        reason: 'Хост закрыл комнату.',
-        message: 'Хост закрыл комнату.',
-      });
+  peer.roomCode = null;
+  peer.team = -1;
+  peer.isHost = false;
+
+  if (allowGrace && room.lobby.started && wasTeam >= 0 && room.lobby.slots[wasTeam]) {
+    if (wasHost) {
+      room.hostPeer = null;
     }
-    room.peers.clear();
-    rooms.delete(room.code);
-  } else if (peer.team >= 0 && room.lobby.slots[peer.team]) {
-    const t = peer.team;
-    const prevSlot = room.lobby.slots[t];
+    room.lobby.slots[wasTeam].connected = false;
+
+    const existingGrace = room.graceSlots.get(wasTeam);
+    if (existingGrace) {
+      clearTimeout(existingGrace.timer);
+    }
+
+    const graceSeconds = Math.round(RECONNECT_GRACE_MS / 1000);
+    const timer = setTimeout(() => {
+      const currentRoom = rooms.get(room.code);
+      if (!currentRoom) return;
+      currentRoom.graceSlots.delete(wasTeam);
+      if (wasHost) {
+        closeRoomPermanently(currentRoom, 'Хост отключился (время ожидания переподключения истекло).');
+      } else {
+        finalizeClientLeave(currentRoom, wasTeam, peerName);
+      }
+    }, RECONNECT_GRACE_MS);
+
+    room.graceSlots.set(wasTeam, {
+      team: wasTeam,
+      name: peerName,
+      reconnectToken: token,
+      isHost: wasHost,
+      timer,
+    });
+
+    broadcastToRoom(room, {
+      type: 'peer_reconnecting',
+      team: wasTeam,
+      name: peerName,
+      graceSeconds,
+    });
+    broadcastLobby(room);
+    return;
+  }
+
+  if (wasHost) {
+    closeRoomPermanently(room, 'Хост закрыл комнату.');
+  } else if (wasTeam >= 0 && room.lobby.slots[wasTeam]) {
+    const prevSlot = room.lobby.slots[wasTeam];
     const aiEnabled = prevSlot.aiEnabled !== false;
-    room.lobby.slots[t] = {
-      team: t,
-      name: aiEnabled ? `ИИ Клан ${t + 1}` : 'Пустой слот (без ИИ)',
+    room.lobby.slots[wasTeam] = {
+      team: wasTeam,
+      name: aiEnabled ? `ИИ Клан ${wasTeam + 1}` : 'Пустой слот (без ИИ)',
       civ: prevSlot.civ,
       isHuman: false,
       isHost: false,
@@ -432,13 +532,9 @@ function leaveCurrentRoom(peer) {
     broadcastToRoom(room, {
       type: 'chat',
       sender: 'Система',
-      text: `${peer.name} покинул лобби (${aiEnabled ? 'слот передан ИИ' : 'слот освобождён'}).`,
+      text: `${peerName} покинул лобби (${aiEnabled ? 'слот передан ИИ' : 'слот освобождён'}).`,
     });
   }
-
-  peer.roomCode = null;
-  peer.team = -1;
-  peer.isHost = false;
 }
 
 function handlePeerMessage(peer, msg) {
@@ -446,7 +542,7 @@ function handlePeerMessage(peer, msg) {
 
   switch (msg.type) {
     case 'host_open': {
-      leaveCurrentRoom(peer);
+      leaveCurrentRoom(peer, false);
 
       const requestedCode = String(msg.roomCode || '')
         .trim()
@@ -487,6 +583,7 @@ function handlePeerMessage(peer, msg) {
         code,
         hostPeer: peer,
         peers: new Set([peer]),
+        graceSlots: new Map(),
         lobby: {
           roomCode: code,
           playerCount: pCount,
@@ -502,6 +599,7 @@ function handlePeerMessage(peer, msg) {
         team: 0,
         isHost: true,
         roomCode: room.code,
+        reconnectToken: peer.reconnectToken,
         lobby: room.lobby,
       });
       broadcastLobby(room);
@@ -509,7 +607,7 @@ function handlePeerMessage(peer, msg) {
     }
 
     case 'join': {
-      leaveCurrentRoom(peer);
+      leaveCurrentRoom(peer, false);
 
       const requestedCode = String(msg.roomCode || '').trim().toUpperCase();
       let room = null;
@@ -554,6 +652,7 @@ function handlePeerMessage(peer, msg) {
         team: peer.team,
         isHost: false,
         roomCode: room.code,
+        reconnectToken: peer.reconnectToken,
         lobby: room.lobby,
       });
       broadcastLobby(room);
@@ -562,6 +661,101 @@ function handlePeerMessage(peer, msg) {
         sender: 'Система',
         text: `${peer.name} вошёл в лобби (Клан ${peer.team + 1}).`,
       });
+      break;
+    }
+
+    case 'rejoin': {
+      const requestedCode = String(msg.roomCode || '').trim().toUpperCase();
+      const token = String(msg.reconnectToken || '').trim();
+      if (!requestedCode || !token) {
+        peer.send({ type: 'error', message: 'Некорректные данные для переподключения.' });
+        return;
+      }
+      const room = rooms.get(requestedCode) || null;
+      if (!room) {
+        peer.send({ type: 'error', message: `Комната ${requestedCode} больше не существует.` });
+        return;
+      }
+
+      let restoredTeam = -1;
+      let restoredIsHost = false;
+      let restoredName = String(msg.name || '').trim().slice(0, 20);
+
+      let matchedGrace = null;
+      for (const entry of room.graceSlots.values()) {
+        if (entry.reconnectToken === token) {
+          matchedGrace = entry;
+          break;
+        }
+      }
+
+      if (matchedGrace) {
+        clearTimeout(matchedGrace.timer);
+        room.graceSlots.delete(matchedGrace.team);
+        restoredTeam = matchedGrace.team;
+        restoredIsHost = matchedGrace.isHost;
+        restoredName = matchedGrace.name || restoredName || 'Игрок';
+      } else {
+        // Handle half-open stale socket still in room.peers with matching token
+        let stalePeer = null;
+        for (const p of room.peers) {
+          if (p !== peer && p.reconnectToken === token) {
+            stalePeer = p;
+            break;
+          }
+        }
+        if (!stalePeer) {
+          peer.send({ type: 'error', message: 'Время ожидания переподключения истекло.' });
+          return;
+        }
+        restoredTeam = stalePeer.team;
+        restoredIsHost = stalePeer.isHost;
+        restoredName = stalePeer.name || restoredName || 'Игрок';
+        room.peers.delete(stalePeer);
+        stalePeer.replacedByRejoin = true;
+        stalePeer.roomCode = null;
+        stalePeer.team = -1;
+        stalePeer.isHost = false;
+        stalePeer.close();
+      }
+
+      peer.roomCode = room.code;
+      peer.team = restoredTeam;
+      peer.isHost = restoredIsHost;
+      peer.name = restoredName;
+      peer.reconnectToken = token;
+      if (restoredIsHost) {
+        room.hostPeer = peer;
+      }
+      const slot = room.lobby.slots[restoredTeam];
+      if (slot) {
+        slot.name = restoredName;
+        slot.isHuman = true;
+        slot.isHost = restoredIsHost;
+        slot.connected = true;
+        slot.aiEnabled = true;
+      }
+      room.peers.add(peer);
+
+      peer.send({
+        type: 'welcome',
+        team: peer.team,
+        isHost: peer.isHost,
+        roomCode: room.code,
+        reconnectToken: peer.reconnectToken,
+        lobby: room.lobby,
+        rejoined: true,
+      });
+      broadcastLobby(room);
+      broadcastToRoom(
+        room,
+        {
+          type: 'peer_rejoined',
+          team: peer.team,
+          name: peer.name,
+        },
+        peer
+      );
       break;
     }
 
@@ -646,6 +840,23 @@ function handlePeerMessage(peer, msg) {
       break;
     }
 
+    case 'cmd_feedback': {
+      const room = getPeerRoom(peer);
+      if (!room || !peer.isHost) return;
+      const targetTeam = Number(msg.targetTeam);
+      if (!Number.isInteger(targetTeam) || targetTeam < 0) return;
+      for (const p of room.peers) {
+        if (p.team === targetTeam && p !== peer) {
+          p.send({
+            type: 'cmd_feedback',
+            ok: Boolean(msg.ok),
+            ...(typeof msg.reason === 'string' ? { reason: msg.reason } : {}),
+          });
+        }
+      }
+      break;
+    }
+
     case 'state_sync': {
       const room = getPeerRoom(peer);
       if (!room || !peer.isHost) return;
@@ -676,7 +887,8 @@ function handlePeerMessage(peer, msg) {
 
 function handlePeerClose(peer) {
   allPeers.delete(peer);
-  leaveCurrentRoom(peer);
+  if (peer.replacedByRejoin) return;
+  leaveCurrentRoom(peer, true);
 }
 
 // ==================== HTTP SERVER (CLOUD API + STATIC + GZIP) ====================
@@ -820,6 +1032,9 @@ const server = http.createServer((req, res) => {
   serveStaticFile(req, res, safePath, pathname);
 });
 
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
+
 server.on('upgrade', (req, socket) => {
   socket.setNoDelay(true);
   let url;
@@ -861,6 +1076,9 @@ function shutdown(signal) {
   shuttingDown = true;
   console.log(`[OKAMI MP Server] Received ${signal}, shutting down cleanly...`);
   clearInterval(pingInterval);
+  for (const room of rooms.values()) {
+    clearRoomGraceTimers(room);
+  }
   for (const peer of Array.from(allPeers)) {
     peer.close();
   }

@@ -1,12 +1,39 @@
 import type { BrushPowerId, SimEvent, TeamId } from '../data/types';
 
+export interface AudioSettings {
+  muted: boolean;
+  masterVolume: number;
+  musicVolume: number;
+  sfxVolume: number;
+}
+
+export type UnitAudioArchetype =
+  | 'villager'
+  | 'infantry'
+  | 'ranged'
+  | 'cavalry'
+  | 'siege'
+  | 'hero';
+
+export interface AudioCameraState {
+  x: number;
+  z: number;
+  yaw?: number;
+  distance?: number;
+}
+
+type SoundCategory = 'gather' | 'combat' | 'ability' | 'ui_alert';
+type MusicTier = 'peace' | 'skirmish' | 'war';
+
 type SoundKey =
   | 'wood_chop'
+  | 'tree_fell'
   | 'mine_hit'
   | 'forage_gather'
   | 'farm_gather'
   | 'butcher_gather'
   | 'build_hammer'
+  | 'resource_dropoff'
   | 'arrow_fired'
   | 'fire_arrow_fired'
   | 'musket_fired'
@@ -28,6 +55,8 @@ type SoundKey =
   | 'age_up'
   | 'tech_researched'
   | 'under_attack'
+  | 'treasure_claimed'
+  | 'karma_shift'
   | 'brush_bloom'
   | 'brush_thunder'
   | 'brush_gale'
@@ -52,15 +81,19 @@ type SoundKey =
   | 'move_order'
   | 'attack_order'
   | 'brush_select'
+  | 'build_place'
+  | 'town_guard_bell'
   | 'error';
 
 const COOLDOWN_MS: Record<SoundKey, number> = {
   wood_chop: 260,
+  tree_fell: 360,
   mine_hit: 280,
   forage_gather: 320,
   farm_gather: 320,
   butcher_gather: 300,
   build_hammer: 240,
+  resource_dropoff: 450,
   arrow_fired: 145,
   fire_arrow_fired: 150,
   musket_fired: 135,
@@ -82,6 +115,8 @@ const COOLDOWN_MS: Record<SoundKey, number> = {
   age_up: 1600,
   tech_researched: 420,
   under_attack: 12000,
+  treasure_claimed: 500,
+  karma_shift: 650,
   brush_bloom: 420,
   brush_thunder: 460,
   brush_gale: 420,
@@ -106,8 +141,152 @@ const COOLDOWN_MS: Record<SoundKey, number> = {
   move_order: 95,
   attack_order: 120,
   brush_select: 90,
+  build_place: 110,
+  town_guard_bell: 850,
   error: 200,
 };
+
+const SOUND_CATEGORY: Record<SoundKey, SoundCategory> = {
+  wood_chop: 'gather',
+  tree_fell: 'gather',
+  mine_hit: 'gather',
+  forage_gather: 'gather',
+  farm_gather: 'gather',
+  butcher_gather: 'gather',
+  build_hammer: 'gather',
+  resource_dropoff: 'gather',
+  arrow_fired: 'combat',
+  fire_arrow_fired: 'combat',
+  musket_fired: 'combat',
+  shuriken_fired: 'combat',
+  ozutsu_fired: 'combat',
+  melee_hit: 'combat',
+  iaido_crit: 'combat',
+  charge_impact: 'combat',
+  parry_clash: 'combat',
+  smoke_dash: 'combat',
+  projectile_hit: 'combat',
+  projectile_boulder: 'combat',
+  building_destroyed: 'combat',
+  unit_died: 'combat',
+  war_cry: 'ability',
+  heal_pulse: 'ability',
+  brush_bloom: 'ability',
+  brush_thunder: 'ability',
+  brush_gale: 'ability',
+  amaterasu_blessing: 'ability',
+  yokai_oni_slam: 'ability',
+  yokai_tengu_gale: 'ability',
+  yokai_kitsune_fire: 'ability',
+  yokai_kappa_grab: 'ability',
+  yokai_kappa_bite: 'ability',
+  terracotta_eye: 'ability',
+  solar_beam: 'ability',
+  demon_possess: 'ability',
+  demon_jorogumo_morph: 'ability',
+  demon_jorogumo_impale: 'ability',
+  demon_jorogumo_eat: 'ability',
+  demon_ondeko_dance: 'ability',
+  demon_ondeko_spin: 'ability',
+  demon_suuiba_leap: 'ability',
+  demon_suuiba_blood_nova: 'ability',
+  building_complete: 'ui_alert',
+  unit_trained: 'ui_alert',
+  age_up: 'ui_alert',
+  tech_researched: 'ui_alert',
+  under_attack: 'ui_alert',
+  treasure_claimed: 'ui_alert',
+  karma_shift: 'ui_alert',
+  ui_click: 'ui_alert',
+  select_unit: 'ui_alert',
+  move_order: 'ui_alert',
+  attack_order: 'ui_alert',
+  brush_select: 'ui_alert',
+  build_place: 'ui_alert',
+  town_guard_bell: 'ui_alert',
+  error: 'ui_alert',
+};
+
+const SOUND_VOICE_DURATION_MS: Record<SoundKey, number> = {
+  wood_chop: 80,
+  tree_fell: 580,
+  mine_hit: 110,
+  forage_gather: 100,
+  farm_gather: 100,
+  butcher_gather: 95,
+  build_hammer: 90,
+  resource_dropoff: 240,
+  arrow_fired: 120,
+  fire_arrow_fired: 150,
+  musket_fired: 240,
+  shuriken_fired: 90,
+  ozutsu_fired: 480,
+  melee_hit: 95,
+  iaido_crit: 260,
+  charge_impact: 340,
+  parry_clash: 200,
+  smoke_dash: 160,
+  war_cry: 520,
+  heal_pulse: 650,
+  projectile_hit: 95,
+  projectile_boulder: 450,
+  building_complete: 1300,
+  building_destroyed: 780,
+  unit_trained: 580,
+  unit_died: 180,
+  age_up: 1650,
+  tech_researched: 950,
+  under_attack: 1100,
+  treasure_claimed: 950,
+  karma_shift: 950,
+  brush_bloom: 1050,
+  brush_thunder: 800,
+  brush_gale: 760,
+  amaterasu_blessing: 1350,
+  yokai_oni_slam: 580,
+  yokai_tengu_gale: 480,
+  yokai_kitsune_fire: 450,
+  yokai_kappa_grab: 300,
+  yokai_kappa_bite: 220,
+  terracotta_eye: 380,
+  solar_beam: 950,
+  demon_possess: 550,
+  demon_jorogumo_morph: 340,
+  demon_jorogumo_impale: 340,
+  demon_jorogumo_eat: 320,
+  demon_ondeko_dance: 380,
+  demon_ondeko_spin: 320,
+  demon_suuiba_leap: 360,
+  demon_suuiba_blood_nova: 900,
+  ui_click: 60,
+  select_unit: 420,
+  move_order: 240,
+  attack_order: 320,
+  brush_select: 560,
+  build_place: 160,
+  town_guard_bell: 1500,
+  error: 120,
+};
+
+const MAX_TOTAL_SFX_VOICES = 22;
+const CATEGORY_VOICE_CAPS: Record<SoundCategory, number> = {
+  gather: 5,
+  combat: 10,
+  ability: 6,
+  ui_alert: 6,
+};
+
+const AUDIO_SETTINGS_STORAGE_KEY = 'okami_audio_settings_v1';
+const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  muted: false,
+  masterVolume: 0.65,
+  musicVolume: 0.35,
+  sfxVolume: 0.85,
+};
+
+const SCHEDULER_INTERVAL_MS = 25;
+const LOOKAHEAD_SEC = 0.12;
+const COMBAT_INTENSITY_TAU_SEC = 7.5;
 
 /** Traditional Japanese Hirajoshi / In-sen scale frequencies in D (Hz) */
 const HIRAJOSHI_FREQS = [
@@ -159,28 +338,53 @@ const SHAKUHACHI_PHRASES: ReadonlyArray<ReadonlyArray<{ freq: number; beatOffset
   ],
 ];
 
+const SKIRMISH_SHAMISEN_PATTERNS: ReadonlyArray<ReadonlyArray<number>> = [
+  [146.83, 0, 220.0, 155.56, 196.0, 0, 220.0, 146.83],
+  [196.0, 0, 220.0, 233.08, 196.0, 0, 155.56, 146.83],
+  [146.83, 0, 293.66, 220.0, 196.0, 0, 155.56, 220.0],
+];
+
+/** Fierce D In-sen scale riffs (D - Eb - G - Ab - C - D) for full War tier */
 const BATTLE_SHAMISEN_PATTERNS: ReadonlyArray<ReadonlyArray<number>> = [
-  [146.83, 146.83, 155.56, 196.0, 220.0, 196.0, 155.56, 146.83],
-  [196.0, 220.0, 233.08, 220.0, 196.0, 155.56, 146.83, 220.0],
-  [146.83, 220.0, 293.66, 220.0, 155.56, 196.0, 220.0, 146.83],
+  [146.83, 146.83, 155.56, 196.0, 207.65, 196.0, 155.56, 146.83],
+  [196.0, 207.65, 261.63, 207.65, 196.0, 155.56, 146.83, 220.0],
+  [146.83, 220.0, 293.66, 261.63, 207.65, 196.0, 155.56, 146.83],
 ];
 
 const MAX_AUDIBLE_DISTANCE = 72;
-const DEFAULT_VOLUME = 0.55;
-const MUSIC_LEVEL = 0.28;
-const COMBAT_MUSIC_WINDOW_MS = 9000;
 const CORE_PREWARM_FREQS = [146.83, 293.66, 440.0] as const;
+
+interface ActiveVoice {
+  category: SoundCategory;
+  expiresAtMs: number;
+}
+
+interface PendingBatchEvent {
+  key: SoundKey;
+  gain: number;
+  pan: number;
+  airLpfHz: number;
+  unDucked: boolean;
+  play: () => void;
+}
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private masterSoftener: BiquadFilterNode | null = null;
-  private sfxGain: GainNode | null = null;
-  private ambientGain: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private musicBus: GainNode | null = null;
+  private uiAlertBus: GainNode | null = null;
+  private sfxDuckGain: GainNode | null = null;
+  private musicDuckGain: GainNode | null = null;
   private reverbNode: ConvolverNode | null = null;
   private reverbReturn: GainNode | null = null;
   private sfxReverbSend: GainNode | null = null;
   private musicReverbSend: GainNode | null = null;
+  private uiReverbSend: GainNode | null = null;
+
+  /** Temporary spatial routing destination used while dispatching a single SimEvent */
+  private currentSfxDest: AudioNode | null = null;
 
   private whiteNoiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
@@ -190,19 +394,35 @@ export class SoundEngine {
   private synthWorkerUrl: string | null = null;
   private chunkSynthTimerId: number | null = null;
 
-  private muted = false;
-  private volume = DEFAULT_VOLUME;
+  private muted = DEFAULT_AUDIO_SETTINGS.muted;
+  private masterVolume = DEFAULT_AUDIO_SETTINGS.masterVolume;
+  private musicVolume = DEFAULT_AUDIO_SETTINGS.musicVolume;
+  private sfxVolume = DEFAULT_AUDIO_SETTINGS.sfxVolume;
   private ambientEnabled = true;
   private ambientRunning = false;
   private ambientNodes: AudioNode[] = [];
   private ambientTimerId: number | null = null;
   private localTeam: TeamId = 0;
 
-  private lastPlayedAt = new Map<SoundKey, number>();
+  private lastPlayedInfo = new Map<SoundKey, { atMs: number; gain: number }>();
+  private activeVoices: ActiveVoice[] = [];
   private terracottaEyeStep = 0;
   private selectToggle = 0;
+
+  private musicTier: MusicTier = 'peace';
+  private combatIntensity = 0;
+  private lastSchedulerPerfMs = 0;
+  private nextStepTime = 0;
+  private musicStepIndex = 0;
   private musicBarIndex = 0;
-  private lastCombatTime = 0;
+
+  constructor() {
+    const loaded = this.loadAudioSettings();
+    this.muted = loaded.muted;
+    this.masterVolume = loaded.masterVolume;
+    this.musicVolume = loaded.musicVolume;
+    this.sfxVolume = loaded.sfxVolume;
+  }
 
   public setLocalTeam(team: TeamId): void {
     this.localTeam = team;
@@ -232,13 +452,23 @@ export class SoundEngine {
         compressor.release.value = 0.2;
 
         const masterGain = ctx.createGain();
-        masterGain.gain.value = this.muted ? 0 : this.volume;
+        masterGain.gain.value = this.muted ? 0 : this.masterVolume;
 
-        const sfxGain = ctx.createGain();
-        sfxGain.gain.value = 0.86;
+        // 4-Bus Hierarchy: sfxBus (+ sfxDuckGain), musicBus (+ musicDuckGain), uiAlertBus (un-ducked), reverbReturn
+        const sfxBus = ctx.createGain();
+        sfxBus.gain.value = this.sfxVolume;
 
-        const ambientGain = ctx.createGain();
-        ambientGain.gain.value = this.ambientEnabled ? MUSIC_LEVEL : 0;
+        const sfxDuckGain = ctx.createGain();
+        sfxDuckGain.gain.value = 1.0;
+
+        const musicBus = ctx.createGain();
+        musicBus.gain.value = this.ambientEnabled ? this.musicVolume : 0;
+
+        const musicDuckGain = ctx.createGain();
+        musicDuckGain.gain.value = 1.0;
+
+        const uiAlertBus = ctx.createGain();
+        uiAlertBus.gain.value = this.sfxVolume;
 
         // Stereo Kyoto Temple & Mountain Valley Convolution Reverb (populated asynchronously by Worker)
         const reverbNode = ctx.createConvolver();
@@ -252,14 +482,23 @@ export class SoundEngine {
         const musicReverbSend = ctx.createGain();
         musicReverbSend.gain.value = 0.34;
 
+        const uiReverbSend = ctx.createGain();
+        uiReverbSend.gain.value = 0.12;
+
         // Routing: Dry + Reverb Send -> Softener -> Compressor -> Master
-        sfxGain.connect(masterSoftener);
-        sfxGain.connect(sfxReverbSend);
+        sfxBus.connect(sfxDuckGain);
+        sfxDuckGain.connect(masterSoftener);
+        sfxDuckGain.connect(sfxReverbSend);
         sfxReverbSend.connect(reverbNode);
 
-        ambientGain.connect(masterSoftener);
-        ambientGain.connect(musicReverbSend);
+        musicBus.connect(musicDuckGain);
+        musicDuckGain.connect(masterSoftener);
+        musicDuckGain.connect(musicReverbSend);
         musicReverbSend.connect(reverbNode);
+
+        uiAlertBus.connect(masterSoftener);
+        uiAlertBus.connect(uiReverbSend);
+        uiReverbSend.connect(reverbNode);
 
         reverbNode.connect(reverbReturn);
         reverbReturn.connect(masterSoftener);
@@ -271,12 +510,16 @@ export class SoundEngine {
         this.ctx = ctx;
         this.masterSoftener = masterSoftener;
         this.masterGain = masterGain;
-        this.sfxGain = sfxGain;
-        this.ambientGain = ambientGain;
+        this.sfxBus = sfxBus;
+        this.musicBus = musicBus;
+        this.uiAlertBus = uiAlertBus;
+        this.sfxDuckGain = sfxDuckGain;
+        this.musicDuckGain = musicDuckGain;
         this.reverbNode = reverbNode;
         this.reverbReturn = reverbReturn;
         this.sfxReverbSend = sfxReverbSend;
         this.musicReverbSend = musicReverbSend;
+        this.uiReverbSend = uiReverbSend;
 
         // Fast minimal synchronous prewarm (<6ms) so first click never freezes!
         this.whiteNoiseBuffer = this.createWhiteNoiseBuffer(ctx, 0.8);
@@ -302,8 +545,18 @@ export class SoundEngine {
     }
   }
 
+  public getAudioSettings(): AudioSettings {
+    return {
+      muted: this.muted,
+      masterVolume: this.masterVolume,
+      musicVolume: this.musicVolume,
+      sfxVolume: this.sfxVolume,
+    };
+  }
+
   public setMuted(muted: boolean): void {
-    this.muted = muted;
+    this.muted = Boolean(muted);
+    this.saveAudioSettings();
     this.applyMasterGain();
   }
 
@@ -311,30 +564,40 @@ export class SoundEngine {
     return this.muted;
   }
 
-  public setVolume(v: number): void {
-    this.volume = Math.max(0, Math.min(1, Number.isFinite(v) ? v : DEFAULT_VOLUME));
+  public setMasterVolume(v: number): void {
+    this.masterVolume = this.clampUnitVolume(v, DEFAULT_AUDIO_SETTINGS.masterVolume);
+    this.saveAudioSettings();
     this.applyMasterGain();
   }
 
+  public setMusicVolume(v: number): void {
+    this.musicVolume = this.clampUnitVolume(v, DEFAULT_AUDIO_SETTINGS.musicVolume);
+    this.saveAudioSettings();
+    this.applyMusicGain();
+    if (this.ambientEnabled && this.musicVolume > 0 && this.ctx && !this.ambientRunning) {
+      this.startAmbientLoop();
+    }
+  }
+
+  public setSfxVolume(v: number): void {
+    this.sfxVolume = this.clampUnitVolume(v, DEFAULT_AUDIO_SETTINGS.sfxVolume);
+    this.saveAudioSettings();
+    this.applySfxGain();
+  }
+
+  public setVolume(v: number): void {
+    this.setMasterVolume(v);
+  }
+
   public getVolume(): number {
-    return this.volume;
+    return this.masterVolume;
   }
 
   public setAmbientEnabled(enabled: boolean): void {
     this.ambientEnabled = enabled;
-    try {
-      if (this.ctx && this.ambientGain) {
-        this.ambientGain.gain.setTargetAtTime(
-          enabled ? MUSIC_LEVEL : 0,
-          this.ctx.currentTime,
-          0.3
-        );
-      }
-      if (enabled && this.ctx && !this.ambientRunning) {
-        this.startAmbientLoop();
-      }
-    } catch {
-      // ignore
+    this.applyMusicGain(0.18);
+    if (enabled && this.ctx && !this.ambientRunning) {
+      this.startAmbientLoop();
     }
   }
 
@@ -346,55 +609,169 @@ export class SoundEngine {
     if (!this.canPlay('ui_click', 1)) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
+    const bus = this.uiAlertBus ?? this.sfxBus!;
     // Crisp natural hardwood Hyoshigi clack (zero electronic pitch-glide beep)
-    this.noiseBurst(ctx, t, 'pink', 'bandpass', 1150, 5.5, 0.022, 0.19);
-    this.noiseBurst(ctx, t, 'pink', 'bandpass', 2200, 6.0, 0.016, 0.1);
-    this.fixedMode(ctx, t, 340, 0.02, 0.09);
+    this.noiseBurst(ctx, t, 'pink', 'bandpass', 1150, 5.5, 0.022, 0.19, undefined, undefined, bus);
+    this.noiseBurst(ctx, t, 'pink', 'bandpass', 2200, 6.0, 0.016, 0.1, undefined, undefined, bus);
+    this.fixedMode(ctx, t, 340, 0.02, 0.09, bus);
   }
 
-  public playSelectUnit(isMilitary: boolean): void {
+  public playSelectUnit(archetypeOrMilitary: boolean | UnitAudioArchetype = false): void {
     if (!this.canPlay('select_unit', 1)) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
+    const bus = this.uiAlertBus ?? this.sfxBus!;
     this.selectToggle = (this.selectToggle + 1) % 2;
-    if (isMilitary) {
-      // Taut Shamisen pluck + gentle muted Tsuzumi hand-drum tap
-      const note = this.selectToggle === 0 ? 146.83 : 220.0;
-      this.playShamisenPluck(ctx, t, note, 0.36, 0.22);
-      this.synthTsuzumiTap(ctx, t, 0.14);
-    } else {
-      // Warm real Karplus-Strong Koto silk-string note
-      const note = this.selectToggle === 0 ? 293.66 : 440.0;
-      this.playKotoPluck(ctx, t, note, 0.42, 0.22);
+
+    const archetype: UnitAudioArchetype =
+      typeof archetypeOrMilitary === 'string'
+        ? archetypeOrMilitary
+        : archetypeOrMilitary
+          ? 'infantry'
+          : 'villager';
+
+    switch (archetype) {
+      case 'villager': {
+        const note = this.selectToggle === 0 ? 293.66 : 440.0;
+        this.playKotoPluck(ctx, t, note, 0.42, 0.22, bus);
+        break;
+      }
+      case 'ranged': {
+        const note = this.selectToggle === 0 ? 293.66 : 392.0;
+        this.playShamisenPluck(ctx, t, note, 0.26, 0.2, bus);
+        this.noiseBurst(ctx, t, 'pink', 'bandpass', 1800, 2.4, 0.04, 0.07, 1100, undefined, bus);
+        break;
+      }
+      case 'cavalry': {
+        const note = this.selectToggle === 0 ? 196.0 : 220.0;
+        this.playShamisenPluck(ctx, t, note, 0.34, 0.22, bus);
+        this.synthTsuzumiTap(ctx, t, 0.14, bus);
+        this.synthTsuzumiTap(ctx, t + 0.065, 0.1, bus);
+        break;
+      }
+      case 'siege': {
+        this.synthTaikoDrum(ctx, t, 98, 42, 0.18, 0.22, bus);
+        this.synthHyoshigiClack(ctx, t + 0.02, 0.12, bus);
+        break;
+      }
+      case 'hero': {
+        const base = this.selectToggle === 0 ? 293.66 : 392.0;
+        this.playKotoPluck(ctx, t, base, 0.55, 0.2, bus);
+        this.playKotoPluck(ctx, t + 0.045, base * 1.5, 0.65, 0.19, bus);
+        this.synthBonshoBell(ctx, t + 0.02, 440.0, 0.65, 0.1, bus);
+        break;
+      }
+      case 'infantry':
+      default: {
+        const note = this.selectToggle === 0 ? 146.83 : 220.0;
+        this.playShamisenPluck(ctx, t, note, 0.36, 0.22, bus);
+        this.synthTsuzumiTap(ctx, t, 0.14, bus);
+        break;
+      }
     }
   }
 
-  public playMoveOrder(): void {
+  public playMoveOrder(archetype?: UnitAudioArchetype): void {
     if (!this.canPlay('move_order', 1)) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    // Crisp wooden Tsuzumi palm tap + soft grass/silk rustle
-    this.synthTsuzumiTap(ctx, t, 0.18);
-    this.noiseBurst(ctx, t + 0.006, 'pink', 'bandpass', 1100, 1.5, 0.055, 0.09, 740);
+    const bus = this.uiAlertBus ?? this.sfxBus!;
+
+    switch (archetype) {
+      case 'cavalry':
+        this.synthTsuzumiTap(ctx, t, 0.17, bus);
+        this.synthTsuzumiTap(ctx, t + 0.065, 0.13, bus);
+        this.synthTsuzumiTap(ctx, t + 0.13, 0.15, bus);
+        this.noiseBurst(ctx, t + 0.01, 'pink', 'bandpass', 950, 1.4, 0.08, 0.08, 620, undefined, bus);
+        break;
+      case 'ranged':
+        this.synthTsuzumiTap(ctx, t, 0.15, bus);
+        this.noiseBurst(ctx, t + 0.008, 'pink', 'bandpass', 1550, 2.0, 0.05, 0.085, 950, undefined, bus);
+        break;
+      case 'siege':
+        this.synthTaikoDrum(ctx, t, 96, 44, 0.16, 0.2, bus);
+        this.fixedMode(ctx, t + 0.02, 165, 0.06, 0.09, bus);
+        break;
+      case 'hero':
+        this.synthTsuzumiTap(ctx, t, 0.18, bus);
+        this.playKotoPluck(ctx, t + 0.015, 587.33, 0.32, 0.14, bus);
+        break;
+      case 'villager':
+      case 'infantry':
+      default:
+        // Crisp wooden Tsuzumi palm tap + soft grass/silk rustle
+        this.synthTsuzumiTap(ctx, t, 0.18, bus);
+        this.noiseBurst(ctx, t + 0.006, 'pink', 'bandpass', 1100, 1.5, 0.055, 0.09, 740, undefined, bus);
+        break;
+    }
   }
 
-  public playAttackOrder(): void {
+  public playAttackOrder(archetype?: UnitAudioArchetype): void {
     if (!this.canPlay('attack_order', 1)) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    // Confident double Taiko war-drum strike + sharp steel katana unsheathe scrape
-    this.synthTaikoDrum(ctx, t, 112, 54, 0.16, 0.24);
-    this.synthTaikoDrum(ctx, t + 0.095, 104, 48, 0.19, 0.21);
-    this.noiseBurst(ctx, t + 0.015, 'white', 'bandpass', 2400, 4.5, 0.085, 0.095, 4200);
+    const bus = this.uiAlertBus ?? this.sfxBus!;
+
+    switch (archetype) {
+      case 'villager':
+        this.synthHyoshigiClack(ctx, t, 0.17, bus);
+        this.synthTsuzumiTap(ctx, t + 0.05, 0.15, bus);
+        break;
+      case 'ranged':
+        this.playShamisenPluck(ctx, t, 220.0, 0.16, 0.18, bus);
+        this.synthTaikoDrum(ctx, t + 0.03, 118, 54, 0.14, 0.19, bus);
+        this.noiseBurst(ctx, t + 0.015, 'pink', 'bandpass', 1900, 2.2, 0.06, 0.09, 1050, undefined, bus);
+        break;
+      case 'cavalry':
+        this.synthTaikoDrum(ctx, t, 116, 48, 0.17, 0.24, bus);
+        this.synthTaikoDrum(ctx, t + 0.08, 124, 52, 0.16, 0.22, bus);
+        this.synthHoragaiHorn(ctx, t + 0.02, 175.0, 0.28, 0.12, bus);
+        break;
+      case 'siege':
+        this.synthTaikoDrum(ctx, t, 86, 36, 0.28, 0.28, bus);
+        this.synthHyoshigiClack(ctx, t + 0.04, 0.15, bus);
+        break;
+      case 'hero':
+        this.synthTaikoDrum(ctx, t, 110, 44, 0.22, 0.26, bus);
+        this.synthHoragaiHorn(ctx, t + 0.03, 165.0, 0.34, 0.14, bus);
+        this.noiseBurst(ctx, t + 0.01, 'white', 'bandpass', 2500, 4.5, 0.09, 0.1, 4400, undefined, bus);
+        break;
+      case 'infantry':
+      default:
+        // Confident double Taiko war-drum strike + sharp steel katana unsheathe scrape
+        this.synthTaikoDrum(ctx, t, 112, 54, 0.16, 0.24, bus);
+        this.synthTaikoDrum(ctx, t + 0.095, 104, 48, 0.19, 0.21, bus);
+        this.noiseBurst(ctx, t + 0.015, 'white', 'bandpass', 2400, 4.5, 0.085, 0.095, 4200, undefined, bus);
+        break;
+    }
+  }
+
+  public playBuildPlace(): void {
+    if (!this.canPlay('build_place', 1)) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const bus = this.uiAlertBus ?? this.sfxBus!;
+    // Crisp double hardwood Hyoshigi clack + soft Tsuzumi timber thud
+    this.synthHyoshigiClack(ctx, t, 0.17, bus);
+    this.synthHyoshigiClack(ctx, t + 0.068, 0.14, bus);
+    this.synthTsuzumiTap(ctx, t + 0.015, 0.16, bus);
+  }
+
+  public playTownGuardBell(): void {
+    if (!this.canPlay('town_guard_bell', 1)) return;
+    const bus = this.uiAlertBus ?? this.sfxBus!;
+    this.duckMix(0.42, 0.62, 0.85, 1.0);
+    this.synthTownGuardBell(0.92, bus);
   }
 
   public playBrushSelect(): void {
     if (!this.canPlay('brush_select', 1)) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
+    const bus = this.uiAlertBus ?? this.sfxBus!;
     // Gentle sumi-ink brush stroke on washi paper + warm Koto D5 harmonic
-    this.noiseBurst(ctx, t, 'pink', 'bandpass', 640, 1.4, 0.13, 0.13, 1550);
-    this.playKotoPluck(ctx, t + 0.025, 587.33, 0.55, 0.18);
+    this.noiseBurst(ctx, t, 'pink', 'bandpass', 640, 1.4, 0.13, 0.13, 1550, undefined, bus);
+    this.playKotoPluck(ctx, t + 0.025, 587.33, 0.55, 0.18, bus);
   }
 
   public playBrushPower(power: BrushPowerId): void {
@@ -411,528 +788,683 @@ export class SoundEngine {
     if (!this.canPlay('error', 1)) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
+    const bus = this.uiAlertBus ?? this.sfxBus!;
     // Quiet muted wooden mokugyo temple-block knock
-    this.fixedMode(ctx, t, 180, 0.05, 0.14);
-    this.noiseBurst(ctx, t, 'pink', 'bandpass', 420, 3.2, 0.04, 0.11);
+    this.fixedMode(ctx, t, 180, 0.05, 0.14, bus);
+    this.noiseBurst(ctx, t, 'pink', 'bandpass', 420, 3.2, 0.04, 0.11, undefined, undefined, bus);
   }
 
-  public handleSimEvents(events: SimEvent[], cameraCenter: { x: number; z: number }): void {
+  public handleSimEvents(events: SimEvent[], cameraTarget: AudioCameraState): void {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
 
-    const nowMs = performance.now();
+    const yaw = Number.isFinite(cameraTarget.yaw) ? cameraTarget.yaw! : Math.PI / 4;
+    const camDistance = Number.isFinite(cameraTarget.distance)
+      ? Math.max(12, Math.min(85, cameraTarget.distance!))
+      : 44;
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const panRef = Math.max(18, camDistance * 0.65);
+
+    const bestByKey = new Map<SoundKey, PendingBatchEvent>();
+    let batchCombatImpulse = 0;
+
+    const queueEvent = (
+      key: SoundKey,
+      gain: number,
+      pan: number,
+      airLpfHz: number,
+      unDucked: boolean,
+      play: () => void
+    ): void => {
+      const existing = bestByKey.get(key);
+      if (!existing || gain > existing.gain) {
+        bestByKey.set(key, { key, gain, pan, airLpfHz, unDucked, play });
+      }
+    };
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (!ev) continue;
 
-      const dx = ev.pos.x - cameraCenter.x;
-      const dz = ev.pos.z - cameraCenter.z;
+      const dx = ev.pos.x - cameraTarget.x;
+      const dz = ev.pos.z - cameraTarget.z;
       const dist = Math.hypot(dx, dz);
-      const spatialGain = this.computeAttenuation(dist);
-      const nearCameraOrLocal = spatialGain > 0.04 || ev.team === this.localTeam;
+      const { spatialGain, airLpfHz } = this.computeSpatialParams(dist, camDistance);
+      const rawPan = (dx * rightX + dz * rightZ) / panRef;
+      const pan = Math.max(-0.82, Math.min(0.82, rawPan));
+      const isLocal = ev.team === this.localTeam;
+      const nearCameraOrLocal = spatialGain > 0.04 || isLocal;
+      const combatWeight = isLocal ? Math.max(0.28, spatialGain) : spatialGain;
 
       switch (ev.type) {
         case 'wood_chop':
-          if (spatialGain > 0.04 && this.canPlay('wood_chop', spatialGain)) {
-            this.synthWoodChop(spatialGain);
+          if (spatialGain > 0.04) {
+            queueEvent('wood_chop', spatialGain, pan, airLpfHz, false, () =>
+              this.synthWoodChop(spatialGain)
+            );
+          }
+          break;
+        case 'tree_fell':
+          if (spatialGain > 0.04) {
+            queueEvent('tree_fell', spatialGain, pan, airLpfHz, false, () =>
+              this.synthTreeFell(spatialGain)
+            );
           }
           break;
         case 'mine_hit':
-          if (spatialGain > 0.04 && this.canPlay('mine_hit', spatialGain)) {
-            this.synthMineHit(spatialGain);
+          if (spatialGain > 0.04) {
+            queueEvent('mine_hit', spatialGain, pan, airLpfHz, false, () =>
+              this.synthMineHit(spatialGain)
+            );
           }
           break;
         case 'forage_gather':
-          if (spatialGain > 0.04 && this.canPlay('forage_gather', spatialGain)) {
-            this.synthForageGather(spatialGain);
+          if (spatialGain > 0.04) {
+            queueEvent('forage_gather', spatialGain, pan, airLpfHz, false, () =>
+              this.synthForageGather(spatialGain)
+            );
           }
           break;
         case 'farm_gather':
-          if (spatialGain > 0.04 && this.canPlay('farm_gather', spatialGain)) {
-            this.synthFarmGather(spatialGain);
+          if (spatialGain > 0.04) {
+            queueEvent('farm_gather', spatialGain, pan, airLpfHz, false, () =>
+              this.synthFarmGather(spatialGain)
+            );
           }
           break;
         case 'butcher_gather':
-          if (spatialGain > 0.04 && this.canPlay('butcher_gather', spatialGain)) {
-            this.synthButcherGather(spatialGain);
+          if (spatialGain > 0.04) {
+            queueEvent('butcher_gather', spatialGain, pan, airLpfHz, false, () =>
+              this.synthButcherGather(spatialGain)
+            );
           }
           break;
         case 'build_hammer':
-          if (spatialGain > 0.04 && this.canPlay('build_hammer', spatialGain)) {
-            this.synthBuildHammer(spatialGain);
+          if (spatialGain > 0.04) {
+            queueEvent('build_hammer', spatialGain, pan, airLpfHz, false, () =>
+              this.synthBuildHammer(spatialGain)
+            );
+          }
+          break;
+        case 'resource_dropoff':
+          if (isLocal && spatialGain > 0.04) {
+            const detail = ev.detail;
+            queueEvent('resource_dropoff', spatialGain, pan, airLpfHz, false, () =>
+              this.synthResourceDropoff(spatialGain, detail)
+            );
           }
           break;
         case 'arrow_fired':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('arrow_fired', spatialGain)) {
-            this.synthArrowFired(spatialGain);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.045 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('arrow_fired', spatialGain, pan, airLpfHz, false, () =>
+              this.synthArrowFired(spatialGain)
+            );
           }
           break;
         case 'fire_arrow_fired':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('fire_arrow_fired', spatialGain)) {
-            this.synthFireArrowFired(spatialGain);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.055 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('fire_arrow_fired', spatialGain, pan, airLpfHz, false, () =>
+              this.synthFireArrowFired(spatialGain)
+            );
           }
           break;
         case 'shuriken_fired':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('shuriken_fired', spatialGain)) {
-            this.synthShurikenFired(spatialGain);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.045 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('shuriken_fired', spatialGain, pan, airLpfHz, false, () =>
+              this.synthShurikenFired(spatialGain)
+            );
           }
           break;
         case 'musket_fired':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('musket_fired', spatialGain)) {
-            this.synthMusketFired(spatialGain);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.06 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('musket_fired', spatialGain, pan, airLpfHz, false, () =>
+              this.synthMusketFired(spatialGain)
+            );
           }
           break;
         case 'ozutsu_fired': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
+          if (nearCameraOrLocal) batchCombatImpulse += 0.16 * Math.max(0.4, combatWeight);
           const g = Math.max(spatialGain, 0.22);
-          if (this.canPlay('ozutsu_fired', g)) {
-            this.synthOzutsuFired(g);
-          }
+          queueEvent('ozutsu_fired', g, pan, airLpfHz, false, () => this.synthOzutsuFired(g));
           break;
         }
         case 'melee_hit':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('melee_hit', spatialGain)) {
-            this.synthKatanaHit(spatialGain);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.05 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('melee_hit', spatialGain, pan, airLpfHz, false, () =>
+              this.synthKatanaHit(spatialGain)
+            );
           }
           break;
         case 'iaido_crit':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('iaido_crit', spatialGain)) {
-            this.synthIaidoCrit(spatialGain);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.09 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('iaido_crit', spatialGain, pan, airLpfHz, false, () =>
+              this.synthIaidoCrit(spatialGain)
+            );
           }
           break;
         case 'charge_impact':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('charge_impact', spatialGain)) {
-            this.synthChargeImpact(spatialGain);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.1 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('charge_impact', spatialGain, pan, airLpfHz, false, () =>
+              this.synthChargeImpact(spatialGain)
+            );
           }
           break;
         case 'parry_clash':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('parry_clash', spatialGain)) {
-            this.synthParryClash(spatialGain);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.07 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('parry_clash', spatialGain, pan, airLpfHz, false, () =>
+              this.synthParryClash(spatialGain)
+            );
           }
           break;
         case 'smoke_dash':
-          if (spatialGain > 0.04 && this.canPlay('smoke_dash', spatialGain)) {
-            this.synthSmokeDash(spatialGain);
+          if (spatialGain > 0.04) {
+            queueEvent('smoke_dash', spatialGain, pan, airLpfHz, false, () =>
+              this.synthSmokeDash(spatialGain)
+            );
           }
           break;
         case 'war_cry': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? Math.max(0.45, spatialGain) : spatialGain;
-          if (g > 0.04 && this.canPlay('war_cry', g)) {
-            this.synthWarCry(g);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.18 * Math.max(0.4, combatWeight);
+          if (ev.detail === 'town_guards') {
+            const g = isLocal ? Math.max(0.85, spatialGain) : spatialGain;
+            if (g > 0.04) {
+              queueEvent('town_guard_bell', g, isLocal ? 0 : pan, isLocal ? 16000 : airLpfHz, isLocal, () => {
+                if (isLocal) {
+                  this.duckMix(0.42, 0.62, 0.85, 1.0);
+                }
+                this.synthTownGuardBell(g);
+              });
+            }
+          } else {
+            const g = isLocal ? Math.max(0.45, spatialGain) : spatialGain;
+            if (g > 0.04) {
+              queueEvent('war_cry', g, pan, airLpfHz, false, () => this.synthWarCry(g));
+            }
           }
           break;
         }
         case 'heal_pulse':
-          if (spatialGain > 0.04 && this.canPlay('heal_pulse', spatialGain)) {
-            this.synthHealPulse(spatialGain);
+          if (spatialGain > 0.04) {
+            queueEvent('heal_pulse', spatialGain, pan, airLpfHz, false, () =>
+              this.synthHealPulse(spatialGain)
+            );
           }
           break;
         case 'projectile_hit': {
           const isBoulder =
             ev.detail === 'boulder' || ev.detail === 'siege' || ev.detail === 'oni_magma_rock';
           if (isBoulder) {
+            if (nearCameraOrLocal) batchCombatImpulse += 0.1 * Math.max(0.35, combatWeight);
             const g = Math.max(spatialGain, 0.2);
-            if (this.canPlay('projectile_boulder', g)) {
-              this.synthBoulderHit(g);
-            }
-          } else if (
-            ev.detail === 'tengu_cyclone' &&
-            spatialGain > 0.04 &&
-            this.canPlay('yokai_tengu_gale', spatialGain)
-          ) {
-            this.synthYokaiTenguGale(spatialGain, true);
-          } else if (
-            ev.detail === 'kitsune_curse_orb' &&
-            spatialGain > 0.04 &&
-            this.canPlay('yokai_kitsune_fire', spatialGain)
-          ) {
-            this.synthYokaiKitsuneFire(spatialGain, true);
-          } else if (
-            ev.detail === 'kappa_water_orb' &&
-            spatialGain > 0.04 &&
-            this.canPlay('yokai_kappa_bite', spatialGain)
-          ) {
-            this.synthYokaiKappaBite(spatialGain, false);
-          } else if (spatialGain > 0.04 && this.canPlay('projectile_hit', spatialGain)) {
-            this.synthProjectileHit(spatialGain);
+            queueEvent('projectile_boulder', g, pan, airLpfHz, false, () => this.synthBoulderHit(g));
+          } else if (ev.detail === 'tengu_cyclone' && spatialGain > 0.04) {
+            queueEvent('yokai_tengu_gale', spatialGain, pan, airLpfHz, false, () =>
+              this.synthYokaiTenguGale(spatialGain, true)
+            );
+          } else if (ev.detail === 'kitsune_curse_orb' && spatialGain > 0.04) {
+            queueEvent('yokai_kitsune_fire', spatialGain, pan, airLpfHz, false, () =>
+              this.synthYokaiKitsuneFire(spatialGain, true)
+            );
+          } else if (ev.detail === 'kappa_water_orb' && spatialGain > 0.04) {
+            queueEvent('yokai_kappa_bite', spatialGain, pan, airLpfHz, false, () =>
+              this.synthYokaiKappaBite(spatialGain, false)
+            );
+          } else if (spatialGain > 0.04) {
+            queueEvent('projectile_hit', spatialGain, pan, airLpfHz, false, () =>
+              this.synthProjectileHit(spatialGain)
+            );
           }
           break;
         }
-        case 'yokai_oni_slam':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('yokai_oni_slam', spatialGain)) {
-            this.synthYokaiOniSlam(spatialGain, ev.detail === 'quake');
+        case 'yokai_oni_slam': {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.1 * combatWeight;
+          const isQuake = ev.detail === 'quake';
+          if (spatialGain > 0.04) {
+            queueEvent('yokai_oni_slam', spatialGain, pan, airLpfHz, false, () =>
+              this.synthYokaiOniSlam(spatialGain, isQuake)
+            );
           }
           break;
-        case 'yokai_tengu_gale':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('yokai_tengu_gale', spatialGain)) {
-            this.synthYokaiTenguGale(spatialGain, ev.detail === 'cyclone');
+        }
+        case 'yokai_tengu_gale': {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.08 * combatWeight;
+          const isCyclone = ev.detail === 'cyclone';
+          if (spatialGain > 0.04) {
+            queueEvent('yokai_tengu_gale', spatialGain, pan, airLpfHz, false, () =>
+              this.synthYokaiTenguGale(spatialGain, isCyclone)
+            );
           }
           break;
-        case 'yokai_kitsune_fire':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('yokai_kitsune_fire', spatialGain)) {
-            this.synthYokaiKitsuneFire(spatialGain, ev.detail === 'curse');
+        }
+        case 'yokai_kitsune_fire': {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.08 * combatWeight;
+          const isCurse = ev.detail === 'curse';
+          if (spatialGain > 0.04) {
+            queueEvent('yokai_kitsune_fire', spatialGain, pan, airLpfHz, false, () =>
+              this.synthYokaiKitsuneFire(spatialGain, isCurse)
+            );
           }
           break;
+        }
         case 'yokai_kappa_grab':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('yokai_kappa_grab', spatialGain)) {
-            this.synthYokaiKappaBite(spatialGain, true);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.08 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('yokai_kappa_grab', spatialGain, pan, airLpfHz, false, () =>
+              this.synthYokaiKappaBite(spatialGain, true)
+            );
           }
           break;
         case 'yokai_kappa_bite':
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (spatialGain > 0.04 && this.canPlay('yokai_kappa_bite', spatialGain)) {
-            this.synthYokaiKappaBite(spatialGain, false);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.07 * combatWeight;
+          if (spatialGain > 0.04) {
+            queueEvent('yokai_kappa_bite', spatialGain, pan, airLpfHz, false, () =>
+              this.synthYokaiKappaBite(spatialGain, false)
+            );
           }
           break;
         case 'building_complete': {
-          const g = ev.team === 0 ? Math.max(0.6, spatialGain) : spatialGain;
-          if (g > 0.05 && this.canPlay('building_complete', g)) {
-            this.synthBuildingComplete(g);
+          const g = isLocal ? Math.max(0.6, spatialGain) : spatialGain;
+          if (g > 0.05) {
+            queueEvent('building_complete', g, isLocal ? 0 : pan, isLocal ? 16000 : airLpfHz, isLocal, () =>
+              this.synthBuildingComplete(g)
+            );
           }
           break;
         }
         case 'building_destroyed': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
+          if (nearCameraOrLocal) batchCombatImpulse += 0.2 * Math.max(0.4, combatWeight);
           const g = Math.max(0.28, spatialGain);
-          if (this.canPlay('building_destroyed', g)) {
-            this.synthBuildingDestroyed(g);
-          }
+          queueEvent('building_destroyed', g, pan, airLpfHz, false, () =>
+            this.synthBuildingDestroyed(g)
+          );
           break;
         }
         case 'hero_summoned':
         case 'hero_level_up': {
-          const g = ev.team === 0 ? 0.85 : Math.max(0.35, spatialGain);
-          if (this.canPlay('age_up', g)) {
-            this.synthAgeUpFanfare(g * 0.9);
-          }
+          const g = isLocal ? 0.85 : Math.max(0.35, spatialGain);
+          queueEvent('age_up', g, isLocal ? 0 : pan, isLocal ? 16000 : airLpfHz, isLocal, () =>
+            this.synthAgeUpFanfare(g * 0.9)
+          );
           break;
         }
         case 'hero_lava_fissure': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.92 : Math.max(0.4, spatialGain);
-          if (this.canPlay('yokai_oni_slam', g)) {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.22 * Math.max(0.45, combatWeight);
+          const g = isLocal ? 0.92 : Math.max(0.4, spatialGain);
+          queueEvent('yokai_oni_slam', g, isLocal ? pan * 0.5 : pan, isLocal ? 16000 : airLpfHz, isLocal, () => {
+            if (isLocal) this.duckMix(0.48, 0.68, 0.6, 0.9);
             this.synthYokaiOniSlam(g, true);
             this.synthYokaiKitsuneFire(g * 0.72, true);
-          }
+          });
           break;
         }
         case 'hero_terracotta_horde': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.88 : Math.max(0.35, spatialGain);
-          if (this.canPlay('war_cry', g)) {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.22 * Math.max(0.45, combatWeight);
+          const g = isLocal ? 0.88 : Math.max(0.35, spatialGain);
+          queueEvent('war_cry', g, isLocal ? pan * 0.5 : pan, isLocal ? 16000 : airLpfHz, isLocal, () => {
+            if (isLocal) this.duckMix(0.48, 0.68, 0.6, 0.9);
             this.synthWarCry(g);
             this.synthYokaiOniSlam(g * 0.72, false);
-          }
+          });
           break;
         }
         case 'terracotta_eye_ignite': {
-          const g = ev.team === 0 ? 0.65 : Math.max(0.22, spatialGain);
-          if (this.canPlay('terracotta_eye', g)) {
-            this.synthTerracottaEyeIgnite(g);
-          }
+          const g = isLocal ? 0.65 : Math.max(0.22, spatialGain);
+          queueEvent('terracotta_eye', g, pan, airLpfHz, false, () =>
+            this.synthTerracottaEyeIgnite(g)
+          );
           break;
         }
         case 'hero_demon_legion': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.94 : Math.max(0.4, spatialGain);
-          if (this.canPlay('yokai_oni_slam', g)) {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.24 * Math.max(0.45, combatWeight);
+          const g = isLocal ? 0.94 : Math.max(0.4, spatialGain);
+          queueEvent('yokai_oni_slam', g, isLocal ? pan * 0.5 : pan, isLocal ? 16000 : airLpfHz, isLocal, () => {
+            if (isLocal) this.duckMix(0.48, 0.68, 0.65, 0.95);
             this.synthYokaiOniSlam(g, true);
             this.synthWarCry(g * 0.82);
             this.synthYokaiKitsuneFire(g * 0.68, true);
-          }
+          });
           break;
         }
         case 'hero_solar_orbs': {
-          const g = ev.team === 0 ? 0.82 : Math.max(0.3, spatialGain);
-          if (this.canPlay('heal_pulse', g)) {
+          const g = isLocal ? 0.82 : Math.max(0.3, spatialGain);
+          queueEvent('heal_pulse', g, pan, airLpfHz, false, () => {
             this.synthHealPulse(g);
             this.synthBrushBloom(g * 0.65);
-          }
+          });
           break;
         }
         case 'hero_solar_aegis': {
-          const g = ev.team === 0 ? 0.9 : Math.max(0.35, spatialGain);
-          if (this.canPlay('amaterasu_blessing', g)) {
+          const g = isLocal ? 0.9 : Math.max(0.35, spatialGain);
+          queueEvent('amaterasu_blessing', g, isLocal ? pan * 0.5 : pan, isLocal ? 16000 : airLpfHz, isLocal, () => {
+            if (isLocal) this.duckMix(0.48, 0.68, 0.6, 0.9);
             this.synthAmaterasuBlessing(g);
-          }
+          });
           break;
         }
         case 'hero_eclipse_curse': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.85 : Math.max(0.35, spatialGain);
-          if (this.canPlay('yokai_kitsune_fire', g)) {
-            this.synthYokaiKitsuneFire(g, true);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.16 * Math.max(0.4, combatWeight);
+          const g = isLocal ? 0.85 : Math.max(0.35, spatialGain);
+          queueEvent('yokai_kitsune_fire', g, pan, airLpfHz, false, () =>
+            this.synthYokaiKitsuneFire(g, true)
+          );
           break;
         }
         case 'hero_solar_zenith_start': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.95 : Math.max(0.45, spatialGain);
-          if (this.canPlay('amaterasu_blessing', g)) {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.24 * Math.max(0.45, combatWeight);
+          const g = isLocal ? 0.95 : Math.max(0.45, spatialGain);
+          queueEvent('amaterasu_blessing', g, isLocal ? pan * 0.5 : pan, isLocal ? 16000 : airLpfHz, isLocal, () => {
+            if (isLocal) this.duckMix(0.48, 0.68, 0.65, 0.95);
             this.synthAmaterasuBlessing(g);
             this.synthBrushBloom(g * 0.78);
-          }
+          });
           break;
         }
         case 'hero_solar_zenith_strike': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.72 : Math.max(0.3, spatialGain);
-          if (this.canPlay('solar_beam', g)) {
-            this.synthSolarBeam(g);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.1 * combatWeight;
+          const g = isLocal ? 0.72 : Math.max(0.3, spatialGain);
+          queueEvent('solar_beam', g, pan, airLpfHz, false, () => this.synthSolarBeam(g));
           break;
         }
         case 'hero_devour_grab': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.85 : Math.max(0.3, spatialGain);
-          if (this.canPlay('yokai_kappa_grab', g)) {
-            this.synthYokaiKappaBite(g, false);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.12 * combatWeight;
+          const g = isLocal ? 0.85 : Math.max(0.3, spatialGain);
+          queueEvent('yokai_kappa_grab', g, pan, airLpfHz, false, () =>
+            this.synthYokaiKappaBite(g, false)
+          );
           break;
         }
         case 'hero_devour': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.9 : Math.max(0.35, spatialGain);
-          if (this.canPlay('yokai_kappa_grab', g)) {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.16 * Math.max(0.4, combatWeight);
+          const g = isLocal ? 0.9 : Math.max(0.35, spatialGain);
+          queueEvent('yokai_kappa_grab', g, isLocal ? pan * 0.5 : pan, isLocal ? 16000 : airLpfHz, isLocal, () => {
+            if (isLocal) this.duckMix(0.48, 0.68, 0.5, 0.8);
             this.synthYokaiKappaBite(g, true);
             this.synthHealPulse(g * 0.78);
-          }
+          });
           break;
         }
         case 'hero_dragon_flight': {
-          const g = ev.team === 0 ? 0.88 : Math.max(0.35, spatialGain);
-          if (this.canPlay('brush_gale', g)) {
-            this.synthDragonFlight(g);
-          }
+          const g = isLocal ? 0.88 : Math.max(0.35, spatialGain);
+          queueEvent('brush_gale', g, pan, airLpfHz, false, () => this.synthDragonFlight(g));
           break;
         }
         case 'hero_dragon_fireball': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.86 : Math.max(0.35, spatialGain);
-          if (this.canPlay('yokai_kitsune_fire', g)) {
-            this.synthDragonFireball(g);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.14 * combatWeight;
+          const g = isLocal ? 0.86 : Math.max(0.35, spatialGain);
+          queueEvent('yokai_kitsune_fire', g, pan, airLpfHz, false, () =>
+            this.synthDragonFireball(g)
+          );
           break;
         }
         case 'hero_arrow_hail': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.88 : Math.max(0.35, spatialGain);
-          if (this.canPlay('arrow_fired', g)) {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.16 * combatWeight;
+          const g = isLocal ? 0.88 : Math.max(0.35, spatialGain);
+          queueEvent('arrow_fired', g, pan, airLpfHz, false, () => {
             this.synthFireArrowFired(g);
             this.synthBrushGale(g * 0.6);
-          }
+          });
           break;
         }
         case 'hero_dragon_split': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === 0 ? 0.95 : Math.max(0.4, spatialGain);
-          if (this.canPlay('war_cry', g)) {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.24 * Math.max(0.45, combatWeight);
+          const g = isLocal ? 0.95 : Math.max(0.4, spatialGain);
+          queueEvent('war_cry', g, isLocal ? pan * 0.5 : pan, isLocal ? 16000 : airLpfHz, isLocal, () => {
+            if (isLocal) this.duckMix(0.48, 0.68, 0.65, 0.95);
             this.synthDragonSplit(g);
-          }
+          });
           break;
         }
         case 'hero_dragon_reunite': {
-          const g = ev.team === this.localTeam ? 0.8 : Math.max(0.3, spatialGain);
-          if (this.canPlay('brush_bloom', g)) {
-            this.synthBrushBloom(g);
-          }
+          const g = isLocal ? 0.8 : Math.max(0.3, spatialGain);
+          queueEvent('brush_bloom', g, pan, airLpfHz, false, () => this.synthBrushBloom(g));
           break;
         }
         case 'sunmo_gift': {
-          if (this.canPlay('brush_bloom', 1)) {
+          queueEvent('brush_bloom', 1, 0, 16000, true, () => {
             this.synthBrushBloom(0.95);
             this.synthAgeUpFanfare(0.62);
-          }
+          });
           break;
         }
         case 'quest_accepted':
         case 'quest_updated': {
-          if (this.canPlay('tech_researched', 1)) {
-            this.synthTechResearched(0.72);
-          }
+          queueEvent('tech_researched', 0.85, 0, 16000, true, () => this.synthTechResearched(0.72));
           break;
         }
         case 'quest_completed':
         case 'quest_samurai_depart': {
-          if (this.canPlay('age_up', 1)) {
+          queueEvent('age_up', 1, 0, 16000, true, () => {
+            this.duckMix(0.48, 0.68, 0.6, 0.9);
             this.synthAgeUpFanfare(0.85);
             this.synthBrushBloom(0.65);
-          }
+          });
           break;
         }
         case 'quest_failed': {
-          if (this.canPlay('under_attack', 1)) {
+          queueEvent('under_attack', 1, 0, 16000, true, () => {
+            this.duckMix(0.48, 0.68, 0.6, 0.9);
             this.synthTaikoWarning(0.9);
-          }
+          });
           break;
         }
         case 'shumon_raid': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          if (this.canPlay('under_attack', 1)) {
+          if (nearCameraOrLocal) batchCombatImpulse += 0.26;
+          queueEvent('under_attack', 1, 0, 16000, true, () => {
+            this.duckMix(0.48, 0.68, 0.7, 0.95);
             this.synthTaikoWarning(0.88);
             this.synthWarCry(0.65);
-          }
+          });
           break;
         }
         case 'shinobi_stealth': {
-          const g = ev.team === this.localTeam ? 0.78 : Math.max(0.25, spatialGain);
-          if (this.canPlay('smoke_dash', g)) {
-            this.synthSmokeDash(g);
-          }
+          const g = isLocal ? 0.78 : Math.max(0.25, spatialGain);
+          queueEvent('smoke_dash', g, pan, airLpfHz, false, () => this.synthSmokeDash(g));
           break;
         }
         case 'demon_possess':
         case 'demon_possess_emerge': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === this.localTeam ? 0.85 : Math.max(0.28, spatialGain);
-          if (this.canPlay('demon_possess', g)) {
-            this.synthDemonPossess(g, ev.type === 'demon_possess_emerge');
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.14 * combatWeight;
+          const isEmerge = ev.type === 'demon_possess_emerge';
+          const g = isLocal ? 0.85 : Math.max(0.28, spatialGain);
+          queueEvent('demon_possess', g, pan, airLpfHz, false, () =>
+            this.synthDemonPossess(g, isEmerge)
+          );
           break;
         }
         case 'demon_jorogumo_morph': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === this.localTeam ? 0.8 : Math.max(0.25, spatialGain);
-          if (this.canPlay('demon_jorogumo_morph', g)) {
-            this.synthJorogumoSilkSnap(g, true);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.1 * combatWeight;
+          const g = isLocal ? 0.8 : Math.max(0.25, spatialGain);
+          queueEvent('demon_jorogumo_morph', g, pan, airLpfHz, false, () =>
+            this.synthJorogumoSilkSnap(g, true)
+          );
           break;
         }
         case 'demon_jorogumo_impale': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === this.localTeam ? 0.75 : Math.max(0.2, spatialGain);
-          if (this.canPlay('demon_jorogumo_impale', g)) {
-            this.synthJorogumoSilkSnap(g, false);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.09 * combatWeight;
+          const g = isLocal ? 0.75 : Math.max(0.2, spatialGain);
+          queueEvent('demon_jorogumo_impale', g, pan, airLpfHz, false, () =>
+            this.synthJorogumoSilkSnap(g, false)
+          );
           break;
         }
         case 'demon_jorogumo_eat': {
           if (ev.detail !== 'tick') {
-            if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-            const g = ev.team === this.localTeam ? 0.8 : Math.max(0.22, spatialGain);
-            if (this.canPlay('demon_jorogumo_eat', g)) {
-              this.synthJorogumoEat(g);
-            }
+            if (nearCameraOrLocal) batchCombatImpulse += 0.11 * combatWeight;
+            const g = isLocal ? 0.8 : Math.max(0.22, spatialGain);
+            queueEvent('demon_jorogumo_eat', g, pan, airLpfHz, false, () =>
+              this.synthJorogumoEat(g)
+            );
           }
           break;
         }
         case 'demon_ondeko_dance': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === this.localTeam ? 0.65 : Math.max(0.2, spatialGain);
-          if (this.canPlay('demon_ondeko_dance', g)) {
-            this.synthOndekoDance(g);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.09 * combatWeight;
+          const g = isLocal ? 0.65 : Math.max(0.2, spatialGain);
+          queueEvent('demon_ondeko_dance', g, pan, airLpfHz, false, () => this.synthOndekoDance(g));
           break;
         }
         case 'demon_ondeko_spin': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === this.localTeam ? 0.72 : Math.max(0.22, spatialGain);
-          if (this.canPlay('demon_ondeko_spin', g)) {
-            this.synthOndekoSpin(g);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.1 * combatWeight;
+          const g = isLocal ? 0.72 : Math.max(0.22, spatialGain);
+          queueEvent('demon_ondeko_spin', g, pan, airLpfHz, false, () => this.synthOndekoSpin(g));
           break;
         }
         case 'demon_suuiba_leap': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === this.localTeam ? 0.82 : Math.max(0.25, spatialGain);
-          if (this.canPlay('demon_suuiba_leap', g)) {
-            this.synthSuuibaLeap(g);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.11 * combatWeight;
+          const g = isLocal ? 0.82 : Math.max(0.25, spatialGain);
+          queueEvent('demon_suuiba_leap', g, pan, airLpfHz, false, () => this.synthSuuibaLeap(g));
           break;
         }
         case 'demon_suuiba_blood_nova': {
-          if (nearCameraOrLocal) this.lastCombatTime = nowMs;
-          const g = ev.team === this.localTeam ? 0.86 : Math.max(0.25, spatialGain);
-          if (this.canPlay('demon_suuiba_blood_nova', g)) {
-            this.synthSuuibaBloodNova(g);
-          }
+          if (nearCameraOrLocal) batchCombatImpulse += 0.15 * combatWeight;
+          const g = isLocal ? 0.86 : Math.max(0.25, spatialGain);
+          queueEvent('demon_suuiba_blood_nova', g, pan, airLpfHz, false, () =>
+            this.synthSuuibaBloodNova(g)
+          );
           break;
         }
         case 'unit_trained':
-          if (ev.team === this.localTeam) {
+          if (isLocal) {
             const g = Math.max(0.55, spatialGain);
-            if (this.canPlay('unit_trained', g)) {
-              this.synthUnitTrained(g);
-            }
+            queueEvent('unit_trained', g, 0, 16000, true, () => this.synthUnitTrained(g));
           }
           break;
         case 'unit_died':
-          if (spatialGain > 0.05 && this.canPlay('unit_died', spatialGain)) {
-            this.synthUnitDied(spatialGain);
+          if (nearCameraOrLocal) batchCombatImpulse += 0.08 * combatWeight;
+          if (spatialGain > 0.05) {
+            queueEvent('unit_died', spatialGain, pan, airLpfHz, false, () =>
+              this.synthUnitDied(spatialGain)
+            );
           }
           break;
         case 'age_up':
-          if (ev.team === this.localTeam && this.canPlay('age_up', 1)) {
-            this.synthAgeUpFanfare(0.88);
-          } else if (this.canPlay('age_up', 0.45)) {
-            this.synthAgeUpFanfare(0.4);
+          if (isLocal) {
+            queueEvent('age_up', 1, 0, 16000, true, () => {
+              this.duckMix(0.48, 0.68, 0.75, 1.0);
+              this.synthAgeUpFanfare(0.88);
+            });
+          } else {
+            queueEvent('age_up', 0.45, pan, airLpfHz, false, () => this.synthAgeUpFanfare(0.4));
           }
           break;
         case 'tech_researched':
-          if (ev.team === this.localTeam && this.canPlay('tech_researched', 1)) {
-            this.synthTechResearched(0.68);
+          if (isLocal) {
+            queueEvent('tech_researched', 1, 0, 16000, true, () => this.synthTechResearched(0.68));
           }
           break;
         case 'under_attack':
-          if (ev.team === this.localTeam) {
-            this.lastCombatTime = nowMs;
-            if (this.canPlay('under_attack', 1)) {
+          if (isLocal) {
+            batchCombatImpulse += 0.35;
+            queueEvent('under_attack', 1, 0, 16000, true, () => {
+              this.duckMix(0.48, 0.68, 0.7, 0.95);
               this.synthTaikoWarning(0.82);
-            }
+            });
+          }
+          break;
+        case 'treasure_claimed': {
+          const g = isLocal ? Math.max(0.75, spatialGain) : spatialGain;
+          if (g > 0.05) {
+            queueEvent('treasure_claimed', g, isLocal ? 0 : pan, isLocal ? 16000 : airLpfHz, isLocal, () =>
+              this.synthTreasureClaimed(g)
+            );
+          }
+          break;
+        }
+        case 'karma_shift':
+          if (isLocal) {
+            const detail = ev.detail;
+            queueEvent('karma_shift', 0.85, 0, 16000, true, () => this.synthKarmaShift(0.82, detail));
           }
           break;
         case 'brush_bloom': {
           const g = Math.max(0.55, spatialGain);
-          if (this.canPlay('brush_bloom', g)) {
-            this.synthBrushBloom(g);
-          }
+          queueEvent('brush_bloom', g, pan, airLpfHz, isLocal, () => this.synthBrushBloom(g));
           break;
         }
         case 'brush_thunder': {
           const g = Math.max(0.6, spatialGain);
-          if (this.canPlay('brush_thunder', g)) {
-            this.synthBrushThunder(g);
-          }
+          queueEvent('brush_thunder', g, pan, airLpfHz, isLocal, () => this.synthBrushThunder(g));
           break;
         }
         case 'brush_gale': {
           const g = Math.max(0.55, spatialGain);
-          if (this.canPlay('brush_gale', g)) {
-            this.synthBrushGale(g);
-          }
+          queueEvent('brush_gale', g, pan, airLpfHz, isLocal, () => this.synthBrushGale(g));
           break;
         }
         case 'amaterasu_blessing': {
-          const g = ev.team === 0 ? Math.max(0.65, spatialGain) : spatialGain;
-          if (g > 0.08 && this.canPlay('amaterasu_blessing', g)) {
-            this.synthAmaterasuBlessing(g);
+          const g = isLocal ? Math.max(0.65, spatialGain) : spatialGain;
+          if (g > 0.08) {
+            queueEvent('amaterasu_blessing', g, isLocal ? pan * 0.5 : pan, isLocal ? 16000 : airLpfHz, isLocal, () =>
+              this.synthAmaterasuBlessing(g)
+            );
           }
           break;
         }
-        case 'resource_dropoff':
-          break;
+      }
+    }
+
+    if (batchCombatImpulse > 0) {
+      // Cap per-tick impulse so a single frame never jumps 0 -> 1 from 2 simultaneous arrows,
+      // while dense clashes build rapidly toward skirmish/war.
+      const clampedImpulse = Math.min(0.45, batchCombatImpulse);
+      this.combatIntensity = Math.min(1, this.combatIntensity + clampedImpulse);
+      this.updateMusicTier();
+    }
+
+    if (bestByKey.size === 0) return;
+
+    // Dispatch loudest events first so polyphony caps preserve the closest, most audible action
+    const ordered = Array.from(bestByKey.values()).sort((a, b) => b.gain - a.gain);
+    for (let i = 0; i < ordered.length; i++) {
+      const item = ordered[i]!;
+      if (!this.canPlay(item.key, item.gain)) continue;
+
+      const baseBus = item.unDucked ? (this.uiAlertBus ?? this.sfxBus) : this.sfxBus;
+      const spatialDest = this.createSpatialDest(baseBus, item.pan, item.airLpfHz);
+      this.currentSfxDest = spatialDest;
+      try {
+        item.play();
+      } finally {
+        this.currentSfxDest = null;
       }
     }
   }
 
   public dispose(): void {
     if (this.ambientTimerId !== null) {
+      window.clearInterval(this.ambientTimerId);
       window.clearTimeout(this.ambientTimerId);
       this.ambientTimerId = null;
     }
+    if (this.chunkSynthTimerId !== null) {
+      window.clearTimeout(this.chunkSynthTimerId);
+      this.chunkSynthTimerId = null;
+    }
+    if (this.synthWorker) {
+      try {
+        this.synthWorker.terminate();
+      } catch {
+        // ignore
+      }
+      this.synthWorker = null;
+    }
+    if (this.synthWorkerUrl) {
+      try {
+        URL.revokeObjectURL(this.synthWorkerUrl);
+      } catch {
+        // ignore
+      }
+      this.synthWorkerUrl = null;
+    }
+
     for (const node of this.ambientNodes) {
       try {
         if ('stop' in node && typeof (node as AudioScheduledSourceNode).stop === 'function') {
@@ -945,15 +1477,21 @@ export class SoundEngine {
     }
     this.ambientNodes = [];
     this.ambientRunning = false;
+    this.activeVoices = [];
+    this.lastPlayedInfo.clear();
 
     const nodesToDisconnect: Array<AudioNode | null> = [
       this.sfxReverbSend,
       this.musicReverbSend,
+      this.uiReverbSend,
       this.reverbNode,
       this.reverbReturn,
       this.masterSoftener,
-      this.sfxGain,
-      this.ambientGain,
+      this.sfxBus,
+      this.sfxDuckGain,
+      this.musicBus,
+      this.musicDuckGain,
+      this.uiAlertBus,
       this.masterGain,
     ];
     for (const n of nodesToDisconnect) {
@@ -972,12 +1510,17 @@ export class SoundEngine {
     }
     this.masterSoftener = null;
     this.masterGain = null;
-    this.sfxGain = null;
-    this.ambientGain = null;
+    this.sfxBus = null;
+    this.musicBus = null;
+    this.uiAlertBus = null;
+    this.sfxDuckGain = null;
+    this.musicDuckGain = null;
     this.reverbNode = null;
     this.reverbReturn = null;
     this.sfxReverbSend = null;
     this.musicReverbSend = null;
+    this.uiReverbSend = null;
+    this.currentSfxDest = null;
     this.whiteNoiseBuffer = null;
     this.pinkNoiseBuffer = null;
     this.kotoBuffers.clear();
@@ -986,33 +1529,223 @@ export class SoundEngine {
 
   /* ==================== CORE ENGINE HELPERS & PHYSICAL MODELING ==================== */
 
+  private clampUnitVolume(v: number, fallback: number): number {
+    return Math.max(0, Math.min(1, Number.isFinite(v) ? v : fallback));
+  }
+
+  private loadAudioSettings(): AudioSettings {
+    try {
+      if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+        return { ...DEFAULT_AUDIO_SETTINGS };
+      }
+      const raw = window.localStorage.getItem(AUDIO_SETTINGS_STORAGE_KEY);
+      if (!raw) return { ...DEFAULT_AUDIO_SETTINGS };
+      const parsed = JSON.parse(raw) as Partial<AudioSettings>;
+      return {
+        muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_AUDIO_SETTINGS.muted,
+        masterVolume: this.clampUnitVolume(
+          Number(parsed.masterVolume),
+          DEFAULT_AUDIO_SETTINGS.masterVolume
+        ),
+        musicVolume: this.clampUnitVolume(
+          Number(parsed.musicVolume),
+          DEFAULT_AUDIO_SETTINGS.musicVolume
+        ),
+        sfxVolume: this.clampUnitVolume(
+          Number(parsed.sfxVolume),
+          DEFAULT_AUDIO_SETTINGS.sfxVolume
+        ),
+      };
+    } catch {
+      return { ...DEFAULT_AUDIO_SETTINGS };
+    }
+  }
+
+  private saveAudioSettings(): void {
+    try {
+      if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+      const payload: AudioSettings = {
+        muted: this.muted,
+        masterVolume: this.masterVolume,
+        musicVolume: this.musicVolume,
+        sfxVolume: this.sfxVolume,
+      };
+      window.localStorage.setItem(AUDIO_SETTINGS_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota / private mode errors
+    }
+  }
+
   private applyMasterGain(): void {
     try {
       if (!this.ctx || !this.masterGain) return;
-      const target = this.muted ? 0 : this.volume;
-      this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.03);
+      const target = this.muted ? 0 : this.masterVolume;
+      this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.025);
     } catch {
       // ignore
     }
   }
 
-  private computeAttenuation(distance: number): number {
-    if (distance >= MAX_AUDIBLE_DISTANCE) return 0;
-    const norm = 1 - distance / MAX_AUDIBLE_DISTANCE;
-    return norm * norm;
+  private applyMusicGain(timeConstant = 0.05): void {
+    try {
+      if (!this.ctx || !this.musicBus) return;
+      const target = this.ambientEnabled ? this.musicVolume : 0;
+      this.musicBus.gain.setTargetAtTime(target, this.ctx.currentTime, timeConstant);
+    } catch {
+      // ignore
+    }
+  }
+
+  private applySfxGain(): void {
+    try {
+      if (!this.ctx) return;
+      const t = this.ctx.currentTime;
+      if (this.sfxBus) {
+        this.sfxBus.gain.setTargetAtTime(this.sfxVolume, t, 0.025);
+      }
+      if (this.uiAlertBus) {
+        this.uiAlertBus.gain.setTargetAtTime(this.sfxVolume, t, 0.025);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private duckMix(
+    musicTarget = 0.48,
+    sfxTarget = 0.68,
+    holdSec = 0.6,
+    releaseSec = 0.9
+  ): void {
+    if (!this.ctx || !this.musicDuckGain || !this.sfxDuckGain) return;
+    try {
+      const t = this.ctx.currentTime;
+      const mParam = this.musicDuckGain.gain;
+      const sParam = this.sfxDuckGain.gain;
+
+      mParam.cancelScheduledValues(t);
+      mParam.setValueAtTime(mParam.value, t);
+      mParam.linearRampToValueAtTime(musicTarget, t + 0.04);
+      mParam.setValueAtTime(musicTarget, t + 0.04 + holdSec);
+      mParam.linearRampToValueAtTime(1.0, t + 0.04 + holdSec + releaseSec);
+
+      sParam.cancelScheduledValues(t);
+      sParam.setValueAtTime(sParam.value, t);
+      sParam.linearRampToValueAtTime(sfxTarget, t + 0.04);
+      sParam.setValueAtTime(sfxTarget, t + 0.04 + holdSec);
+      sParam.linearRampToValueAtTime(1.0, t + 0.04 + holdSec + releaseSec);
+    } catch {
+      // ignore
+    }
+  }
+
+  private getActiveSfxDest(): AudioNode | null {
+    return this.currentSfxDest ?? this.sfxBus;
+  }
+
+  private createSpatialDest(
+    baseBus: AudioNode | null,
+    pan: number,
+    airLpfHz: number
+  ): AudioNode | null {
+    if (!this.ctx || !baseBus) return baseBus;
+    const needsPan =
+      typeof this.ctx.createStereoPanner === 'function' && Math.abs(pan) >= 0.03;
+    const needsLpf = airLpfHz < 15400;
+
+    if (!needsPan && !needsLpf) return baseBus;
+
+    let head: AudioNode = baseBus;
+    if (needsPan) {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = pan;
+      panner.connect(head);
+      head = panner;
+    }
+    if (needsLpf) {
+      const lpf = this.ctx.createBiquadFilter();
+      lpf.type = 'lowpass';
+      lpf.frequency.value = Math.max(2200, Math.min(16000, airLpfHz));
+      lpf.Q.value = 0.65;
+      lpf.connect(head);
+      head = lpf;
+    }
+    return head;
+  }
+
+  private computeSpatialParams(
+    distance: number,
+    camDistance: number
+  ): { spatialGain: number; airLpfHz: number } {
+    const effectiveRadius = MAX_AUDIBLE_DISTANCE + (camDistance - 44) * 0.25;
+    if (distance >= effectiveRadius) {
+      return { spatialGain: 0, airLpfHz: 2200 };
+    }
+    const distRatio = Math.max(0, Math.min(1, distance / effectiveRadius));
+    const norm = 1 - distRatio;
+    const zoomScale = Math.max(0.62, Math.min(1.18, 44 / (camDistance * 0.48 + 22.88)));
+    const spatialGain = Math.min(1, norm * norm * zoomScale);
+
+    const zoomFactor = Math.max(0, Math.min(1, (camDistance - 12) / (85 - 12)));
+    const absorptionRatio = Math.min(1, distRatio * 0.9 + zoomFactor * 0.1);
+    const airLpfHz = Math.round(16000 * Math.pow(2200 / 16000, absorptionRatio));
+    return { spatialGain, airLpfHz };
   }
 
   private canPlay(key: SoundKey, gain: number): boolean {
     if (this.muted || gain <= 0.01) return false;
-    if (!this.ctx || !this.sfxGain) return false;
+    if (!this.ctx || !this.sfxBus) return false;
     if (this.ctx.state !== 'running') {
       void this.ctx.resume().catch(() => {});
       return false;
     }
     const now = performance.now();
-    const last = this.lastPlayedAt.get(key) ?? 0;
-    if (now - last < COOLDOWN_MS[key]) return false;
-    this.lastPlayedAt.set(key, now);
+    const prev = this.lastPlayedInfo.get(key);
+    if (prev && now - prev.atMs < COOLDOWN_MS[key]) {
+      // Gain-aware cooldown override: close-up event overrides a distant unit's cooldown
+      if (!(gain > prev.gain * 1.45)) {
+        return false;
+      }
+    }
+
+    // Prune expired voices and enforce global + per-category polyphony caps
+    const active: ActiveVoice[] = [];
+    let catCount = 0;
+    const category = SOUND_CATEGORY[key];
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      const v = this.activeVoices[i]!;
+      if (v.expiresAtMs > now) {
+        active.push(v);
+        if (v.category === category) catCount++;
+      }
+    }
+    this.activeVoices = active;
+
+    if (catCount >= CATEGORY_VOICE_CAPS[category]) {
+      return false;
+    }
+
+    if (this.activeVoices.length >= MAX_TOTAL_SFX_VOICES) {
+      if (category === 'ui_alert' || category === 'ability') {
+        // Evict oldest low-priority gather/combat voice so critical cues never get dropped
+        const evictIdx = this.activeVoices.findIndex(
+          (v) => v.category === 'gather' || v.category === 'combat'
+        );
+        if (evictIdx >= 0) {
+          this.activeVoices.splice(evictIdx, 1);
+        } else if (category === 'ability') {
+          return false;
+        }
+      } else {
+        return false;
+      }
+    }
+
+    this.lastPlayedInfo.set(key, { atMs: now, gain });
+    this.activeVoices.push({
+      category,
+      expiresAtMs: now + SOUND_VOICE_DURATION_MS[key],
+    });
     return true;
   }
 
@@ -1593,7 +2326,7 @@ export class SoundEngine {
     peakGain: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
     const match = this.pickNearestBuffer(this.kotoBuffers, freq);
     if (!match) return;
@@ -1623,7 +2356,7 @@ export class SoundEngine {
     peakGain: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
     const match = this.pickNearestBuffer(this.shamisenBuffers, freq);
     if (!match) return;
@@ -1657,7 +2390,7 @@ export class SoundEngine {
     peakGain: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
     const osc = ctx.createOscillator();
     osc.type = 'sine';
@@ -1686,7 +2419,7 @@ export class SoundEngine {
     lowpassEndHz?: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
 
     const osc = ctx.createOscillator();
@@ -1735,13 +2468,13 @@ export class SoundEngine {
     freqMid?: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     const buffer = noiseType === 'white' ? this.whiteNoiseBuffer : this.pinkNoiseBuffer;
     if (!target || !buffer) return;
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.playbackRate.value = 0.92 + Math.random() * 0.16;
+    src.playbackRate.value = 0.94 + Math.random() * 0.12;
 
     const filter = ctx.createBiquadFilter();
     filter.type = filterType;
@@ -1789,7 +2522,7 @@ export class SoundEngine {
     vibrato = true,
     pitchBend = true
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
 
     const attack = Math.min(0.12, duration * 0.26);
@@ -1909,7 +2642,7 @@ export class SoundEngine {
     peakGain: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
     // Deep stretched cowhide drumhead body
     this.tone(ctx, startTime, 'sine', freqStart, freqEnd, duration, peakGain, 420, 140, target);
@@ -1938,7 +2671,7 @@ export class SoundEngine {
     peakGain: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
     this.tone(ctx, startTime, 'sine', 168, 122, 0.065, peakGain, 520, 240, target);
     this.noiseBurst(ctx, startTime, 'pink', 'bandpass', 780, 2.6, 0.022, peakGain * 0.45, undefined, undefined, target);
@@ -1951,7 +2684,7 @@ export class SoundEngine {
     peakGain: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
     this.noiseBurst(ctx, startTime, 'pink', 'bandpass', 1180, 5.2, 0.022, peakGain, undefined, undefined, target);
     this.noiseBurst(ctx, startTime, 'pink', 'bandpass', 2280, 6.0, 0.016, peakGain * 0.52, undefined, undefined, target);
@@ -1966,7 +2699,7 @@ export class SoundEngine {
     peakGain: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
 
     const partials = [
@@ -1994,6 +2727,21 @@ export class SoundEngine {
     );
   }
 
+  /** Delicate metallic Japanese Furin wind-chime shimmer */
+  private synthFurinChime(
+    ctx: AudioContext,
+    startTime: number,
+    baseFreq: number,
+    peakGain: number,
+    dest?: AudioNode
+  ): void {
+    const target = dest ?? this.getActiveSfxDest();
+    if (!target) return;
+    this.fixedMode(ctx, startTime, baseFreq, 0.85, peakGain, target);
+    this.fixedMode(ctx, startTime + 0.008, baseFreq * 1.505, 0.65, peakGain * 0.55, target);
+    this.fixedMode(ctx, startTime + 0.015, baseFreq * 2.42, 0.42, peakGain * 0.28, target);
+  }
+
   /** Deep Horagai mountain conch-shell horn (warm resonant 165/330/495 Hz harmonics lowpassed < 700 Hz) */
   private synthHoragaiHorn(
     ctx: AudioContext,
@@ -2003,7 +2751,7 @@ export class SoundEngine {
     peakGain: number,
     dest?: AudioNode
   ): void {
-    const target = dest ?? this.sfxGain;
+    const target = dest ?? this.getActiveSfxDest();
     if (!target) return;
     const f1 = Math.max(120, Math.min(200, baseFreq));
     this.tone(ctx, startTime, 'sine', f1 * 0.96, f1, duration, peakGain * 0.85, 680, 560, target);
@@ -2058,16 +2806,26 @@ export class SoundEngine {
   private synthWoodChop(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    const jitter = 0.92 + Math.random() * 0.16;
+    const jitter = 0.94 + Math.random() * 0.12;
     // Dry axe biting timber: crisp 26ms wood crack + short 125 Hz timber thud (no whistle!)
     this.noiseBurst(ctx, t, 'pink', 'bandpass', 850 * jitter, 2.2, 0.026, 0.26 * g);
     this.fixedMode(ctx, t, 125 * jitter, 0.045, 0.24 * g);
   }
 
+  private synthTreeFell(g: number): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    // Timber crack -> falling foliage swish -> heavy earthy trunk thud
+    this.noiseBurst(ctx, t, 'pink', 'bandpass', 620, 2.4, 0.09, 0.2 * g, 340);
+    this.noiseBurst(ctx, t + 0.09, 'pink', 'bandpass', 1200, 1.2, 0.22, 0.14 * g, 420);
+    this.synthTaikoDrum(ctx, t + 0.24, 88, 34, 0.34, 0.3 * g);
+    this.noiseBurst(ctx, t + 0.24, 'pink', 'lowpass', 260, 0.85, 0.28, 0.22 * g, 110);
+  }
+
   private synthMineHit(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    const pitch = 0.95 + Math.random() * 0.1;
+    const pitch = 0.94 + Math.random() * 0.12;
     // Iron pickaxe on stone: 3 crisp fixed steel ring modes + gritty stone gravel crunch
     this.fixedMode(ctx, t, 2680 * pitch, 0.075, 0.08 * g);
     this.fixedMode(ctx, t, 3940 * pitch, 0.062, 0.055 * g);
@@ -2079,21 +2837,21 @@ export class SoundEngine {
   private synthForageGather(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    const pitch = 0.93 + Math.random() * 0.14;
+    const pitch = 0.94 + Math.random() * 0.12;
     this.noiseBurst(ctx, t, 'pink', 'bandpass', 1150 * pitch, 1.6, 0.075, 0.14 * g, 820 * pitch);
   }
 
   private synthFarmGather(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    const pitch = 0.92 + Math.random() * 0.16;
+    const pitch = 0.94 + Math.random() * 0.12;
     this.noiseBurst(ctx, t, 'pink', 'bandpass', 980 * pitch, 1.5, 0.075, 0.14 * g, 720 * pitch);
   }
 
   private synthButcherGather(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    const pitch = 0.93 + Math.random() * 0.14;
+    const pitch = 0.94 + Math.random() * 0.12;
     this.noiseBurst(ctx, t, 'pink', 'bandpass', 880 * pitch, 1.6, 0.065, 0.13 * g);
     this.fixedMode(ctx, t, 130 * pitch, 0.042, 0.11 * g);
   }
@@ -2101,10 +2859,32 @@ export class SoundEngine {
   private synthBuildHammer(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    const pitch = 0.93 + Math.random() * 0.14;
+    const pitch = 0.94 + Math.random() * 0.12;
     // Solid wooden mallet on timber beam (210 Hz hollow wood knock + 28ms wood tap)
     this.fixedMode(ctx, t, 210 * pitch, 0.048, 0.22 * g);
     this.noiseBurst(ctx, t, 'pink', 'bandpass', 940 * pitch, 2.4, 0.028, 0.17 * g);
+  }
+
+  private synthResourceDropoff(g: number, detail?: string): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const kind = detail?.split(':')[0] ?? 'wood';
+    if (kind === 'gold') {
+      // Delicate Koban gold coin chime
+      this.fixedMode(ctx, t, 1980, 0.11, 0.07 * g);
+      this.fixedMode(ctx, t + 0.032, 2640, 0.14, 0.065 * g);
+    } else if (kind === 'food') {
+      // Soft Koto harvest harmonic
+      this.playKotoPluck(ctx, t, 587.33, 0.28, 0.1 * g);
+    } else if (kind === 'stone') {
+      // Crisp stone set-down tap
+      this.fixedMode(ctx, t, 490, 0.038, 0.1 * g);
+      this.noiseBurst(ctx, t, 'pink', 'bandpass', 1100, 2.8, 0.022, 0.075 * g);
+    } else {
+      // Pleasant wooden Mokugyo temple-block tap
+      this.fixedMode(ctx, t, 310, 0.055, 0.12 * g);
+      this.noiseBurst(ctx, t, 'pink', 'bandpass', 960, 3.6, 0.02, 0.08 * g);
+    }
   }
 
   /* ==================== GROUNDED COMBAT FOLEY ==================== */
@@ -2112,17 +2892,19 @@ export class SoundEngine {
   private synthArrowFired(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
+    const pitch = 0.94 + Math.random() * 0.12;
     // Taut Yumi bowstring twang + airy feathered arrow whoosh
-    this.playShamisenPluck(ctx, t, 146.83, 0.085, 0.14 * g);
-    this.noiseBurst(ctx, t + 0.006, 'pink', 'bandpass', 1600, 1.8, 0.07, 0.15 * g, 900);
+    this.playShamisenPluck(ctx, t, 146.83 * pitch, 0.085, 0.14 * g);
+    this.noiseBurst(ctx, t + 0.006, 'pink', 'bandpass', 1600 * pitch, 1.8, 0.07, 0.15 * g, 900 * pitch);
   }
 
   private synthFireArrowFired(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    this.playShamisenPluck(ctx, t, 146.83, 0.085, 0.14 * g);
-    this.noiseBurst(ctx, t + 0.006, 'pink', 'bandpass', 1600, 1.8, 0.07, 0.12 * g, 900);
-    this.noiseBurst(ctx, t + 0.012, 'pink', 'bandpass', 640, 1.3, 0.1, 0.2 * g, 320);
+    const pitch = 0.94 + Math.random() * 0.12;
+    this.playShamisenPluck(ctx, t, 146.83 * pitch, 0.085, 0.14 * g);
+    this.noiseBurst(ctx, t + 0.006, 'pink', 'bandpass', 1600 * pitch, 1.8, 0.07, 0.12 * g, 900 * pitch);
+    this.noiseBurst(ctx, t + 0.012, 'pink', 'bandpass', 640 * pitch, 1.3, 0.1, 0.2 * g, 320 * pitch);
   }
 
   private synthShurikenFired(g: number): void {
@@ -2135,7 +2917,7 @@ export class SoundEngine {
   private synthMusketFired(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    const pitch = 0.93 + Math.random() * 0.14;
+    const pitch = 0.94 + Math.random() * 0.12;
     // Matchlock Tanegashima blackpowder crack + rolling gunpowder boom
     this.noiseBurst(ctx, t, 'white', 'bandpass', 2250 * pitch, 1.1, 0.016, 0.26 * g, 950);
     this.noiseBurst(ctx, t, 'pink', 'lowpass', 650 * pitch, 0.85, 0.22, 0.34 * g, 110);
@@ -2154,7 +2936,7 @@ export class SoundEngine {
   private synthKatanaHit(g: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    const p = 0.92 + Math.random() * 0.16;
+    const p = 0.94 + Math.random() * 0.12;
     // Steel blade slash + solid combat impact thud
     this.noiseBurst(ctx, t, 'pink', 'highpass', 1900 * p, 1.2, 0.042, 0.16 * g);
     this.tone(ctx, t, 'sine', 125 * p, 56 * p, 0.055, 0.2 * g);
@@ -2309,6 +3091,52 @@ export class SoundEngine {
     this.synthHoragaiHorn(ctx, t + 0.5, 185.0, 0.6, 0.17 * g);
   }
 
+  private synthTownGuardBell(g: number, dest?: AudioNode): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const target = dest ?? this.getActiveSfxDest() ?? undefined;
+    // Triple resonant bronze Bonsho alarm bell + Horagai town-guard rally horn
+    this.synthBonshoBell(ctx, t, 311.13, 1.35, 0.28 * g, target);
+    this.synthBonshoBell(ctx, t + 0.28, 311.13, 1.35, 0.26 * g, target);
+    this.synthBonshoBell(ctx, t + 0.56, 392.0, 1.65, 0.3 * g, target);
+    this.synthHoragaiHorn(ctx, t + 0.12, 165.0, 0.72, 0.2 * g, target);
+  }
+
+  private synthTreasureClaimed(g: number): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    // Shimmering Hirajoshi Koto cascade + Koban gold coin sparkle + Bonsho chime
+    const notes = [392.0, 440.0, 587.33, 783.99];
+    for (let i = 0; i < notes.length; i++) {
+      this.playKotoPluck(ctx, t + i * 0.055, notes[i]!, 0.72, 0.19 * g);
+    }
+    this.fixedMode(ctx, t + 0.14, 1980, 0.16, 0.075 * g);
+    this.fixedMode(ctx, t + 0.21, 2640, 0.22, 0.075 * g);
+    this.synthBonshoBell(ctx, t + 0.08, 587.33, 1.05, 0.13 * g);
+  }
+
+  private synthKarmaShift(g: number, detail?: string): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const isDark =
+      Boolean(detail?.startsWith('oni_')) ||
+      Boolean(detail?.startsWith('kitsune_down')) ||
+      Boolean(detail?.startsWith('prayer_blocked'));
+
+    if (isDark) {
+      // Ominous Oni bronze bell + low Taiko rumble + eerie In-sen Shamisen bend
+      this.synthBonshoBell(ctx, t, 155.56, 1.35, 0.24 * g);
+      this.synthTaikoDrum(ctx, t, 88, 34, 0.42, 0.28 * g);
+      this.playShamisenPluck(ctx, t + 0.06, 207.65, 0.55, 0.17 * g);
+    } else {
+      // Luminous Kitsune blessing: soaring Koto + delicate Furin wind-chimes
+      this.playKotoPluck(ctx, t, 440.0, 0.65, 0.18 * g);
+      this.playKotoPluck(ctx, t + 0.07, 587.33, 0.75, 0.19 * g);
+      this.playKotoPluck(ctx, t + 0.15, 880.0, 0.9, 0.18 * g);
+      this.synthFurinChime(ctx, t + 0.18, 1760, 0.09 * g);
+    }
+  }
+
   private synthYokaiOniSlam(g: number, isQuake: boolean): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
@@ -2407,7 +3235,7 @@ export class SoundEngine {
   }
 
   private synthTerracottaEyeIgnite(gainLevel: number): void {
-    if (!this.ctx || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxBus) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
     const step = this.terracottaEyeStep++ % HIRAJOSHI_HIGH.length;
@@ -2416,7 +3244,7 @@ export class SoundEngine {
   }
 
   private synthSolarBeam(gainLevel: number): void {
-    if (!this.ctx || !this.sfxGain) return;
+    if (!this.ctx || !this.sfxBus) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
     this.synthBonshoBell(ctx, t, 196.0, 0.95, 0.18 * gainLevel);
@@ -2499,10 +3327,10 @@ export class SoundEngine {
     this.playShamisenPluck(ctx, t + 0.02, 155.56, 0.45, 0.2 * g);
   }
 
-  /* ==================== DYNAMIC TRADITIONAL JAPANESE SOUNDTRACK ==================== */
+  /* ==================== 3-TIER ADAPTIVE JAPANESE SOUNDTRACK (25ms / 120ms LOOKAHEAD) ==================== */
 
   private startAmbientLoop(): void {
-    if (!this.ctx || !this.ambientGain || !this.pinkNoiseBuffer || this.ambientRunning) return;
+    if (!this.ctx || !this.musicBus || !this.pinkNoiseBuffer || this.ambientRunning) return;
     try {
       const ctx = this.ctx;
 
@@ -2529,7 +3357,7 @@ export class SoundEngine {
 
       windSrc.connect(windFilter);
       windFilter.connect(windGain);
-      windGain.connect(this.ambientGain);
+      windGain.connect(this.musicBus);
 
       windSrc.start();
       windLfo.start();
@@ -2537,78 +3365,139 @@ export class SoundEngine {
       this.ambientNodes.push(windSrc, windLfo, lfoGain, windFilter, windGain);
       this.ambientRunning = true;
       this.musicBarIndex = 0;
-      this.scheduleNextMusicBar(true);
+      this.musicStepIndex = 0;
+      this.lastSchedulerPerfMs = performance.now();
+      this.nextStepTime = ctx.currentTime + 0.12;
+
+      if (this.ambientTimerId !== null) {
+        window.clearInterval(this.ambientTimerId);
+      }
+      this.ambientTimerId = window.setInterval(() => {
+        this.tickMusicScheduler();
+      }, SCHEDULER_INTERVAL_MS);
     } catch {
       // ignore
     }
   }
 
-  private scheduleNextMusicBar(isInitial = false): void {
-    if (this.ambientTimerId !== null) {
-      window.clearTimeout(this.ambientTimerId);
-      this.ambientTimerId = null;
+  private updateMusicTier(): void {
+    const v = this.combatIntensity;
+    if (this.musicTier === 'peace') {
+      if (v >= 0.68) {
+        this.musicTier = 'war';
+      } else if (v >= 0.28) {
+        this.musicTier = 'skirmish';
+      }
+    } else if (this.musicTier === 'skirmish') {
+      if (v >= 0.65) {
+        this.musicTier = 'war';
+      } else if (v <= 0.14) {
+        this.musicTier = 'peace';
+      }
+    } else {
+      // war
+      if (v <= 0.14) {
+        this.musicTier = 'peace';
+      } else if (v <= 0.42) {
+        this.musicTier = 'skirmish';
+      }
     }
+  }
+
+  private getMusicStepDurationSec(): number {
+    // 8 eighth-note steps per bar
+    const bpm = this.musicTier === 'war' ? 124 : this.musicTier === 'skirmish' ? 96 : 68;
+    return 60 / bpm / 2;
+  }
+
+  private tickMusicScheduler(): void {
+    if (!this.ambientRunning || !this.ctx) return;
 
     const nowMs = performance.now();
-    const inCombat = this.lastCombatTime > 0 && nowMs - this.lastCombatTime < COMBAT_MUSIC_WINDOW_MS;
-    const barDurationSec = inCombat ? 2.0 : 2.85;
-    const delayMs = isInitial ? 600 : Math.floor(barDurationSec * 1000);
+    const dt = Math.max(0, Math.min(0.25, (nowMs - this.lastSchedulerPerfMs) / 1000));
+    this.lastSchedulerPerfMs = nowMs;
 
-    this.ambientTimerId = window.setTimeout(() => {
-      if (this.ambientEnabled && !this.muted && this.ctx && this.ctx.state === 'running') {
-        const currentCombat =
-          this.lastCombatTime > 0 && performance.now() - this.lastCombatTime < COMBAT_MUSIC_WINDOW_MS;
-        if (currentCombat) {
-          this.playBattleMusicBar(this.musicBarIndex);
-        } else {
-          this.playPeacefulMusicBar(this.musicBarIndex);
-        }
+    if (this.combatIntensity > 0) {
+      this.combatIntensity *= Math.exp(-dt / COMBAT_INTENSITY_TAU_SEC);
+      if (this.combatIntensity < 0.002) this.combatIntensity = 0;
+      this.updateMusicTier();
+    }
+
+    const ctx = this.ctx;
+    if (ctx.state !== 'running') return;
+
+    // Resync cleanly after tab sleep so we never schedule a backlog burst
+    if (this.nextStepTime < ctx.currentTime - 0.5) {
+      this.nextStepTime = ctx.currentTime + 0.06;
+    }
+
+    while (this.nextStepTime < ctx.currentTime + LOOKAHEAD_SEC) {
+      if (this.ambientEnabled && !this.muted && this.musicVolume > 0.005) {
+        this.scheduleMusicStep(this.musicBarIndex, this.musicStepIndex, this.nextStepTime);
+      }
+      this.nextStepTime += this.getMusicStepDurationSec();
+      this.musicStepIndex++;
+      if (this.musicStepIndex >= 8) {
+        this.musicStepIndex = 0;
         this.musicBarIndex++;
       }
-      if (this.ambientRunning) {
-        this.scheduleNextMusicBar(false);
-      }
-    }, delayMs);
+    }
+  }
+
+  private scheduleMusicStep(bar: number, step: number, t: number): void {
+    if (!this.ctx || !this.musicBus) return;
+    const ctx = this.ctx;
+    const bus = this.musicBus;
+
+    if (this.musicTier === 'peace') {
+      this.schedulePeaceStep(ctx, bus, bar, step, t);
+    } else if (this.musicTier === 'skirmish') {
+      this.scheduleSkirmishStep(ctx, bus, bar, step, t);
+    } else {
+      this.scheduleWarStep(ctx, bus, bar, step, t);
+    }
   }
 
   /**
-   * Serene Edo Exploration & Economy Bar (~64 BPM Rubato):
-   * Expressive Karplus-Strong Koto arpeggio + lyrical Shakuhachi melody every 2-3 bars +
-   * occasional distant Kyoto Bonsho temple bell or Shishi-odoshi bamboo clack.
+   * Tier 1 — Peace (~68 BPM):
+   * Sparse Koto Hirajoshi phrases + expressive Shakuhachi with Ma rests + delicate Furin wind-chimes.
    */
-  private playPeacefulMusicBar(bar: number): void {
-    if (!this.ctx || !this.ambientGain) return;
-    const ctx = this.ctx;
-    const t0 = ctx.currentTime + 0.04;
-    const bus = this.ambientGain;
-
-    // Gentle Karplus-Strong Koto arpeggio phrase on Hirajoshi progression
+  private schedulePeaceStep(
+    ctx: AudioContext,
+    bus: AudioNode,
+    bar: number,
+    step: number,
+    t: number
+  ): void {
+    // Preserve Ma breathing space: every 4th bar rests after beat 2
+    const restBar = bar % 4 === 3;
     const pattern =
       PEACEFUL_KOTO_PROGRESSION[bar % PEACEFUL_KOTO_PROGRESSION.length] ??
       PEACEFUL_KOTO_PROGRESSION[0]!;
-    const stepBeats = [0.0, 0.42, 0.88, 1.4, 1.92, 2.38];
-
-    for (let i = 0; i < pattern.length; i++) {
-      const freq = pattern[i];
-      if (!freq) continue;
-      const offset = (stepBeats[i] ?? i * 0.42) + (Math.random() - 0.5) * 0.025;
-      const vel = i === 0 ? 0.34 : i === pattern.length - 1 ? 0.3 : 0.24;
-      this.playKotoPluck(ctx, t0 + Math.max(0, offset), freq, 1.65, vel, bus);
+    const kotoSteps = [0, 1, 2, 4, 5, 6];
+    const kotoIdx = kotoSteps.indexOf(step);
+    if (kotoIdx >= 0 && (!restBar || step < 3)) {
+      const freq = pattern[kotoIdx % pattern.length];
+      if (freq) {
+        const rubato = (Math.random() - 0.5) * 0.018;
+        const vel = kotoIdx === 0 ? 0.34 : kotoIdx === pattern.length - 1 ? 0.28 : 0.23;
+        this.playKotoPluck(ctx, Math.max(ctx.currentTime, t + rubato), freq, 1.75, vel, bus);
+      }
     }
 
-    // Lyrical Shakuhachi bamboo flute phrase every 2nd or 3rd bar (preserving Ma space)
-    if (bar % 2 === 1) {
+    // Lyrical Shakuhachi phrase every 2nd bar (with generous Ma space)
+    if (bar % 2 === 1 && step === 0) {
       const phraseIdx = Math.floor(bar / 2) % SHAKUHACHI_PHRASES.length;
       const phrase = SHAKUHACHI_PHRASES[phraseIdx];
+      const beatScale = 60 / 68;
       if (phrase) {
         for (let i = 0; i < phrase.length; i++) {
-          const note = phrase[i];
-          if (!note) continue;
+          const note = phrase[i]!;
           this.playShakuhachiNote(
             ctx,
-            t0 + note.beatOffset,
+            t + note.beatOffset * beatScale,
             note.freq,
-            note.dur,
+            note.dur * beatScale,
             0.22,
             bus,
             true,
@@ -2618,69 +3507,118 @@ export class SoundEngine {
       }
     }
 
-    // Distant atmospheric Temple Bonsho bell or Shishi-odoshi garden bamboo clack
-    if (bar % 5 === 0) {
-      this.synthBonshoBell(ctx, t0 + 0.05, 146.83, 2.4, 0.2, bus);
-    } else if (bar % 6 === 4) {
-      this.synthShishiOdoshi(t0 + 1.55);
+    // Delicate metallic Furin wind-chimes
+    if (bar % 3 === 2 && step === 6) {
+      this.synthFurinChime(ctx, t + 0.03, 1760, 0.06, bus);
+    } else if (bar % 4 === 1 && step === 4) {
+      this.synthFurinChime(ctx, t + 0.05, 2349.32, 0.05, bus);
+    }
+
+    // Distant Kyoto Bonsho temple bell or garden Shishi-odoshi bamboo clack
+    if (bar % 6 === 0 && step === 0) {
+      this.synthBonshoBell(ctx, t + 0.04, 146.83, 2.4, 0.19, bus);
+    } else if (bar % 7 === 4 && step === 5) {
+      this.synthShishiOdoshi(t + 0.04);
     }
   }
 
   /**
-   * Samurai Battle Music Bar (~120 BPM, 2.0s per bar):
-   * Driving ceremonial Taiko O-daiko + crisp rim fuchi clicks + urgent Shamisen Hirajoshi ostinato
-   * + occasional dramatic Shakuhachi war call.
+   * Tier 2 — Skirmish (~96 BPM):
+   * Taut Shamisen ostinato pulse + Kotsuzumi hand-drum syncopation + grounded Taiko pulse.
    */
-  private playBattleMusicBar(bar: number): void {
-    if (!this.ctx || !this.ambientGain) return;
-    const ctx = this.ctx;
-    const t0 = ctx.currentTime + 0.04;
-    const bus = this.ambientGain;
-    const eighth = 0.25;
-
-    // 1) Ceremonial Taiko war-drum groove (8 eighth-note subdivisions)
-    const taikoHits: ReadonlyArray<{ step: number; fStart: number; fEnd: number; vel: number }> = [
-      { step: 0, fStart: 105, fEnd: 38, vel: 0.48 }, // Beat 1 (O-daiko chest hit)
-      { step: 2, fStart: 120, fEnd: 46, vel: 0.28 },
-      { step: 3, fStart: 108, fEnd: 40, vel: 0.36 }, // Syncopated drive
-      { step: 4, fStart: 102, fEnd: 36, vel: 0.44 }, // Beat 3
-      { step: 6, fStart: 118, fEnd: 44, vel: 0.34 },
-      { step: 7, fStart: 128, fEnd: 50, vel: 0.26 },
-    ];
-    for (const hit of taikoHits) {
-      this.synthTaikoDrum(ctx, t0 + hit.step * eighth, hit.fStart, hit.fEnd, 0.26, hit.vel, bus);
+  private scheduleSkirmishStep(
+    ctx: AudioContext,
+    bus: AudioNode,
+    bar: number,
+    step: number,
+    t: number
+  ): void {
+    const riff =
+      SKIRMISH_SHAMISEN_PATTERNS[bar % SKIRMISH_SHAMISEN_PATTERNS.length] ??
+      SKIRMISH_SHAMISEN_PATTERNS[0]!;
+    const freq = riff[step];
+    if (freq && freq > 0) {
+      const vel = step === 0 || step === 4 ? 0.32 : 0.23;
+      this.playShamisenPluck(ctx, t, freq, 0.48, vel, bus);
     }
 
-    // Crisp wooden rim / Hyoshigi war clacks on off-beats
-    this.synthHyoshigiClack(ctx, t0 + 1 * eighth, 0.16, bus);
-    this.synthHyoshigiClack(ctx, t0 + 5 * eighth, 0.18, bus);
+    // Grounded Taiko pulse on beats 1 & 3
+    if (step === 0) {
+      this.synthTaikoDrum(ctx, t, 108, 42, 0.24, 0.34, bus);
+    } else if (step === 4) {
+      this.synthTaikoDrum(ctx, t, 114, 44, 0.22, 0.3, bus);
+    }
 
-    // 2) Urgent driving Karplus-Strong Shamisen ostinato in D In-sen / Hirajoshi
+    // Syncopated Kotsuzumi hourglass hand-drum & light Hyoshigi rim accents
+    if (step === 1 || step === 3 || step === 5 || step === 6) {
+      this.synthTsuzumiTap(ctx, t, step === 3 || step === 6 ? 0.2 : 0.15, bus);
+    }
+    if (step === 7) {
+      this.synthHyoshigiClack(ctx, t, 0.13, bus);
+    }
+
+    // Tense Shakuhachi breath motif every 3rd bar
+    if (bar % 3 === 1 && step === 2) {
+      this.playShakuhachiNote(ctx, t, 392.0, 0.65, 0.18, bus, true, true);
+    }
+  }
+
+  /**
+   * Tier 3 — War (~124 BPM):
+   * Driving O-daiko war-drums + rim Hyoshigi clacks + fierce Shamisen In-sen riffs + Horagai conch calls.
+   */
+  private scheduleWarStep(
+    ctx: AudioContext,
+    bus: AudioNode,
+    bar: number,
+    step: number,
+    t: number
+  ): void {
+    // 1) Driving O-daiko war-drum groove
+    if (step === 0) {
+      this.synthTaikoDrum(ctx, t, 105, 38, 0.26, 0.48, bus);
+    } else if (step === 2) {
+      this.synthTaikoDrum(ctx, t, 120, 46, 0.22, 0.28, bus);
+    } else if (step === 3) {
+      this.synthTaikoDrum(ctx, t, 108, 40, 0.24, 0.36, bus);
+    } else if (step === 4) {
+      this.synthTaikoDrum(ctx, t, 102, 36, 0.26, 0.44, bus);
+    } else if (step === 6) {
+      this.synthTaikoDrum(ctx, t, 118, 44, 0.24, 0.34, bus);
+    } else if (step === 7) {
+      this.synthTaikoDrum(ctx, t, 128, 50, 0.2, 0.26, bus);
+    }
+
+    // 2) Crisp rim Hyoshigi war clacks on off-beats
+    if (step === 1 || step === 5 || (bar % 2 === 1 && step === 7)) {
+      this.synthHyoshigiClack(ctx, t, step === 5 ? 0.18 : 0.16, bus);
+    }
+
+    // 3) Fierce Shamisen In-sen ostinato riff
     const riff =
       BATTLE_SHAMISEN_PATTERNS[bar % BATTLE_SHAMISEN_PATTERNS.length] ??
       BATTLE_SHAMISEN_PATTERNS[0]!;
-    for (let s = 0; s < riff.length; s++) {
-      const freq = riff[s];
-      if (!freq) continue;
-      const vel = s === 0 || s === 4 ? 0.36 : 0.25;
-      this.playShamisenPluck(ctx, t0 + s * eighth, freq, 0.45, vel, bus);
+    const freq = riff[step];
+    if (freq && freq > 0) {
+      const vel = step === 0 || step === 4 ? 0.36 : 0.26;
+      this.playShamisenPluck(ctx, t, freq, 0.44, vel, bus);
     }
 
-    // 3) Occasional dramatic Shakuhachi war phrase or Horagai call every 3rd bar
-    if (bar % 3 === 1) {
-      this.playShakuhachiNote(ctx, t0 + 0.1, 440.0, 0.72, 0.22, bus, true, true);
-      this.playShakuhachiNote(ctx, t0 + 0.95, 311.13, 0.82, 0.2, bus, true, true);
-    } else if (bar % 4 === 2) {
-      this.synthHoragaiHorn(ctx, t0 + 0.25, 165.0, 0.95, 0.18, bus);
+    // 4) Dramatic Shakuhachi war call or Horagai conch horn
+    if (bar % 3 === 1 && step === 0) {
+      this.playShakuhachiNote(ctx, t + 0.04, 440.0, 0.72, 0.22, bus, true, true);
+      this.playShakuhachiNote(ctx, t + 0.85, 311.13, 0.82, 0.2, bus, true, true);
+    } else if (bar % 4 === 2 && step === 1) {
+      this.synthHoragaiHorn(ctx, t, 165.0, 0.92, 0.19, bus);
     }
   }
 
   /** Soft distant bamboo Shishi-odoshi hollow wood clack */
   private synthShishiOdoshi(startTime?: number): void {
-    if (!this.ctx || !this.ambientGain) return;
+    if (!this.ctx || !this.musicBus) return;
     const ctx = this.ctx;
     const t = startTime ?? ctx.currentTime;
-    const bus = this.ambientGain;
+    const bus = this.musicBus;
     // Primary hollow bamboo knock on garden stone
     this.fixedMode(ctx, t, 285, 0.048, 0.22, bus);
     this.fixedMode(ctx, t, 570, 0.025, 0.08, bus);

@@ -179,10 +179,15 @@ export class WaterRenderer {
           float crestNoise = fbmRipples(vec2(uAlong * 0.16 - uTime * 0.38, vAcross * 0.46));
           float waveVal = waveSin + (crestNoise - 0.5) * 0.36;
 
+          float camDist = length(cameraPosition - vWorldPos);
+          float waveFw = clamp(fwidth(waveVal), 0.012, 0.48);
+          float ribbonAaFade = 1.0 - smoothstep(0.24, 0.46, waveFw);
           float depthMask = smoothstep(0.16, 0.58, depth);
-          float ribbonMask = smoothstep(0.76, 0.92, waveVal) * depthMask;
-          // Bold crisp black comic ink outline hugging the Hokusai foam wave crests
-          float crestInkOutline = smoothstep(0.62, 0.75, waveVal) * (1.0 - smoothstep(0.78, 0.88, waveVal)) * depthMask;
+          float ribbonMask = smoothstep(0.76 - waveFw * 0.65, 0.92 + waveFw * 0.65, waveVal) * depthMask * ribbonAaFade;
+          // Bold crisp black comic ink outline hugging the Hokusai foam wave crests (fwidth anti-aliased!)
+          float crestInkOutline = smoothstep(0.62 - waveFw * 0.6, 0.75 + waveFw * 0.5, waveVal)
+                                * (1.0 - smoothstep(0.78 - waveFw * 0.5, 0.88 + waveFw * 0.6, waveVal))
+                                * depthMask * ribbonAaFade;
           float inkShadowMask = smoothstep(0.42, 0.68, waveVal) * (1.0 - ribbonMask) * depthMask;
 
           // Vivid brushed current strokes
@@ -194,27 +199,50 @@ export class WaterRenderer {
           col = mix(col, vec3(0.014, 0.012, 0.028), crestInkOutline * 0.94);
           col = mix(col, vec3(0.99, 0.99, 0.98), ribbonMask * 0.96);
 
-          // Bright stylized comic cel sun sheen & crisp specular glints (smooth anti-aliased threshold)
+          // Bright stylized comic cel sun sheen & fwidth-anti-aliased specular glints + stochastic cellular water glints
           vec3 H = normalize(L + V);
           float ndoth = max(dot(N, H), 0.0);
+          float ndothFw = clamp(fwidth(ndoth), 0.008, 0.18);
           float specSilky = pow(ndoth, 22.0) * 0.24;
-          float specComicGlint = smoothstep(0.87, 0.92, ndoth) * 0.56;
-          col += uSunColor * (specSilky + specComicGlint);
+          float specComicGlint = smoothstep(0.87 - ndothFw, 0.92 + ndothFw, ndoth) * 0.56 * (1.0 - smoothstep(0.10, 0.18, ndothFw) * 0.65);
+
+          vec2 glintUv = vWorldPos.xz * 2.4 + vec2(uTime * 0.35, uTime * 0.25);
+          vec2 glintCell = floor(glintUv);
+          vec2 glintLocal = fract(glintUv) - 0.5;
+          float gRnd = hash21(glintCell);
+          float gRnd2 = hash21(glintCell + vec2(17.3, 9.1));
+          vec2 glintOffset = (vec2(gRnd, gRnd2) - 0.5) * 0.45;
+          float glintDist = length(glintLocal - glintOffset);
+          float glintFw = clamp(length(fwidth(glintUv)), 0.04, 0.48);
+          float glintPulse = pow(0.5 + 0.5 * sin(uTime * 3.1 + gRnd * 6.2831), 5.0);
+          float glintDot = (1.0 - smoothstep(0.06, 0.18 + glintFw * 0.7, glintDist)) * (1.0 - smoothstep(0.24, 0.44, glintFw));
+          float glintViewMask = smoothstep(0.18, 0.65, ndoth) * smoothstep(88.0, 28.0, camDist) * depthMask;
+          float cellularGlint = glintDot * glintPulse * step(0.62, gRnd2) * glintViewMask;
+
+          col += uSunColor * (specSilky + specComicGlint + cellularGlint * 1.15);
 
           float edgeAlpha = smoothstep(0.0, 0.12, depth);
           float shallowTrans = smoothstep(0.02, 0.24, depth);
           float bodyAlpha = mix(0.32, mix(0.64, 0.95, clamp(absorb, 0.0, 1.0)), shallowTrans);
           float alpha = max(edgeAlpha * bodyAlpha, max(ribbonMask * 0.94, crestInkOutline * 0.92));
 
+          // Precompute fwidth derivatives outside divergent branch for clean zero-seam shoreline AA
+          float shoreDistFade = smoothstep(95.0, 45.0, camDist);
+          float foamNoisePre = fbmRipples(vWorldPos.xz * 1.35 + vec2(uTime * 0.24, -uTime * 0.18));
+          float bankDepthPre = depth + (foamNoisePre - 0.5) * 0.03;
+          float bankFw = clamp(fwidth(bankDepthPre), 0.008, 0.12);
+          float foamWavePre = 0.5 + 0.5 * sin(depth * 24.0 - uTime * 2.8 + foamNoisePre * 3.8);
+          float foamWaveFw = clamp(fwidth(foamWavePre), 0.02, 0.45);
+
           // Guard shoreline foam rings + dark inked shoreline contour line where water meets land
           if (depth < 0.46) {
             float foamZone = 1.0 - smoothstep(0.01, 0.44, depth);
-            float foamNoise = fbmRipples(vWorldPos.xz * 1.35 + vec2(uTime * 0.24, -uTime * 0.18));
-            float foamWave = 0.5 + 0.5 * sin(depth * 24.0 - uTime * 2.8 + foamNoise * 3.8);
-            float foamRing = foamZone * smoothstep(0.46, 0.66, foamWave * 0.68 + foamNoise * 0.42);
-            float foamInkEdge = foamZone * smoothstep(0.30, 0.46, foamWave * 0.68 + foamNoise * 0.42) * (1.0 - foamRing);
-            float bankDepth = depth + (foamNoise - 0.5) * 0.03;
-            float shoreInkLine = smoothstep(0.015, 0.045, bankDepth) * (1.0 - smoothstep(0.075, 0.125, bankDepth));
+            float foamCombined = foamWavePre * 0.68 + foamNoisePre * 0.42;
+            float foamRing = foamZone * smoothstep(0.46 - foamWaveFw * 0.6, 0.66 + foamWaveFw * 0.6, foamCombined) * shoreDistFade;
+            float foamInkEdge = foamZone * smoothstep(0.30 - foamWaveFw * 0.6, 0.46 + foamWaveFw * 0.5, foamCombined) * (1.0 - foamRing) * shoreDistFade;
+            float shoreInkLine = smoothstep(0.015 - bankFw * 0.5, 0.045 + bankFw * 0.5, bankDepthPre)
+                               * (1.0 - smoothstep(0.075 - bankFw * 0.5, 0.125 + bankFw * 0.8, bankDepthPre))
+                               * (1.0 - smoothstep(0.08, 0.12, bankFw) * 0.55);
 
             col = mix(col, vec3(0.014, 0.012, 0.024), foamInkEdge * 0.88);
             col = mix(col, vec3(0.99, 0.99, 0.98), clamp(foamRing * 0.95, 0.0, 0.97));
@@ -223,8 +251,7 @@ export class WaterRenderer {
           }
 
           // Distance atmospheric haze matching warm washi FogExp2
-          float distCam = length(cameraPosition - vWorldPos);
-          float haze = 1.0 - exp(-uFogDensity * uFogDensity * distCam * distCam);
+          float haze = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);
           col = mix(col, uFogColor, clamp(haze, 0.0, 1.0));
 
           gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));

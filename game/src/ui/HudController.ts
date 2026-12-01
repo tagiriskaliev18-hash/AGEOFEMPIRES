@@ -140,6 +140,10 @@ export interface HudCallbacks {
   onMinimapJump: (x: number, z: number) => void;
   onMinimapOrder: (x: number, z: number) => void;
   onSelectUnitById: (id: number) => void;
+  onCycleResourceWorkers?: (kind: ResourceKind, selectAll: boolean) => void;
+  onSelectBuilding?: (buildingId: number) => void;
+  onSelectAllMilitary?: () => void;
+  onSelectControlGroup?: (group: number, focus: boolean) => void;
 }
 
 interface CommandSlot {
@@ -543,6 +547,12 @@ export class HudController {
   private mpOverlay = document.getElementById('mp-overlay');
   private topBar = this.reqEl('top-bar');
   private brushBar = this.reqEl('brush-bar');
+  private globalQueueBar = document.getElementById('global-queue-bar');
+  private controlGroupsBar = document.getElementById('control-groups-bar');
+  private btnSelectAllMilitary = document.getElementById('btn-select-all-military');
+  private cgArmyCount = document.getElementById('cg-army-count');
+  private controlGroupsList = document.getElementById('control-groups-list');
+  private hudAlertFeed = document.getElementById('hud-alert-feed');
   private sunmoPeaceBanner = document.getElementById('sunmo-peace-banner');
   private sunmoPeaceText = document.getElementById('sunmo-peace-text');
   private questTracker = document.getElementById('quest-tracker');
@@ -590,6 +600,14 @@ export class HudController {
   private resFood = this.reqEl('res-food');
   private resGold = this.reqEl('res-gold');
   private resStone = this.reqEl('res-stone');
+  private resWorkersWood = document.getElementById('res-workers-wood');
+  private resWorkersFood = document.getElementById('res-workers-food');
+  private resWorkersGold = document.getElementById('res-workers-gold');
+  private resWorkersStone = document.getElementById('res-workers-stone');
+  private resChipWood = document.querySelector('.res-chip[data-res="wood"]') as HTMLElement | null;
+  private resChipFood = document.querySelector('.res-chip[data-res="food"]') as HTMLElement | null;
+  private resChipGold = document.querySelector('.res-chip[data-res="gold"]') as HTMLElement | null;
+  private resChipStone = document.querySelector('.res-chip[data-res="stone"]') as HTMLElement | null;
   private resPop = this.reqEl('res-pop');
   private resSpirit = this.reqEl('res-spirit');
   private popChip = document.querySelector('.res-pop') as HTMLElement | null;
@@ -626,6 +644,12 @@ export class HudController {
   private settingsHudScaleInput = document.getElementById('settings-hud-scale') as HTMLInputElement | null;
   private settingsHudScaleVal = document.getElementById('settings-hud-scale-val');
   private btnSettingsHudReset = document.getElementById('btn-settings-hud-reset');
+  private settingsVolMasterInput = document.getElementById('settings-vol-master') as HTMLInputElement | null;
+  private settingsVolMasterVal = document.getElementById('settings-vol-master-val');
+  private settingsVolMusicInput = document.getElementById('settings-vol-music') as HTMLInputElement | null;
+  private settingsVolMusicVal = document.getElementById('settings-vol-music-val');
+  private settingsVolSfxInput = document.getElementById('settings-vol-sfx') as HTMLInputElement | null;
+  private settingsVolSfxVal = document.getElementById('settings-vol-sfx-val');
   private hudResizeHandle = document.getElementById('hud-resize-handle');
   private hudHoverPill = document.getElementById('hud-hover-pill');
   private hudHoverIcon = document.getElementById('hud-hover-icon');
@@ -808,6 +832,25 @@ export class HudController {
   private armedHeroSkill: { heroUnitId: number; slot: 0 | 1 | 2 | 3 } | null = null;
   private lastHoverPillSig = '';
   private hudScale = 1;
+  private lastGlobalQueueSig = '';
+  private globalQueueBarEls: Array<{ buildingId: number; fillEl: HTMLElement }> = [];
+  private lastMilitaryCount = -1;
+  private lastControlGroupsSig = '';
+  private controlGroupHpEls = new Map<number, HTMLElement>();
+  private tacticalAlerts: Array<{
+    id: number;
+    kind: 'under_attack' | 'age_up' | 'tech' | 'hero' | 'building' | 'treasure';
+    title: string;
+    subtitle: string;
+    x: number;
+    z: number;
+    tone: ToastTone;
+    createdAt: number;
+    el: HTMLElement;
+    timerId: number;
+    removeTimerId: number | null;
+  }> = [];
+  private nextAlertId = 1;
 
   constructor(callbacks: HudCallbacks, sound?: SoundEngine) {
     this.callbacks = callbacks;
@@ -829,6 +872,7 @@ export class HudController {
 
     this.initCommandGrid();
     this.initBrushBar();
+    this.initControlGroupsBar();
     this.initTopBarActions();
     this.initMainMenu();
     this.initSettingsModal();
@@ -1054,6 +1098,7 @@ export class HudController {
     if (!preserveMatch) {
       this.hasActiveMatch = false;
       this.pausedByMenu = false;
+      this.clearTacticalAlerts();
     }
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
@@ -1062,6 +1107,9 @@ export class HudController {
     if (this.settingsModalOverlay) this.settingsModalOverlay.hidden = true;
     this.topBar.hidden = true;
     this.brushBar.hidden = true;
+    if (this.globalQueueBar) this.globalQueueBar.hidden = true;
+    if (this.controlGroupsBar) this.controlGroupsBar.hidden = true;
+    if (this.hudAlertFeed) this.hudAlertFeed.hidden = true;
     if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
     if (this.questTracker) this.questTracker.hidden = true;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
@@ -1099,9 +1147,12 @@ export class HudController {
     document.body.classList.remove('is-menu-open');
     this.topBar.hidden = false;
     this.brushBar.hidden = false;
+    if (this.controlGroupsBar) this.controlGroupsBar.hidden = false;
+    if (this.hudAlertFeed) this.hudAlertFeed.hidden = this.tacticalAlerts.length === 0;
     if (this.questTracker) this.questTracker.hidden = false;
     this.bottomHud.hidden = false;
     this.trainingPanel.hidden = this.currentMode !== 'training';
+    this.hudAlertFeed?.classList.toggle('is-training-open', this.currentMode === 'training');
     this.minimap.invalidateTerrain();
     if (this.pausedByMenu && this.lastSnapshot?.paused) {
       this.callbacks.onTogglePause();
@@ -1115,6 +1166,7 @@ export class HudController {
     this.hideIntroSplash();
     this.hasActiveMatch = false;
     this.pausedByMenu = false;
+    this.clearTacticalAlerts();
     if (this.btnMenuResume) this.btnMenuResume.hidden = true;
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
@@ -1123,6 +1175,9 @@ export class HudController {
     if (this.settingsModalOverlay) this.settingsModalOverlay.hidden = true;
     this.topBar.hidden = true;
     this.brushBar.hidden = true;
+    if (this.globalQueueBar) this.globalQueueBar.hidden = true;
+    if (this.controlGroupsBar) this.controlGroupsBar.hidden = true;
+    if (this.hudAlertFeed) this.hudAlertFeed.hidden = true;
     if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
     if (this.questTracker) this.questTracker.hidden = true;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
@@ -1141,6 +1196,7 @@ export class HudController {
     this.hideIntroSplash();
     this.hasActiveMatch = false;
     this.pausedByMenu = false;
+    this.clearTacticalAlerts();
     if (this.btnMenuResume) this.btnMenuResume.hidden = true;
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
@@ -1149,6 +1205,9 @@ export class HudController {
     if (this.settingsModalOverlay) this.settingsModalOverlay.hidden = true;
     this.topBar.hidden = true;
     this.brushBar.hidden = true;
+    if (this.globalQueueBar) this.globalQueueBar.hidden = true;
+    if (this.controlGroupsBar) this.controlGroupsBar.hidden = true;
+    if (this.hudAlertFeed) this.hudAlertFeed.hidden = true;
     if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
     if (this.questTracker) this.questTracker.hidden = true;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
@@ -1208,6 +1267,7 @@ export class HudController {
     this.currentMode = mode;
     this.hasActiveMatch = true;
     this.pausedByMenu = false;
+    this.clearTacticalAlerts();
     if (this.btnMenuResume) this.btnMenuResume.hidden = false;
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
@@ -1218,6 +1278,12 @@ export class HudController {
     document.body.classList.remove('is-menu-open');
     this.topBar.hidden = false;
     this.brushBar.hidden = false;
+    if (this.globalQueueBar) this.globalQueueBar.hidden = true;
+    if (this.controlGroupsBar) this.controlGroupsBar.hidden = false;
+    if (this.hudAlertFeed) {
+      this.hudAlertFeed.hidden = true;
+      this.hudAlertFeed.classList.toggle('is-training-open', mode === 'training');
+    }
     if (this.questTracker) this.questTracker.hidden = false;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
     this.bottomHud.hidden = false;
@@ -1226,6 +1292,9 @@ export class HudController {
     this.lastTopBarSig = '';
     this.lastBrushBarSig = '';
     this.lastQuestTrackerSig = '';
+    this.lastGlobalQueueSig = '';
+    this.lastMilitaryCount = -1;
+    this.lastControlGroupsSig = '';
     this.lastDialogId = null;
     this.lastSelectionSig = '';
     this.lastSelStatsSig = '';
@@ -1304,6 +1373,422 @@ export class HudController {
       this.bannerToast.hidden = true;
       this.toastTimerId = null;
     }, durationMs);
+  }
+
+  // ==================== CLICKABLE TACTICAL ALERT FEED ====================
+  public pushTacticalAlert(alert: {
+    kind: 'under_attack' | 'age_up' | 'tech' | 'hero' | 'building' | 'treasure';
+    title: string;
+    subtitle: string;
+    x: number;
+    z: number;
+    tone: ToastTone;
+  }): void {
+    if (!this.hudAlertFeed) return;
+    const now = performance.now();
+
+    // Deduplicate under_attack alerts within 16m & 6s
+    if (alert.kind === 'under_attack') {
+      const existing = this.tacticalAlerts.find(
+        (a) =>
+          a.kind === 'under_attack' &&
+          now - a.createdAt < 6000 &&
+          Math.hypot(a.x - alert.x, a.z - alert.z) <= 16
+      );
+      if (existing) {
+        existing.createdAt = now;
+        existing.x = alert.x;
+        existing.z = alert.z;
+        existing.title = alert.title;
+        existing.subtitle = alert.subtitle;
+        const titleEl = existing.el.querySelector('.alert-card-title');
+        const subEl = existing.el.querySelector('.alert-card-sub');
+        if (titleEl) titleEl.textContent = alert.title;
+        if (subEl) subEl.textContent = alert.subtitle;
+        existing.el.classList.remove('is-leaving');
+        if (existing.removeTimerId !== null) {
+          window.clearTimeout(existing.removeTimerId);
+          existing.removeTimerId = null;
+        }
+        window.clearTimeout(existing.timerId);
+        existing.timerId = window.setTimeout(() => this.fadeOutTacticalAlert(existing.id), 11000);
+        existing.el.classList.remove('is-pulse');
+        void existing.el.offsetWidth;
+        existing.el.classList.add('is-pulse');
+        return;
+      }
+    }
+
+    // Cap at 4 visible cards (remove oldest at end)
+    while (this.tacticalAlerts.length >= 4) {
+      const oldest = this.tacticalAlerts[this.tacticalAlerts.length - 1];
+      if (!oldest) break;
+      this.destroyTacticalAlert(oldest.id);
+    }
+
+    const id = this.nextAlertId++;
+    const card = document.createElement('div');
+    card.className = `hud-alert-card tone-${alert.tone}`;
+    card.setAttribute('role', 'button');
+    card.tabIndex = 0;
+    card.title = 'Клик — перейти к месту события';
+
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'alert-card-ico';
+    iconWrap.innerHTML = this.getAlertSvg(alert.kind);
+
+    const body = document.createElement('div');
+    body.className = 'alert-card-body';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'alert-card-title';
+    titleEl.textContent = alert.title;
+
+    const subEl = document.createElement('div');
+    subEl.className = 'alert-card-sub';
+    subEl.textContent = alert.subtitle;
+
+    body.append(titleEl, subEl);
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'alert-card-close';
+    dismissBtn.setAttribute('aria-label', 'Скрыть уведомление');
+    dismissBtn.innerHTML =
+      '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>';
+    dismissBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.destroyTacticalAlert(id);
+    });
+
+    card.append(iconWrap, body, dismissBtn);
+
+    const entry = {
+      id,
+      kind: alert.kind,
+      title: alert.title,
+      subtitle: alert.subtitle,
+      x: alert.x,
+      z: alert.z,
+      tone: alert.tone,
+      createdAt: now,
+      el: card,
+      timerId: window.setTimeout(() => this.fadeOutTacticalAlert(id), 11000),
+      removeTimerId: null as number | null,
+    };
+
+    card.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.callbacks.onMinimapJump(entry.x, entry.z);
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        this.callbacks.onMinimapJump(entry.x, entry.z);
+      }
+    });
+
+    this.tacticalAlerts.unshift(entry);
+    this.hudAlertFeed.prepend(card);
+    const inMatch = !document.body.classList.contains('is-menu-open') && !this.topBar.hidden;
+    this.hudAlertFeed.hidden = !inMatch;
+  }
+
+  public jumpToLatestAlert(): boolean {
+    const now = performance.now();
+    for (let i = 0; i < this.tacticalAlerts.length; i++) {
+      const a = this.tacticalAlerts[i];
+      if (a && now - a.createdAt < 10000) {
+        this.callbacks.onMinimapJump(a.x, a.z);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private fadeOutTacticalAlert(id: number): void {
+    const entry = this.tacticalAlerts.find((a) => a.id === id);
+    if (!entry) return;
+    entry.el.classList.add('is-leaving');
+    if (entry.removeTimerId !== null) {
+      window.clearTimeout(entry.removeTimerId);
+    }
+    entry.removeTimerId = window.setTimeout(() => {
+      this.destroyTacticalAlert(id);
+    }, 280);
+  }
+
+  private destroyTacticalAlert(id: number): void {
+    const idx = this.tacticalAlerts.findIndex((a) => a.id === id);
+    if (idx === -1) return;
+    const entry = this.tacticalAlerts[idx]!;
+    window.clearTimeout(entry.timerId);
+    if (entry.removeTimerId !== null) {
+      window.clearTimeout(entry.removeTimerId);
+    }
+    entry.el.remove();
+    this.tacticalAlerts.splice(idx, 1);
+    if (this.hudAlertFeed && this.tacticalAlerts.length === 0) {
+      this.hudAlertFeed.hidden = true;
+    }
+  }
+
+  private clearTacticalAlerts(): void {
+    for (const entry of this.tacticalAlerts) {
+      window.clearTimeout(entry.timerId);
+      if (entry.removeTimerId !== null) {
+        window.clearTimeout(entry.removeTimerId);
+      }
+      entry.el.remove();
+    }
+    this.tacticalAlerts = [];
+    if (this.hudAlertFeed) {
+      this.hudAlertFeed.hidden = true;
+    }
+  }
+
+  private getAlertSvg(
+    kind: 'under_attack' | 'age_up' | 'tech' | 'hero' | 'building' | 'treasure'
+  ): string {
+    switch (kind) {
+      case 'under_attack':
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2L13 4.2v3.6c0 3.2-2.1 5.4-5 6.2-2.9-.8-5-3-5-6.2V4.2L8 2z"/><path d="M8 5.4v3.4M8 11.1h.01"/></svg>';
+      case 'age_up':
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 11.5h11M4.5 11.5a3.5 3.5 0 0 1 7 0M8 3.2v2M3.5 6.2l1.4 1.4M12.5 6.2l-1.4 1.4"/></svg>';
+      case 'tech':
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="9" height="11" rx="1.5"/><path d="M5.8 6h4.4M5.8 8.6h4.4M5.8 11.2h2.8"/></svg>';
+      case 'hero':
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4-3.6-1.9-3.6 1.9.7-4-2.9-2.8 4-.6z"/></svg>';
+      case 'building':
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6.5L8 2.8l6 3.7M4 6.5v6.5M12 6.5v6.5M2.5 13h11M6.8 13v-3.5h2.4V13"/></svg>';
+      case 'treasure':
+        return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5" width="11" height="8" rx="1.5"/><path d="M2.5 8h11M6.5 8v2h3V8M5 5l1-2h4l1 2"/></svg>';
+    }
+  }
+
+  // ==================== CONTROL GROUPS BAR [F1] + [1..5] ====================
+  private initControlGroupsBar(): void {
+    this.btnSelectAllMilitary?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.callbacks.onSelectAllMilitary?.();
+      this.markDirty();
+    });
+  }
+
+  public updateControlGroups(
+    groups: Array<{
+      group: number;
+      count: number;
+      iconKind: UnitKind | null;
+      avgHpRatio: number;
+      active: boolean;
+    }>
+  ): void {
+    if (!this.controlGroupsList) return;
+    const valid = groups
+      .filter((g) => g.group >= 1 && g.group <= 5 && g.count > 0)
+      .sort((a, b) => a.group - b.group);
+
+    const structSig = valid
+      .map((g) => `${g.group}:${g.count}:${g.iconKind ?? ''}:${g.active ? 1 : 0}`)
+      .join('|');
+
+    if (structSig !== this.lastControlGroupsSig) {
+      this.lastControlGroupsSig = structSig;
+      this.controlGroupsList.innerHTML = '';
+      this.controlGroupHpEls.clear();
+
+      for (const g of valid) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = g.active ? 'cg-pill cg-group-pill is-active' : 'cg-pill cg-group-pill';
+        btn.title = `Группа ${g.group} (${g.count}) · ЛКМ — выбрать · 2×ЛКМ — фокус`;
+
+        const keyBadge = document.createElement('span');
+        keyBadge.className = 'cg-num';
+        keyBadge.textContent = `${g.group}`;
+
+        const thumb = document.createElement('span');
+        thumb.className = 'cg-thumb';
+        const img = document.createElement('img');
+        img.alt = '';
+        const fb = document.createElement('span');
+        fb.className = 'cg-thumb-fb';
+        const iconPath = g.iconKind ? UNITS[g.iconKind]?.iconPath : undefined;
+        this.setImgWithFallback(img, fb, iconPath, '士');
+        thumb.append(img, fb);
+
+        const countEl = document.createElement('span');
+        countEl.className = 'cg-count';
+        countEl.textContent = `${g.count}`;
+
+        const hpTrack = document.createElement('span');
+        hpTrack.className = 'cg-hp-track';
+        const hpFill = document.createElement('span');
+        hpFill.className = 'cg-hp-fill';
+        hpTrack.appendChild(hpFill);
+
+        btn.append(keyBadge, thumb, countEl, hpTrack);
+
+        const groupNum = g.group;
+        btn.addEventListener('click', (e) => {
+          this.sound?.unlock();
+          this.sound?.playUiClick();
+          this.callbacks.onSelectControlGroup?.(groupNum, e.detail >= 2);
+          this.markDirty();
+        });
+
+        this.controlGroupsList.appendChild(btn);
+        this.controlGroupHpEls.set(groupNum, hpFill);
+      }
+    }
+
+    // Update aggregate HP bars smoothly without rebuilding DOM
+    for (const g of valid) {
+      const hpFill = this.controlGroupHpEls.get(g.group);
+      if (!hpFill) continue;
+      const pct = Math.max(0, Math.min(100, g.avgHpRatio * 100));
+      hpFill.style.width = `${pct.toFixed(0)}%`;
+      hpFill.classList.toggle('is-mid', pct >= 35 && pct < 70);
+      hpFill.classList.toggle('is-low', pct < 35);
+    }
+  }
+
+  private updateMilitaryCount(snapshot: SimSnapshot): void {
+    if (!this.cgArmyCount || !this.btnSelectAllMilitary) return;
+    let milCount = 0;
+    for (let i = 0; i < snapshot.units.length; i++) {
+      const u = snapshot.units[i];
+      if (
+        u &&
+        u.team === this.localTeam &&
+        u.hp > 0 &&
+        u.kind !== 'villager' &&
+        u.garrisonedInId === null
+      ) {
+        milCount++;
+      }
+    }
+    if (milCount === this.lastMilitaryCount) return;
+    this.lastMilitaryCount = milCount;
+    this.cgArmyCount.textContent = `${milCount}`;
+    this.btnSelectAllMilitary.classList.toggle('has-units', milCount > 0);
+  }
+
+  // ==================== GLOBAL PRODUCTION QUEUE STRIP ====================
+  private updateGlobalQueueBar(snapshot: SimSnapshot): void {
+    if (!this.globalQueueBar) return;
+    const producing: BuildingEntity[] = [];
+    for (let i = 0; i < snapshot.buildings.length; i++) {
+      const b = snapshot.buildings[i];
+      if (b && b.team === this.localTeam && b.hp > 0 && b.queue.length > 0) {
+        producing.push(b);
+      }
+    }
+
+    if (producing.length === 0) {
+      if (!this.globalQueueBar.hidden) {
+        this.globalQueueBar.hidden = true;
+      }
+      if (this.lastGlobalQueueSig !== '') {
+        this.lastGlobalQueueSig = '';
+        this.globalQueueBar.innerHTML = '';
+        this.globalQueueBarEls = [];
+      }
+      return;
+    }
+
+    const inMatch = !document.body.classList.contains('is-menu-open') && !this.topBar.hidden;
+    this.globalQueueBar.hidden = !inMatch;
+
+    const sig = producing
+      .map((b) => {
+        const q0 = b.queue[0]!;
+        return `${b.id}:${q0.kind}:${q0.id}:${b.queue.length}:${b.selected ? 1 : 0}`;
+      })
+      .join('|');
+
+    if (sig !== this.lastGlobalQueueSig) {
+      this.lastGlobalQueueSig = sig;
+      this.globalQueueBar.innerHTML = '';
+      this.globalQueueBarEls = [];
+
+      for (const b of producing) {
+        const q0 = b.queue[0]!;
+        const info = this.getQueueItemDisplay(q0.kind, q0.id);
+        const bldgDef = BUILDINGS[b.kind];
+        const bldgId = b.id;
+
+        const tile = document.createElement('button');
+        tile.type = 'button';
+        tile.className = b.selected ? 'gq-tile is-selected' : 'gq-tile';
+        tile.title = `${info.name} (${bldgDef.name}) · ЛКМ — выбрать · 2×ЛКМ — камера · ПКМ — отменить`;
+
+        const img = document.createElement('img');
+        img.alt = info.name;
+        const fb = document.createElement('span');
+        fb.className = 'gq-tile-fb';
+        this.setImgWithFallback(img, fb, info.iconPath, info.name.slice(0, 1));
+
+        const track = document.createElement('span');
+        track.className = 'gq-progress-track';
+        const fill = document.createElement('span');
+        fill.className = 'gq-progress-fill';
+        track.appendChild(fill);
+
+        tile.append(img, fb, track);
+
+        if (b.queue.length > 1) {
+          const depth = document.createElement('span');
+          depth.className = 'gq-depth-badge';
+          depth.textContent = `×${b.queue.length}`;
+          tile.appendChild(depth);
+        }
+
+        tile.addEventListener('click', (e) => {
+          this.sound?.unlock();
+          this.sound?.playUiClick();
+          this.callbacks.onSelectBuilding?.(bldgId);
+          if (e.detail >= 2) {
+            const liveB = this.lastSnapshot?.buildings.find((item) => item.id === bldgId && item.hp > 0);
+            if (liveB) {
+              this.callbacks.onMinimapJump(liveB.x, liveB.z);
+            }
+          }
+          this.markDirty();
+        });
+
+        tile.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          this.sound?.unlock();
+          this.sound?.playUiClick();
+          const liveB = this.lastSnapshot?.buildings.find((item) => item.id === bldgId && item.hp > 0);
+          if (liveB && liveB.queue.length > 0) {
+            this.callbacks.onCancelQueue(bldgId, liveB.queue.length - 1);
+            this.markDirty();
+          }
+        });
+
+        this.globalQueueBar.appendChild(tile);
+        this.globalQueueBarEls.push({ buildingId: bldgId, fillEl: fill });
+      }
+    }
+
+    // Update progress bars smoothly
+    for (let i = 0; i < producing.length; i++) {
+      const b = producing[i]!;
+      const q0 = b.queue[0]!;
+      const elRef = this.globalQueueBarEls[i];
+      if (!elRef || elRef.buildingId !== b.id) continue;
+      const pct = q0.totalTime > 0 ? Math.min(100, Math.max(0, (q0.progress / q0.totalTime) * 100)) : 0;
+      elRef.fillEl.style.width = `${pct.toFixed(1)}%`;
+    }
   }
 
   public updateTimeOfDay(
@@ -1481,6 +1966,8 @@ export class HudController {
     this.hudDirty = false;
 
     this.updateTopBar(snapshot, player);
+    this.updateGlobalQueueBar(snapshot);
+    this.updateMilitaryCount(snapshot);
     this.updateKarmaUi(player);
     this.updateBrushBar(snapshot, player);
     this.updateSunmoPeaceBanner(snapshot);
@@ -1793,6 +2280,29 @@ export class HudController {
   }
 
   private initTopBarActions(): void {
+    const resourceChips: Array<{ el: HTMLElement | null; kind: ResourceKind }> = [
+      { el: this.resChipWood, kind: 'wood' },
+      { el: this.resChipFood, kind: 'food' },
+      { el: this.resChipGold, kind: 'gold' },
+      { el: this.resChipStone, kind: 'stone' },
+    ];
+    for (const { el, kind } of resourceChips) {
+      if (!el) continue;
+      el.addEventListener('click', (e) => {
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        this.markDirty();
+        this.callbacks.onCycleResourceWorkers?.(kind, e.shiftKey);
+      });
+      el.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        this.markDirty();
+        this.callbacks.onCycleResourceWorkers?.(kind, true);
+      });
+    }
+
     this.btnIdleVillager.addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
@@ -2057,9 +2567,23 @@ export class HudController {
     });
   }
 
+  private syncAudioSliders(): void {
+    const audio = this.sound?.getAudioSettings();
+    const masterPct = Math.round((audio?.masterVolume ?? 0.8) * 100);
+    const musicPct = Math.round((audio?.musicVolume ?? 0.65) * 100);
+    const sfxPct = Math.round((audio?.sfxVolume ?? 0.85) * 100);
+    if (this.settingsVolMasterInput) this.settingsVolMasterInput.value = `${masterPct}`;
+    if (this.settingsVolMasterVal) this.settingsVolMasterVal.textContent = `${masterPct}%`;
+    if (this.settingsVolMusicInput) this.settingsVolMusicInput.value = `${musicPct}`;
+    if (this.settingsVolMusicVal) this.settingsVolMusicVal.textContent = `${musicPct}%`;
+    if (this.settingsVolSfxInput) this.settingsVolSfxInput.value = `${sfxPct}`;
+    if (this.settingsVolSfxVal) this.settingsVolSfxVal.textContent = `${sfxPct}%`;
+  }
+
   private openSettingsModal(): void {
     if (!this.settingsModalOverlay) return;
     this.syncMuteButtons();
+    this.syncAudioSliders();
     this.syncFullscreenState();
     this.syncSpeedButtons();
     this.settingsQualityRow?.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
@@ -2222,6 +2746,29 @@ export class HudController {
       this.sound?.unlock();
       this.sound?.playUiClick();
       this.applyHudScale(1, true);
+    });
+
+    this.syncAudioSliders();
+
+    this.settingsVolMasterInput?.addEventListener('input', () => {
+      this.sound?.unlock();
+      const v = Math.max(0, Math.min(100, Number(this.settingsVolMasterInput?.value ?? 80)));
+      if (this.settingsVolMasterVal) this.settingsVolMasterVal.textContent = `${Math.round(v)}%`;
+      this.sound?.setMasterVolume(v / 100);
+    });
+
+    this.settingsVolMusicInput?.addEventListener('input', () => {
+      this.sound?.unlock();
+      const v = Math.max(0, Math.min(100, Number(this.settingsVolMusicInput?.value ?? 65)));
+      if (this.settingsVolMusicVal) this.settingsVolMusicVal.textContent = `${Math.round(v)}%`;
+      this.sound?.setMusicVolume(v / 100);
+    });
+
+    this.settingsVolSfxInput?.addEventListener('input', () => {
+      this.sound?.unlock();
+      const v = Math.max(0, Math.min(100, Number(this.settingsVolSfxInput?.value ?? 85)));
+      if (this.settingsVolSfxVal) this.settingsVolSfxVal.textContent = `${Math.round(v)}%`;
+      this.sound?.setSfxVolume(v / 100);
     });
   }
 
@@ -3307,21 +3854,57 @@ export class HudController {
     const muted = this.sound ? this.sound.isMuted() : false;
 
     let idleCount = 0;
+    let wWood = 0;
+    let wFood = 0;
+    let wGold = 0;
+    let wStone = 0;
     for (let i = 0; i < snapshot.units.length; i++) {
       const u = snapshot.units[i];
-      if (
-        u &&
-        u.team === this.localTeam &&
-        u.hp > 0 &&
-        u.kind === 'villager' &&
-        u.order.kind === 'idle' &&
-        u.garrisonedInId === null
-      ) {
-        idleCount++;
+      if (!u || u.team !== this.localTeam || u.hp <= 0 || u.kind !== 'villager' || u.garrisonedInId !== null) {
+        continue;
       }
+      if (u.order.kind === 'idle') {
+        idleCount++;
+        continue;
+      }
+      let gatherKind: ResourceKind | null = null;
+      if (u.order.kind === 'attack_animal') {
+        gatherKind = 'food';
+      } else if (u.order.kind === 'gather' || u.order.kind === 'return_resource') {
+        gatherKind = u.targetGatherKind ?? u.carryKind ?? null;
+        if (!gatherKind) {
+          if (u.gatherTool === 'axe') gatherKind = 'wood';
+          else if (
+            u.gatherTool === 'hoe' ||
+            u.gatherTool === 'knife' ||
+            u.gatherTool === 'basket' ||
+            u.gatherTool === 'spear'
+          ) {
+            gatherKind = 'food';
+          } else {
+            const nodeId = u.order.targetId ?? u.lastGatherNodeId;
+            if (nodeId !== null && nodeId !== undefined) {
+              const node = snapshot.resources.find((r) => r.id === nodeId);
+              if (node) {
+                gatherKind = node.resourceKind;
+              } else {
+                const farm = snapshot.buildings.find((b) => b.id === nodeId && b.kind === 'farm');
+                if (farm) gatherKind = 'food';
+              }
+            }
+            if (!gatherKind && u.gatherTool === 'pick') {
+              gatherKind = 'gold';
+            }
+          }
+        }
+      }
+      if (gatherKind === 'wood') wWood++;
+      else if (gatherKind === 'food') wFood++;
+      else if (gatherKind === 'gold') wGold++;
+      else if (gatherKind === 'stone') wStone++;
     }
 
-    const sig = `${wood}|${food}|${gold}|${stone}|${pop}/${popCap}|${spirit}/${maxSpirit}|${player.age}|${player.civ}|${idleCount}|${timeStr}|${speedVal}|${snapshot.paused}|${muted}|${this.currentQuality}`;
+    const sig = `${wood}|${food}|${gold}|${stone}|${wWood},${wFood},${wGold},${wStone}|${pop}/${popCap}|${spirit}/${maxSpirit}|${player.age}|${player.civ}|${idleCount}|${timeStr}|${speedVal}|${snapshot.paused}|${muted}|${this.currentQuality}`;
     if (sig === this.lastTopBarSig) return;
     this.lastTopBarSig = sig;
 
@@ -3333,6 +3916,22 @@ export class HudController {
     this.resGold.classList.toggle('is-debt', gold < 0);
     this.resStone.textContent = `${stone}`;
     this.resStone.classList.toggle('is-debt', stone < 0);
+    if (this.resWorkersWood) {
+      this.resWorkersWood.textContent = `${wWood}`;
+      this.resWorkersWood.classList.toggle('has-workers', wWood > 0);
+    }
+    if (this.resWorkersFood) {
+      this.resWorkersFood.textContent = `${wFood}`;
+      this.resWorkersFood.classList.toggle('has-workers', wFood > 0);
+    }
+    if (this.resWorkersGold) {
+      this.resWorkersGold.textContent = `${wGold}`;
+      this.resWorkersGold.classList.toggle('has-workers', wGold > 0);
+    }
+    if (this.resWorkersStone) {
+      this.resWorkersStone.textContent = `${wStone}`;
+      this.resWorkersStone.classList.toggle('has-workers', wStone > 0);
+    }
     this.resPop.textContent = `${pop}/${popCap}`;
     this.resSpirit.textContent = `${spirit}/${maxSpirit}`;
     if (this.popChip) {

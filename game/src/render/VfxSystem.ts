@@ -7,6 +7,7 @@ import type {
   SimEvent,
   SimSnapshot,
   SolarSunEntity,
+  TeamId,
   UnitEntity,
 } from '../data/types.ts';
 
@@ -312,6 +313,41 @@ interface SoulDrainSlot {
   emitTimer: number;
 }
 
+interface FloatNumberSlot {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  active: boolean;
+  age: number;
+  life: number;
+  vy: number;
+  baseWidth: number;
+  baseHeight: number;
+}
+
+interface ScorchDecalSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
+  age: number;
+  life: number;
+  scale: number;
+}
+
+interface CommandMarkerSlot {
+  kind: 'move' | 'attack' | 'gather';
+  group: THREE.Group;
+  outerRing: THREE.Mesh;
+  innerRing: THREE.Mesh;
+  chevronMesh: THREE.Mesh;
+  crosshairMesh: THREE.Mesh;
+  outerMat: THREE.MeshBasicMaterial;
+  innerMat: THREE.MeshBasicMaterial;
+  accentMat: THREE.MeshBasicMaterial;
+  active: boolean;
+  age: number;
+  life: number;
+}
+
 const MAX_PARTICLES = 1024;
 const MAX_PAPER_CLOUDS = 160;
 const MAX_OFUDA = 128;
@@ -327,6 +363,10 @@ const MAX_EDO_BLOOD = 96;
 const MAX_BLOOD_DECALS = 48;
 const MAX_SHOUT_RINGS = 20;
 const MAX_SOUL_DRAINS = 12;
+const MAX_FLOAT_NUMBERS = 48;
+const MAX_FLOAT_TEX_CACHE = 128;
+const MAX_SCORCH_DECALS = 40;
+const MAX_COMMAND_MARKERS = 16;
 const SOUL_RIBBON_SEGMENTS = 28;
 const SOUL_RIBBON_VERTS = (SOUL_RIBBON_SEGMENTS + 1) * 2;
 
@@ -1398,6 +1438,180 @@ function buildOrigamiCraneGeometry(): THREE.BufferGeometry {
   return merged;
 }
 
+function createFloatNumberTexture(text: string, colorHex: string): THREE.CanvasTexture {
+  const w = 256;
+  const h = 96;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const cx = w * 0.5;
+  const cy = h * 0.52;
+  const fontSize = text.length <= 4 ? 48 : text.length <= 6 ? 42 : 34;
+  ctx.font = `900 ${fontSize}px "Rubik", "Segoe UI", system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
+
+  // Drop shadow + heavy comic sumi-ink outline
+  ctx.lineWidth = 11;
+  ctx.strokeStyle = 'rgba(12, 8, 12, 0.96)';
+  ctx.strokeText(text, cx + 2, cy + 3);
+  ctx.strokeText(text, cx, cy);
+
+  // Subtle washi rim highlight for crisp legibility against dark terrain
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = 'rgba(255, 250, 236, 0.85)';
+  ctx.strokeText(text, cx, cy);
+
+  ctx.fillStyle = colorHex;
+  ctx.fillText(text, cx, cy);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createScorchTexture(variant: 0 | 1): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+
+  if (variant === 0) {
+    // Variant 0: Charred radial soot blast
+    const baseGrad = ctx.createRadialGradient(c, c, 8, c, c, size * 0.46);
+    baseGrad.addColorStop(0, 'rgba(14, 10, 12, 0.94)');
+    baseGrad.addColorStop(0.38, 'rgba(28, 21, 19, 0.84)');
+    baseGrad.addColorStop(0.72, 'rgba(44, 34, 28, 0.44)');
+    baseGrad.addColorStop(1, 'rgba(20, 16, 14, 0)');
+    ctx.fillStyle = baseGrad;
+    ctx.beginPath();
+    ctx.arc(c, c, size * 0.46, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Radial charred blast streaks
+    for (let i = 0; i < 20; i++) {
+      const a = (i / 20) * Math.PI * 2 + Math.sin(i * 2.3) * 0.14;
+      const r0 = size * 0.08;
+      const r1 = size * (0.34 + (i % 3) * 0.055);
+      const w0 = 5 + (i % 3) * 2.5;
+      const cs = Math.cos(a);
+      const sn = Math.sin(a);
+      const px = -sn;
+      const py = cs;
+      ctx.beginPath();
+      ctx.moveTo(c + cs * r0 + px * w0, c + sn * r0 + py * w0);
+      ctx.lineTo(c + cs * r1, c + sn * r1);
+      ctx.lineTo(c + cs * r0 - px * w0, c + sn * r0 - py * w0);
+      ctx.closePath();
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(12, 9, 10, 0.72)' : 'rgba(42, 30, 24, 0.48)';
+      ctx.fill();
+    }
+
+    // Scattered soot flecks
+    ctx.fillStyle = 'rgba(15, 11, 12, 0.68)';
+    for (let i = 0; i < 18; i++) {
+      const a = i * 1.7 + 0.4;
+      const dist = size * (0.24 + (i % 5) * 0.045);
+      ctx.beginPath();
+      ctx.arc(c + Math.cos(a) * dist, c + Math.sin(a) * dist, 1.8 + (i % 3), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // Variant 1: Cracked earth crater with dark comic sumi-e ink rim
+    const outerGrad = ctx.createRadialGradient(c, c, 14, c, c, size * 0.46);
+    outerGrad.addColorStop(0, 'rgba(12, 9, 10, 0.92)');
+    outerGrad.addColorStop(0.55, 'rgba(34, 24, 20, 0.78)');
+    outerGrad.addColorStop(0.84, 'rgba(46, 36, 30, 0.34)');
+    outerGrad.addColorStop(1, 'rgba(20, 16, 14, 0)');
+    ctx.fillStyle = outerGrad;
+    ctx.beginPath();
+    ctx.arc(c, c, size * 0.46, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Jagged crater rim path with bold sumi-e ink stroke
+    const drawCraterRing = (radiusFrac: number, seed: number): void => {
+      ctx.beginPath();
+      const pts = 22;
+      for (let i = 0; i < pts; i++) {
+        const a = (i / pts) * Math.PI * 2;
+        const r = size * radiusFrac * (0.9 + Math.sin(i * 2.9 + seed) * 0.12 + Math.cos(i * 4.7) * 0.07);
+        const px = c + Math.cos(a) * r;
+        const py = c + Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    };
+
+    drawCraterRing(0.28, 0.6);
+    ctx.fillStyle = 'rgba(14, 10, 12, 0.92)';
+    ctx.fill();
+    ctx.lineWidth = 6.5;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(8, 6, 8, 0.95)';
+    ctx.stroke();
+
+    // Radiating comic fracture cracks
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + 0.18;
+      const rStart = size * 0.19;
+      const rMid = size * (0.31 + (i % 2) * 0.04);
+      const rEnd = size * (0.41 + (i % 3) * 0.025);
+      const bend = (i % 2 === 0 ? 1 : -1) * 0.12;
+      ctx.beginPath();
+      ctx.moveTo(c + Math.cos(a) * rStart, c + Math.sin(a) * rStart);
+      ctx.lineTo(c + Math.cos(a + bend) * rMid, c + Math.sin(a + bend) * rMid);
+      ctx.lineTo(c + Math.cos(a - bend * 0.5) * rEnd, c + Math.sin(a - bend * 0.5) * rEnd);
+      ctx.lineWidth = 4.5;
+      ctx.strokeStyle = 'rgba(10, 7, 9, 0.9)';
+      ctx.stroke();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(88, 68, 52, 0.55)';
+      ctx.stroke();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildCommandChevronGeo(): THREE.BufferGeometry {
+  const head = new THREE.ConeGeometry(0.24, 0.36, 4);
+  head.rotateX(Math.PI);
+  head.rotateY(Math.PI / 4);
+  head.translate(0, 0.18, 0);
+  const stem = new THREE.BoxGeometry(0.11, 0.24, 0.11);
+  stem.translate(0, 0.44, 0);
+  const merged = mergeGeometries([head, stem])!;
+  head.dispose();
+  stem.dispose();
+  return merged;
+}
+
+function buildCommandCrosshairGeo(): THREE.BufferGeometry {
+  const barA = new THREE.BoxGeometry(1.18, 0.025, 0.14);
+  barA.rotateY(Math.PI / 4);
+  const barB = new THREE.BoxGeometry(1.18, 0.025, 0.14);
+  barB.rotateY(-Math.PI / 4);
+  const merged = mergeGeometries([barA, barB])!;
+  barA.dispose();
+  barB.dispose();
+  return merged;
+}
+
 export class VfxSystem {
   public readonly group = new THREE.Group();
 
@@ -1636,6 +1850,32 @@ export class VfxSystem {
   private readonly soulColorCrimson = new THREE.Color(0xff3850);
 
   private burnAccum = 0;
+  private buildingFireCursor = 0;
+  private vfxElapsedTime = 0;
+  private localTeam: TeamId = 0;
+  private readonly healFloatThrottle = new Map<string, number>();
+
+  // Pooled Floating Economy & Crit/Heal Callouts
+  private readonly floatNumberPool: FloatNumberSlot[] = [];
+  private floatNumberCursor = 0;
+  private readonly floatTexCache = new Map<string, THREE.CanvasTexture>();
+
+  // Pooled Scorch & Crater Ground Decals
+  private readonly scorchDecals: ScorchDecalSlot[] = [];
+  private readonly scorchTextures: [THREE.CanvasTexture, THREE.CanvasTexture];
+  private readonly scorchDecalGeo: THREE.BufferGeometry;
+  private scorchDecalCursor = 0;
+  private readonly scorchNormalVec = new THREE.Vector3();
+  private readonly scorchUpVec = new THREE.Vector3(0, 1, 0);
+
+  // Pooled Tactile Command Confirmation Markers (Move / Attack / Gather)
+  private readonly commandMarkers: CommandMarkerSlot[] = [];
+  private commandMarkerCursor = 0;
+  private readonly cmdOuterRingGeo: THREE.BufferGeometry;
+  private readonly cmdInnerRingGeo: THREE.BufferGeometry;
+  private readonly cmdChevronGeo: THREE.BufferGeometry;
+  private readonly cmdCrosshairGeo: THREE.BufferGeometry;
+
   private onCameraShake?: (intensity: number) => void;
   private getGroundHeight: (x: number, z: number) => number;
 
@@ -2726,12 +2966,132 @@ export class VfxSystem {
       });
     }
 
+    // Pooled Floating Economy & Combat Callouts (48 Sprites)
+    for (let i = 0; i < MAX_FLOAT_NUMBERS; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: null,
+        transparent: true,
+        opacity: 0,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.renderOrder = 16;
+      this.group.add(sprite);
+      this.floatNumberPool.push({
+        sprite,
+        mat,
+        active: false,
+        age: 0,
+        life: 0.85,
+        vy: 2.4,
+        baseWidth: 2.0,
+        baseHeight: 0.75,
+      });
+    }
+
+    // Pooled Scorch & Crater Ground Decals (40 PlaneGeometry(1, 1) decals)
+    this.scorchTextures = [createScorchTexture(0), createScorchTexture(1)];
+    this.scorchDecalGeo = new THREE.PlaneGeometry(1, 1);
+    this.scorchDecalGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < MAX_SCORCH_DECALS; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.scorchTextures[0],
+        transparent: true,
+        opacity: 0,
+        depthTest: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      });
+      const mesh = new THREE.Mesh(this.scorchDecalGeo, mat);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.renderOrder = 2;
+      this.group.add(mesh);
+      this.scorchDecals.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        life: 14.0,
+        scale: 2.0,
+      });
+    }
+
+    // Pooled Tactile Command Confirmation Markers (16 slots)
+    this.cmdOuterRingGeo = new THREE.RingGeometry(0.68, 0.88, 32);
+    this.cmdOuterRingGeo.rotateX(-Math.PI / 2);
+    this.cmdInnerRingGeo = new THREE.RingGeometry(0.38, 0.54, 28);
+    this.cmdInnerRingGeo.rotateX(-Math.PI / 2);
+    this.cmdChevronGeo = buildCommandChevronGeo();
+    this.cmdCrosshairGeo = buildCommandCrosshairGeo();
+    for (let i = 0; i < MAX_COMMAND_MARKERS; i++) {
+      const outerMat = new THREE.MeshBasicMaterial({
+        color: 0x38e26d,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const innerMat = new THREE.MeshBasicMaterial({
+        color: 0x38e26d,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const accentMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const outerRing = new THREE.Mesh(this.cmdOuterRingGeo, outerMat);
+      outerRing.castShadow = false;
+      const innerRing = new THREE.Mesh(this.cmdInnerRingGeo, innerMat);
+      innerRing.castShadow = false;
+      const chevronMesh = new THREE.Mesh(this.cmdChevronGeo, accentMat);
+      chevronMesh.castShadow = false;
+      const crosshairMesh = new THREE.Mesh(this.cmdCrosshairGeo, accentMat);
+      crosshairMesh.castShadow = false;
+
+      const cg = new THREE.Group();
+      cg.visible = false;
+      cg.renderOrder = 5;
+      cg.add(outerRing, innerRing, chevronMesh, crosshairMesh);
+      this.group.add(cg);
+
+      this.commandMarkers.push({
+        kind: 'move',
+        group: cg,
+        outerRing,
+        innerRing,
+        chevronMesh,
+        crosshairMesh,
+        outerMat,
+        innerMat,
+        accentMat,
+        active: false,
+        age: 0,
+        life: 0.56,
+      });
+    }
+
     this.group.add(this.projectileGroup);
     this.group.add(this.fissureGroup);
     this.group.add(this.solarSunGroup);
     this.group.add(this.solarBeamGroup);
     this.group.add(this.arrowHailGroup);
     this.group.add(this.soulDrainGroup);
+  }
+
+  public setLocalTeam(team: TeamId): void {
+    this.localTeam = team;
   }
 
   public setGroundHeightSampler(fn: (x: number, z: number) => number): void {
@@ -2743,11 +3103,193 @@ export class VfxSystem {
   }
 
   public spawnMoveMarker(x: number, y: number, z: number): void {
-    this.spawnRing(x, y + 0.08, z, 0x38e26d, 0.35, 1.45, 0.62, true);
+    const slot = this.commandMarkers[this.commandMarkerCursor]!;
+    this.commandMarkerCursor = (this.commandMarkerCursor + 1) % MAX_COMMAND_MARKERS;
+
+    slot.kind = 'move';
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 0.56;
+    slot.outerMat.color.setHex(0x38e26d);
+    slot.innerMat.color.setHex(0x9effbc);
+    slot.accentMat.color.setHex(0x38e26d);
+    slot.outerMat.opacity = 0.95;
+    slot.innerMat.opacity = 0.9;
+    slot.accentMat.opacity = 0.98;
+    slot.outerRing.visible = true;
+    slot.outerRing.position.set(0, 0, 0);
+    slot.outerRing.scale.setScalar(1.45);
+    slot.innerRing.visible = true;
+    slot.innerRing.position.set(0, 0.015, 0);
+    slot.innerRing.scale.setScalar(0.95);
+    slot.chevronMesh.visible = true;
+    slot.chevronMesh.position.set(0, 0.92, 0);
+    slot.chevronMesh.rotation.set(0, 0, 0);
+    slot.chevronMesh.scale.setScalar(1.0);
+    slot.crosshairMesh.visible = false;
+    slot.group.position.set(x, y + 0.08, z);
+    slot.group.rotation.set(0, 0, 0);
+    slot.group.visible = true;
   }
 
   public spawnAttackMarker(x: number, y: number, z: number): void {
-    this.spawnRing(x, y + 0.08, z, 0xff4646, 0.35, 1.65, 0.68, true);
+    const slot = this.commandMarkers[this.commandMarkerCursor]!;
+    this.commandMarkerCursor = (this.commandMarkerCursor + 1) % MAX_COMMAND_MARKERS;
+
+    slot.kind = 'attack';
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 0.62;
+    slot.outerMat.color.setHex(0xff3636);
+    slot.innerMat.color.setHex(0xff9a88);
+    slot.accentMat.color.setHex(0xff3636);
+    slot.outerMat.opacity = 0.96;
+    slot.innerMat.opacity = 0.92;
+    slot.accentMat.opacity = 0.98;
+    slot.outerRing.visible = true;
+    slot.outerRing.position.set(0, 0, 0);
+    slot.outerRing.scale.setScalar(0.38);
+    slot.innerRing.visible = true;
+    slot.innerRing.position.set(0, 0.015, 0);
+    slot.innerRing.scale.setScalar(0.24);
+    slot.chevronMesh.visible = false;
+    slot.crosshairMesh.visible = true;
+    slot.crosshairMesh.position.set(0, 0.05, 0);
+    slot.crosshairMesh.rotation.set(0, 0, 0);
+    slot.crosshairMesh.scale.setScalar(1.38);
+    slot.group.position.set(x, y + 0.08, z);
+    slot.group.rotation.set(0, 0, 0);
+    slot.group.visible = true;
+  }
+
+  public spawnGatherMarker(x: number, y: number, z: number): void {
+    const slot = this.commandMarkers[this.commandMarkerCursor]!;
+    this.commandMarkerCursor = (this.commandMarkerCursor + 1) % MAX_COMMAND_MARKERS;
+
+    slot.kind = 'gather';
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 0.64;
+    slot.outerMat.color.setHex(0xffd24a);
+    slot.innerMat.color.setHex(0xfff1a8);
+    slot.accentMat.color.setHex(0xffd24a);
+    slot.outerMat.opacity = 0.96;
+    slot.innerMat.opacity = 0.95;
+    slot.accentMat.opacity = 0;
+    slot.outerRing.visible = true;
+    slot.outerRing.position.set(0, 0, 0);
+    slot.outerRing.scale.setScalar(0.40);
+    slot.innerRing.visible = true;
+    slot.innerRing.position.set(0, 0.04, 0);
+    slot.innerRing.scale.setScalar(0.24);
+    slot.chevronMesh.visible = false;
+    slot.crosshairMesh.visible = false;
+    slot.group.position.set(x, y + 0.08, z);
+    slot.group.rotation.set(0, 0, 0);
+    slot.group.visible = true;
+  }
+
+  private getOrCreateFloatTexture(text: string, colorHex: string): THREE.CanvasTexture {
+    const key = `${text}|${colorHex}`;
+    const existing = this.floatTexCache.get(key);
+    if (existing) {
+      this.floatTexCache.delete(key);
+      this.floatTexCache.set(key, existing);
+      return existing;
+    }
+
+    if (this.floatTexCache.size >= MAX_FLOAT_TEX_CACHE) {
+      let evictKey: string | undefined;
+      for (const [k, candidateTex] of this.floatTexCache) {
+        let inUse = false;
+        for (let i = 0; i < MAX_FLOAT_NUMBERS; i++) {
+          const slot = this.floatNumberPool[i]!;
+          if (slot.active && slot.mat.map === candidateTex) {
+            inUse = true;
+            break;
+          }
+        }
+        if (!inUse) {
+          evictKey = k;
+          break;
+        }
+      }
+      if (evictKey === undefined) {
+        evictKey = this.floatTexCache.keys().next().value;
+      }
+      if (evictKey !== undefined) {
+        const oldTex = this.floatTexCache.get(evictKey);
+        this.floatTexCache.delete(evictKey);
+        oldTex?.dispose();
+      }
+    }
+
+    const tex = createFloatNumberTexture(text, colorHex);
+    this.floatTexCache.set(key, tex);
+    return tex;
+  }
+
+  public spawnFloatingNumber(
+    x: number,
+    y: number,
+    z: number,
+    text: string,
+    colorHex: string,
+    scale = 1.0,
+  ): void {
+    if (!text) return;
+    const slot = this.floatNumberPool[this.floatNumberCursor]!;
+    this.floatNumberCursor = (this.floatNumberCursor + 1) % MAX_FLOAT_NUMBERS;
+
+    const tex = this.getOrCreateFloatTexture(text, colorHex);
+    const hadMap = slot.mat.map !== null;
+    slot.mat.map = tex;
+    if (!hadMap) {
+      slot.mat.needsUpdate = true;
+    }
+
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 0.85;
+    slot.vy = 2.4;
+    slot.baseWidth = 2.15 * scale;
+    slot.baseHeight = 0.806 * scale;
+    slot.mat.opacity = 1.0;
+    slot.sprite.position.set(
+      x + (Math.random() - 0.5) * 0.42,
+      y,
+      z + (Math.random() - 0.5) * 0.42,
+    );
+    slot.sprite.scale.set(slot.baseWidth * 0.05, slot.baseHeight * 0.05, 1);
+    slot.sprite.visible = true;
+  }
+
+  public spawnScorchDecal(x: number, z: number, radius: number, variant?: 0 | 1): void {
+    const slot = this.scorchDecals[this.scorchDecalCursor]!;
+    this.scorchDecalCursor = (this.scorchDecalCursor + 1) % MAX_SCORCH_DECALS;
+
+    const chosenVariant: 0 | 1 = variant ?? (Math.random() < 0.5 ? 0 : 1);
+    slot.mat.map = this.scorchTextures[chosenVariant];
+    slot.mat.opacity = 0.85;
+
+    const gy = this.getGroundHeight(x, z);
+    const d = 0.6;
+    const hL = this.getGroundHeight(x - d, z);
+    const hR = this.getGroundHeight(x + d, z);
+    const hB = this.getGroundHeight(x, z - d);
+    const hF = this.getGroundHeight(x, z + d);
+    this.scorchNormalVec.set(hL - hR, 2 * d, hB - hF).normalize();
+
+    slot.active = true;
+    slot.age = 0;
+    slot.life = 14.0;
+    slot.scale = Math.max(0.8, radius * 2.0);
+
+    slot.mesh.position.set(x, gy + 0.045, z);
+    slot.mesh.quaternion.setFromUnitVectors(this.scorchUpVec, this.scorchNormalVec);
+    slot.mesh.rotateY(Math.random() * Math.PI * 2);
+    slot.mesh.scale.setScalar(slot.scale);
+    slot.mesh.visible = true;
   }
 
   public spawnChimneySmoke(x: number, y: number, z: number): void {
@@ -3361,6 +3903,7 @@ export class VfxSystem {
 
   public update(dt: number, snapshot: SimSnapshot | null, isPosVisible?: (x: number, z: number) => boolean): void {
     const clampedDt = Math.min(dt, 0.05);
+    this.vfxElapsedTime += clampedDt;
 
     for (let i = 0; i < this.onomatopoeiaKeys.length; i++) {
       const k = this.onomatopoeiaKeys[i]!;
@@ -3407,6 +3950,9 @@ export class VfxSystem {
     this.updateSlashes(clampedDt);
     this.updateStarbursts(clampedDt);
     this.updateOnomatopoeia(clampedDt);
+    this.updateFloatNumbers(clampedDt);
+    this.updateScorchDecals(clampedDt);
+    this.updateCommandMarkers(clampedDt);
   }
 
   private syncProjectiles(
@@ -4129,6 +4675,7 @@ export class VfxSystem {
           this.burstSparks(x, y + 0.95, z, 7, 0xff2228, 6.0, 0.32);
           this.burstSparks(x, y + 0.95, z, 7, 0x0d0814, 5.4, 0.28);
           this.trySpawnOnomatopoeia(Math.random() > 0.35 ? 'iaido' : 'zashu', x, y + 2.5, z, 0.35, 1.28);
+          this.spawnFloatingNumber(x, y + 1.6, z, 'КРИТ!', '#ffd84d', 1.12);
           this.onCameraShake?.(0.28);
           break;
         }
@@ -4154,6 +4701,7 @@ export class VfxSystem {
           this.spawnStarburst(x, y + 0.85, z, 0xffd24d, 0.5, 2.3, 0.25);
           this.spawnEdoBloodSplash(x, y + 0.85, z, 1.2, true);
           this.spawnEdoShoutWave(x, gy + 0.2, z, 'charge', 0xffd24a, 1.18, 0.45);
+          this.spawnFloatingNumber(x, y + 1.55, z, 'КРИТ!', '#ffd84d', 1.08);
           if (this.battleCryCooldown <= 0) {
             this.battleCryCooldown = 1.85;
             this.trySpawnOnomatopoeia('kiai', x + 0.6, y + 2.7, z, 0.5, 0.92);
@@ -4347,6 +4895,7 @@ export class VfxSystem {
         case 'building_destroyed': {
           // Layered Edo paper-cutout diorama blast + timber rubble & burned washi scraps + Hokusai smoke + ドカン!!
           const gy = this.getGroundHeight(x, z);
+          this.spawnScorchDecal(x, z, 3.4, 1);
           this.spawnEdoExplosion(x, gy + 1.5, z, 2.25, 0xffffff, 0x3b322e, 3);
           this.burstDebris(x, y + 1.0, z, 20, 0x6b4b32, 7.5, 1.15, 0.34);
           this.burstDebris(x, y + 1.0, z, 8, 0xf2e4c8, 6.0, 1.05, 0.16);
@@ -4360,6 +4909,7 @@ export class VfxSystem {
         }
         case 'projectile_hit':
           if (ev.detail === 'boulder') {
+            this.spawnScorchDecal(x, z, 1.85, 1);
             this.spawnEdoExplosion(x, y + 0.65, z, 1.45, 0xffffff, 0x4a3d36, 3);
             this.burstDebris(x, y + 0.4, z, 14, 0x6e655a, 6.8, 0.95, 0.28);
             this.burstSparks(x, y + 0.5, z, 12, 0xff8a2b, 5.8, 0.55);
@@ -4374,6 +4924,7 @@ export class VfxSystem {
             this.spawnPaperCloud(x, y + 0.72, z, (Math.random() - 0.5) * 1.1, 0.6, (Math.random() - 0.5) * 1.1, 0.45, 0.22, 0.58, 0xf2ead7);
           } else if (ev.detail === 'oni_magma_rock') {
             const gy = this.getGroundHeight(x, z);
+            this.spawnScorchDecal(x, z, 2.1, 1);
             this.spawnEdoExplosion(x, y + 0.75, z, 1.6, 0xffb88c, 0x2b1b18, 3);
             this.burstDebris(x, y + 0.45, z, 16, 0x3b2c2a, 7.2, 0.95, 0.30);
             this.burstSparks(x, y + 0.55, z, 16, 0xff4f1a, 6.8, 0.55);
@@ -4430,6 +4981,7 @@ export class VfxSystem {
           } else if (ev.detail === 'dragon_fireball') {
             // Dramatic Blazing Dragon Fireball Detonation & Edo Paper-Comic Blast!
             const gy = this.getGroundHeight(x, z);
+            this.spawnScorchDecal(x, z, 2.3, 0);
             this.spawnEdoExplosion(x, gy + 0.9, z, 1.75, 0xffd49e, 0x2a1410, 3);
             this.spawnEdoFirePlume(x, gy + 0.25, z, 1.15, 0xffffff, true);
             this.spawnEnsoRing(x, gy + 0.16, z, 0xff6218, 0.7, 4.6, 0.88, 2.4);
@@ -4457,6 +5009,7 @@ export class VfxSystem {
         case 'yokai_oni_slam': {
           const gy = this.getGroundHeight(x, z);
           if (ev.detail === 'quake') {
+            this.spawnScorchDecal(x, z, 2.8, 1);
             this.spawnEdoExplosion(x, gy + 1.0, z, 1.7, 0xffb894, 0x382824, 3);
             this.spawnEnsoRing(x, gy + 0.14, z, 0xd9261c, 0.8, 6.2, 0.82, 2.2);
             this.spawnRing(x, gy + 0.11, z, 0x0e0b10, 0.9, 6.8, 0.86, false);
@@ -4466,6 +5019,7 @@ export class VfxSystem {
             this.spawnEdoShoutWave(x, gy + 0.24, z, 'quake', 0xff6224, 1.35, 0.55);
             this.onCameraShake?.(0.38);
           } else {
+            this.spawnScorchDecal(x, z, 1.4, 0);
             this.spawnEdoExplosion(x, y + 0.55, z, 0.85, 0xffcba4, 0x524540, 2);
             this.burstSparks(x, y + 0.6, z, 10, 0xff6224, 4.6, 0.3);
           }
@@ -4538,6 +5092,10 @@ export class VfxSystem {
           const ex = Number.isFinite(parts[2]) ? parts[2]! : x;
           const ez = Number.isFinite(parts[3]) ? parts[3]! : z;
           const sgy = this.getGroundHeight(sx, sz);
+          this.spawnScorchDecal(sx, sz, 2.5, 1);
+          if (Math.hypot(ex - sx, ez - sz) > 2.2) {
+            this.spawnScorchDecal(ex, ez, 2.0, 0);
+          }
           this.spawnEdoExplosion(sx, sgy + 1.1, sz, 1.65, 0xffc896, 0x2a1c1a, 3);
           this.spawnEnsoRing(sx, sgy + 0.14, sz, 0xff3b0d, 0.6, 5.2, 0.95, 2.4);
           this.spawnStarburst(sx, sgy + 1.0, sz, 0xff7722, 0.7, 3.8, 0.34);
@@ -4661,6 +5219,7 @@ export class VfxSystem {
           this.burstSparks(x, y + 0.4, z, 24, 0xffe46b, 6.2, 0.72);
           this.burstSparks(x, y + 0.4, z, 14, 0xffffff, 5.0, 0.58);
           this.trySpawnOnomatopoeia('solar_orbs', x, gy + 3.6, z, 0.2, 1.32);
+          this.trySpawnHealFloat(x, y, z, ev.entityId);
           break;
         }
         case 'hero_solar_aegis': {
@@ -4844,6 +5403,7 @@ export class VfxSystem {
           this.spawnEnsoRing(x, gy + 0.12, z, 0x72ebb8, 0.7, 4.6, 0.9, 1.2);
           this.spawnOfudaBurst(x, gy + 0.5, z, 8, 2.2, 1.4, 2.4, 0xdfffe8);
           this.burstJadeHealingMotes(x, gy + 0.45, z, 16, 3.6, 1.1);
+          this.trySpawnHealFloat(x, y, z, ev.entityId);
           break;
         }
         case 'age_up':
@@ -4857,9 +5417,22 @@ export class VfxSystem {
           this.burstSparks(x, y + 1.6, z, 14, 0x9be7ff, 4.8, 0.65);
           this.spawnOrigamiCranes(x, y + 1.6, z, 3);
           break;
-        case 'resource_dropoff':
+        case 'resource_dropoff': {
           this.burstSparks(x, y + 1.2, z, 5, 0xffe27a, 2.5, 0.35);
+          if (ev.team === this.localTeam && ev.detail) {
+            const [resKind, amtStr] = ev.detail.split(':');
+            const amt = Number(amtStr);
+            if (Number.isFinite(amt) && amt > 0) {
+              let color = '#ffe047';
+              if (resKind === 'wood') color = '#7be36b';
+              else if (resKind === 'food') color = '#ffb85c';
+              else if (resKind === 'stone') color = '#cfd8e3';
+              else if (resKind === 'gold') color = '#ffe047';
+              this.spawnFloatingNumber(x, y + 1.45, z, `+${Math.round(amt)}`, color, 0.96);
+            }
+          }
           break;
+        }
 
         // ═══════════════ ŌKAMI CELESTIAL BRUSH POWERS ═══════════════
         case 'brush_bloom': {
@@ -4876,6 +5449,7 @@ export class VfxSystem {
         case 'brush_thunder': {
           const gy = this.getGroundHeight(x, z);
           // Jagged golden-indigo sumi-e lightning bolt + Edo paper-cutout blast + comic starburst + Ofuda + ドゴォン!!
+          this.spawnScorchDecal(x, z, 2.8, 0);
           this.spawnLightningBolt(x, gy, z);
           this.spawnEdoExplosion(x, gy + 1.25, z, 1.85, 0xd4e2ff, 0x1e2842, 3);
           this.spawnEnsoRing(x, gy + 0.14, z, 0x1a223d, 0.6, 8.2, 0.75, -2.4);
@@ -5091,6 +5665,22 @@ export class VfxSystem {
     }
   }
 
+  private trySpawnHealFloat(x: number, y: number, z: number, entityId?: number): void {
+    const key =
+      entityId !== undefined
+        ? `id:${entityId}`
+        : `pos:${Math.round(x * 0.5)},${Math.round(z * 0.5)}`;
+    const last = this.healFloatThrottle.get(key);
+    if (last !== undefined && this.vfxElapsedTime - last < 0.45) {
+      return;
+    }
+    if (this.healFloatThrottle.size > 128) {
+      this.healFloatThrottle.clear();
+    }
+    this.healFloatThrottle.set(key, this.vfxElapsedTime);
+    this.spawnFloatingNumber(x, y + 1.45, z, '+HP', '#5ff2a8', 0.94);
+  }
+
   private emitBuildingFires(
     dt: number,
     buildings: BuildingEntity[],
@@ -5100,60 +5690,106 @@ export class VfxSystem {
     if (this.burnAccum < 0.09) return;
     this.burnAccum %= 0.09;
 
-    for (let i = 0; i < buildings.length; i++) {
-      const b = buildings[i]!;
+    const len = buildings.length;
+    if (len === 0) return;
+
+    const startIdx = this.buildingFireCursor % len;
+    let emittedBuildings = 0;
+    let scanned = 0;
+
+    for (; scanned < len && emittedBuildings < 6; scanned++) {
+      const b = buildings[(startIdx + scanned) % len]!;
+      if (b.hp <= 0) continue;
+
       const isDemonBurn = Boolean(b.demonBurning);
-      if (b.hp <= 0 || (!isDemonBurn && (!b.isConstructed || b.hp >= b.maxHp * 0.65))) continue;
+      const hpRatio = b.maxHp > 0 ? b.hp / b.maxHp : 1;
+
+      // Healthy (> 60% HP and not demonBurning): zero damage VFX
+      if (!isDemonBurn && (!b.isConstructed || hpRatio > 0.6)) continue;
       if (isPosVisible && !isPosVisible(b.x, b.z)) continue;
 
-      const damageSeverity = isDemonBurn ? 1.0 : 1 - b.hp / (b.maxHp * 0.65);
-      const spread = Math.max(0.8, b.radius * (isDemonBurn ? 0.78 : 0.55));
-      const count = isDemonBurn ? 3 : damageSeverity > 0.55 ? 2 : 1;
+      emittedBuildings++;
 
-      for (let k = 0; k < count; k++) {
-        const fx = b.x + (Math.random() - 0.5) * spread * 2;
-        const fz = b.z + (Math.random() - 0.5) * spread * 2;
-        const fy = b.y + 0.65 + Math.random() * 1.15;
+      const isStage2 = isDemonBurn || hpRatio <= 0.3;
+      const spread = Math.max(0.8, b.radius * (isDemonBurn ? 0.78 : isStage2 ? 0.62 : 0.48));
 
-        // Edo Woodblock Curled Paper Flame Tongue + realistic amber sparks + Hokusai paper smoke plume
-        this.spawnEdoFirePlume(
-          fx,
-          fy - 0.15,
-          fz,
-          (isDemonBurn ? 1.15 : 0.78) + damageSeverity * 0.65,
-          isDemonBurn ? 0xff4020 : 0xffffff,
-          false,
-        );
+      if (!isStage2) {
+        // Stage 1 (30% < hpRatio <= 60%): Rising dark sumi-ink smoke plumes ONLY (0x5c544f -> 0x35302d)
+        const smokeCount = hpRatio <= 0.45 ? 2 : 1;
+        for (let k = 0; k < smokeCount; k++) {
+          const fx = b.x + (Math.random() - 0.5) * spread * 2;
+          const fz = b.z + (Math.random() - 0.5) * spread * 2;
+          const fy = b.y + 0.85 + Math.random() * 0.95;
+          const smokeColor = Math.random() < 0.5 ? 0x5c544f : 0x35302d;
+          this.spawnPaperCloud(
+            fx + (Math.random() - 0.5) * 0.28,
+            fy,
+            fz + (Math.random() - 0.5) * 0.28,
+            (Math.random() - 0.5) * 0.55,
+            1.8 + Math.random() * 0.6,
+            (Math.random() - 0.5) * 0.55,
+            1.35,
+            0.46,
+            1.36,
+            smokeColor,
+          );
+        }
+      } else {
+        // Stage 2 (hpRatio <= 30% or demonBurning): Dense black ink smoke + Edo flame tongues + glowing ember sparks
+        const damageSeverity = isDemonBurn ? 1.0 : Math.min(1, 1 - hpRatio / 0.3);
+        const count = isDemonBurn ? 3 : 2;
+        for (let k = 0; k < count; k++) {
+          const fx = b.x + (Math.random() - 0.5) * spread * 2;
+          const fz = b.z + (Math.random() - 0.5) * spread * 2;
+          const fy = b.y + 0.65 + Math.random() * 1.15;
 
-        this.spawnParticle(
-          fx,
-          fy,
-          fz,
-          (Math.random() - 0.5) * 0.5,
-          1.9 + Math.random() * 1.5,
-          (Math.random() - 0.5) * 0.5,
-          0.45 + Math.random() * 0.25,
-          0.26 + damageSeverity * 0.2,
-          0.03,
-          -0.65,
-          1.0,
-          isDemonBurn ? (Math.random() > 0.4 ? 0xff3b18 : 0xffaa28) : Math.random() > 0.4 ? 0xff7b1c : 0xffcc33,
-        );
+          this.spawnEdoFirePlume(
+            fx,
+            fy - 0.15,
+            fz,
+            (isDemonBurn ? 1.15 : 0.85) + damageSeverity * 0.55,
+            isDemonBurn ? 0xff4020 : 0xffffff,
+            false,
+          );
 
-        this.spawnPaperCloud(
-          fx + (Math.random() - 0.5) * 0.3,
-          fy + 0.75,
-          fz + (Math.random() - 0.5) * 0.3,
-          (Math.random() - 0.5) * 0.65,
-          2.0 + Math.random() * 0.9,
-          (Math.random() - 0.5) * 0.65,
-          1.3 + Math.random() * 0.4,
-          0.48,
-          isDemonBurn ? 1.75 : 1.42,
-          isDemonBurn ? 0x221818 : damageSeverity > 0.5 ? 0x3b322e : 0x786a62,
-        );
+          this.spawnParticle(
+            fx,
+            fy,
+            fz,
+            (Math.random() - 0.5) * 0.5,
+            1.9 + Math.random() * 1.5,
+            (Math.random() - 0.5) * 0.5,
+            0.45 + Math.random() * 0.25,
+            0.26 + damageSeverity * 0.2,
+            0.03,
+            -0.65,
+            1.0,
+            isDemonBurn
+              ? Math.random() > 0.4
+                ? 0xff3b18
+                : 0xffaa28
+              : Math.random() > 0.4
+                ? 0xff7b1c
+                : 0xffcc33,
+          );
+
+          this.spawnPaperCloud(
+            fx + (Math.random() - 0.5) * 0.3,
+            fy + 0.75,
+            fz + (Math.random() - 0.5) * 0.3,
+            (Math.random() - 0.5) * 0.65,
+            2.0 + Math.random() * 0.9,
+            (Math.random() - 0.5) * 0.65,
+            1.35 + Math.random() * 0.35,
+            0.52,
+            isDemonBurn ? 1.78 : 1.52,
+            isDemonBurn ? 0x221818 : Math.random() < 0.6 ? 0x35302d : 0x26211f,
+          );
+        }
       }
     }
+
+    this.buildingFireCursor = (startIdx + scanned) % len;
   }
 
   private burstSakuraPetals(
@@ -6515,6 +7151,117 @@ export class VfxSystem {
     }
   }
 
+  private updateFloatNumbers(dt: number): void {
+    for (let i = 0; i < MAX_FLOAT_NUMBERS; i++) {
+      const slot = this.floatNumberPool[i]!;
+      if (!slot.active) continue;
+
+      slot.age += dt;
+      if (slot.age >= slot.life) {
+        slot.active = false;
+        slot.sprite.visible = false;
+        continue;
+      }
+
+      // Ease-Out-Back pop-in (0..0.11s)
+      const popT = Math.min(1, slot.age / 0.11);
+      let popScale = 1.0;
+      if (popT < 1) {
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        const u = popT - 1;
+        popScale = Math.max(0.05, 1 + c3 * u * u * u + c1 * u * u);
+      }
+
+      // Ballistic upward float (vy0 = 2.4, gravity = -2.6)
+      slot.vy += -2.6 * dt;
+      slot.sprite.position.y += slot.vy * dt;
+      slot.sprite.scale.set(slot.baseWidth * popScale, slot.baseHeight * popScale, 1);
+
+      // Quadratic alpha fade after 55% life
+      const t = slot.age / slot.life;
+      if (t > 0.55) {
+        const fadeT = (t - 0.55) / 0.45;
+        slot.mat.opacity = Math.max(0, 1 - fadeT * fadeT);
+      } else {
+        slot.mat.opacity = 1.0;
+      }
+    }
+  }
+
+  private updateScorchDecals(dt: number): void {
+    for (let i = 0; i < MAX_SCORCH_DECALS; i++) {
+      const d = this.scorchDecals[i]!;
+      if (!d.active) continue;
+
+      d.age += dt;
+      if (d.age >= d.life) {
+        d.active = false;
+        d.mesh.visible = false;
+        continue;
+      }
+
+      // Hold 0.85 opacity for 8s, fade smoothly over remaining 6s
+      if (d.age <= 8.0) {
+        d.mat.opacity = 0.85;
+      } else {
+        const fadeT = (d.age - 8.0) / 6.0;
+        d.mat.opacity = Math.max(0, 0.85 * (1 - fadeT));
+      }
+    }
+  }
+
+  private updateCommandMarkers(dt: number): void {
+    for (let i = 0; i < MAX_COMMAND_MARKERS; i++) {
+      const m = this.commandMarkers[i]!;
+      if (!m.active) continue;
+
+      m.age += dt;
+      if (m.age >= m.life) {
+        m.active = false;
+        m.group.visible = false;
+        continue;
+      }
+
+      const t = m.age / m.life;
+      const easeOut = 1 - (1 - t) * (1 - t);
+      const alpha = Math.max(0, (1 - t * t) * 0.96);
+
+      if (m.kind === 'move') {
+        m.outerRing.scale.setScalar(1.45 - 1.12 * easeOut);
+        m.innerRing.scale.setScalar(0.95 - 0.72 * easeOut);
+        const dropT = Math.min(1, t * 1.45);
+        const dropEase = dropT * dropT;
+        m.chevronMesh.position.y =
+          0.92 * (1 - dropEase) + 0.14 + Math.sin(t * Math.PI * 2.5) * 0.06 * (1 - t);
+        m.chevronMesh.rotation.y += dt * 3.2;
+        m.outerMat.opacity = alpha;
+        m.innerMat.opacity = alpha * 0.85;
+        m.accentMat.opacity = alpha;
+      } else if (m.kind === 'attack') {
+        m.outerRing.scale.setScalar(0.38 + 1.38 * easeOut);
+        m.innerRing.scale.setScalar(0.24 + 1.05 * easeOut);
+        const pulse =
+          t < 0.25
+            ? 1.38 - (t / 0.25) * 0.48
+            : 0.9 + Math.sin(((t - 0.25) / 0.75) * Math.PI) * 0.24;
+        m.crosshairMesh.scale.setScalar(pulse);
+        m.outerMat.opacity = alpha;
+        m.innerMat.opacity = alpha * 0.85;
+        m.accentMat.opacity = Math.max(0, (1 - t) * 0.98);
+      } else {
+        m.outerRing.scale.setScalar(0.4 + 1.18 * easeOut);
+        m.outerRing.position.y = 0.26 * easeOut;
+        const pulseT = (t * 2) % 1;
+        const pulseEase = 1 - (1 - pulseT) * (1 - pulseT);
+        m.innerRing.scale.setScalar(0.24 + 0.95 * pulseEase);
+        m.innerRing.position.y = 0.04 + 0.62 * easeOut;
+        m.outerMat.opacity = alpha;
+        m.innerMat.opacity = (1 - pulseT * 0.65) * alpha;
+      }
+    }
+  }
+
   private syncOndekoSoulDrains(
     dt: number,
     units: UnitEntity[],
@@ -6937,6 +7684,20 @@ export class VfxSystem {
       o.active = false;
       o.sprite.visible = false;
     }
+    for (const fn of this.floatNumberPool) {
+      fn.active = false;
+      fn.sprite.visible = false;
+    }
+    for (const sd of this.scorchDecals) {
+      sd.active = false;
+      sd.mesh.visible = false;
+    }
+    for (const cm of this.commandMarkers) {
+      cm.active = false;
+      cm.group.visible = false;
+    }
+    this.healFloatThrottle.clear();
+    this.buildingFireCursor = 0;
 
     for (const vis of this.projectiles.values()) {
       this.projectileGroup.remove(vis.root);
@@ -7590,6 +8351,31 @@ export class VfxSystem {
     for (const tex of Object.values(this.onomatopoeiaTextures)) {
       tex.dispose();
     }
+
+    for (const fn of this.floatNumberPool) {
+      fn.mat.dispose();
+    }
+    for (const tex of this.floatTexCache.values()) {
+      tex.dispose();
+    }
+    this.floatTexCache.clear();
+
+    for (const sd of this.scorchDecals) {
+      sd.mat.dispose();
+    }
+    this.scorchDecalGeo.dispose();
+    this.scorchTextures[0].dispose();
+    this.scorchTextures[1].dispose();
+
+    for (const cm of this.commandMarkers) {
+      cm.outerMat.dispose();
+      cm.innerMat.dispose();
+      cm.accentMat.dispose();
+    }
+    this.cmdOuterRingGeo.dispose();
+    this.cmdInnerRingGeo.dispose();
+    this.cmdChevronGeo.dispose();
+    this.cmdCrosshairGeo.dispose();
 
     this.arrowMergedGeo.dispose();
     this.arrowMergedMat.dispose();

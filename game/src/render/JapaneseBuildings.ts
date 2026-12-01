@@ -22,8 +22,8 @@ export class JapaneseBuildings {
     const parts = new Map<string, THREE.BufferGeometry[]>();
     const isDemonBarracks = kind === 'demon_barracks';
     const colors: Record<string, number> = isDemonBarracks
-      ? { plaster: 0x3b1214, wood: 0x1b1216, roof: 0x240b0e, trim: 0xd9301c, stone: 0x2d2428, field: 0x9a8b50, banner: 0xb81d18 }
-      : { plaster: 0xe9dbbc, wood: 0x45302a, roof: 0x3c5053, trim: 0x8d382f, stone: 0x847c6b, field: 0x9a8b50, banner: team === 1 ? 0xa4392f : 0x426882 };
+      ? { plaster: 0x3b1214, wood: 0x1b1216, roof: 0x240b0e, trim: 0xd9301c, stone: 0x2d2428, field: 0x3e7d6e, banner: 0xb81d18 }
+      : { plaster: 0xe9dbbc, wood: 0x45302a, roof: 0x3c5053, trim: 0x8d382f, stone: 0x847c6b, field: 0x3e7d6e, banner: team === 1 ? 0xa4392f : 0x426882 };
     const add = (key: string, geo: THREE.BufferGeometry, x: number, y: number, z: number, ry = 0) => {
       geo.rotateY(ry); geo.translate(x, y, z);
       const list = parts.get(key) ?? []; list.push(geo); parts.set(key, list);
@@ -105,7 +105,14 @@ export class JapaneseBuildings {
       const merged = mergeGeometries(list, false);
       for (const geo of list) geo.dispose();
       if (!merged) continue;
-      const mat = new THREE.MeshStandardMaterial({ color: colors[key], roughness: .88, side: THREE.DoubleSide });
+      const isPaddyWater = key === 'field';
+      const mat = new THREE.MeshStandardMaterial({
+        color: colors[key],
+        roughness: isPaddyWater ? 0.18 : 0.88,
+        metalness: isPaddyWater ? 0.14 : 0.0,
+        envMapIntensity: isPaddyWater ? 1.45 : 1.0,
+        side: THREE.DoubleSide,
+      });
       this.resources.push(merged, mat);
       const mesh = new THREE.Mesh(merged, mat); mesh.castShadow = true; mesh.receiveShadow = true; root.add(mesh);
     }

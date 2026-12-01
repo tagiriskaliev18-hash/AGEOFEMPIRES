@@ -1,6 +1,6 @@
 import { BUILDINGS } from '../data/buildings.ts';
 import type { BuildingEntity, ResourceNode, UnitEntity, Vec2 } from '../data/types.ts';
-import type { MapData } from './mapGen.ts';
+import { MAP_HALF, type MapData } from './mapGen.ts';
 
 export type NavCellState = 0 | 1 | 2; // 0 = free, 1 = static blocked, 2 = building/resource blocked
 
@@ -11,6 +11,220 @@ const DIR_X = [1, -1, 0, 0, 1, 1, -1, -1];
 const DIR_Z = [0, 0, 1, -1, 1, -1, 1, -1];
 const DIR_COST = [1, 1, 1, 1, SQRT2, SQRT2, SQRT2, SQRT2];
 
+const SH_FLAG_STAND_GROUND = 1 << 0;
+const SH_FLAG_ATTACKING = 1 << 1;
+const SH_FLAG_IDLE_OR_GATHER = 1 << 2;
+const SH_FLAG_MOVING = 1 << 3;
+
+/**
+ * Zero-GC flat typed-array spatial hash grid for O(1) unit proximity queries.
+ */
+export class SpatialHashGrid {
+  public readonly cellSize: number;
+  public readonly invCellSize: number;
+  public readonly halfWorld: number;
+  public readonly gridCols: number;
+  public readonly head: Int32Array;
+
+  public next: Int32Array;
+  public entityIds: Int32Array;
+  public posX: Float32Array;
+  public posZ: Float32Array;
+  public radii: Float32Array;
+  public teams: Int32Array;
+  public flags: Int32Array;
+
+  private capacity: number;
+
+  constructor(cellSize = 6.0, halfWorld = MAP_HALF, initialCapacity = 1024) {
+    this.cellSize = cellSize;
+    this.invCellSize = 1.0 / cellSize;
+    this.halfWorld = halfWorld;
+    this.gridCols = Math.max(1, Math.ceil((halfWorld * 2) / cellSize));
+    this.head = new Int32Array(this.gridCols * this.gridCols);
+    this.head.fill(-1);
+
+    this.capacity = Math.max(64, initialCapacity);
+    this.next = new Int32Array(this.capacity);
+    this.entityIds = new Int32Array(this.capacity);
+    this.posX = new Float32Array(this.capacity);
+    this.posZ = new Float32Array(this.capacity);
+    this.radii = new Float32Array(this.capacity);
+    this.teams = new Int32Array(this.capacity);
+    this.flags = new Int32Array(this.capacity);
+  }
+
+  private ensureCapacity(needed: number): void {
+    if (needed <= this.capacity) return;
+    let nextCap = this.capacity;
+    while (nextCap < needed) nextCap *= 2;
+    this.capacity = nextCap;
+    this.next = new Int32Array(nextCap);
+    this.entityIds = new Int32Array(nextCap);
+    this.posX = new Float32Array(nextCap);
+    this.posZ = new Float32Array(nextCap);
+    this.radii = new Float32Array(nextCap);
+    this.teams = new Int32Array(nextCap);
+    this.flags = new Int32Array(nextCap);
+  }
+
+  /**
+   * O(N) rebuild once per simulation tick with zero allocations.
+   */
+  public clearAndInsert(units: readonly UnitEntity[]): void {
+    this.head.fill(-1);
+    const len = units.length;
+    if (len === 0) return;
+    this.ensureCapacity(len);
+
+    const cols = this.gridCols;
+    const maxCol = cols - 1;
+    const half = this.halfWorld;
+    const inv = this.invCellSize;
+
+    for (let i = 0; i < len; i++) {
+      const u = units[i]!;
+      if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+
+      this.entityIds[i] = u.id;
+      this.posX[i] = u.x;
+      this.posZ[i] = u.z;
+      this.radii[i] = u.radius;
+      this.teams[i] = u.team;
+
+      let f = 0;
+      if (u.stance === 'stand_ground') f |= SH_FLAG_STAND_GROUND;
+      if (u.pendingAttackTimer !== undefined) f |= SH_FLAG_ATTACKING;
+      const ok = u.order.kind;
+      if (
+        ok === 'idle' ||
+        ok === 'gather' ||
+        ok === 'return_resource' ||
+        ok === 'build' ||
+        ok === 'repair'
+      ) {
+        f |= SH_FLAG_IDLE_OR_GATHER;
+      }
+      if (u.vx * u.vx + u.vz * u.vz > 0.01 || u.waypoints.length > 0) {
+        f |= SH_FLAG_MOVING;
+      }
+      this.flags[i] = f;
+
+      let cx = Math.floor((u.x + half) * inv);
+      let cz = Math.floor((u.z + half) * inv);
+      if (cx < 0) cx = 0;
+      else if (cx > maxCol) cx = maxCol;
+      if (cz < 0) cz = 0;
+      else if (cz > maxCol) cz = maxCol;
+
+      const cell = cz * cols + cx;
+      this.next[i] = this.head[cell]!;
+      this.head[cell] = i;
+    }
+  }
+
+  /**
+   * O(1) bounding-cell lookup with squared-distance early exit.
+   */
+  public queryRadius(
+    px: number,
+    pz: number,
+    radius: number,
+    visitor: (unitIdx: number, distSq: number) => void
+  ): void {
+    const cols = this.gridCols;
+    const maxCol = cols - 1;
+    const half = this.halfWorld;
+    const inv = this.invCellSize;
+
+    const rawMinCx = Math.floor((px - radius + half) * inv);
+    const rawMaxCx = Math.floor((px + radius + half) * inv);
+    const rawMinCz = Math.floor((pz - radius + half) * inv);
+    const rawMaxCz = Math.floor((pz + radius + half) * inv);
+
+    if (rawMaxCx < 0 || rawMinCx > maxCol || rawMaxCz < 0 || rawMinCz > maxCol) {
+      return;
+    }
+
+    const minCx = rawMinCx < 0 ? 0 : rawMinCx;
+    const maxCx = rawMaxCx > maxCol ? maxCol : rawMaxCx;
+    const minCz = rawMinCz < 0 ? 0 : rawMinCz;
+    const maxCz = rawMaxCz > maxCol ? maxCol : rawMaxCz;
+    const rSq = radius * radius;
+
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      const rowOffset = cz * cols;
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        let idx = this.head[rowOffset + cx]!;
+        while (idx !== -1) {
+          const dx = this.posX[idx]! - px;
+          const dz = this.posZ[idx]! - pz;
+          const distSq = dx * dx + dz * dz;
+          if (distSq <= rSq) {
+            visitor(idx, distSq);
+          }
+          idx = this.next[idx]!;
+        }
+      }
+    }
+  }
+
+  /**
+   * Zero-GC nearest-match lookup within maxRadius.
+   */
+  public findNearestMatching(
+    px: number,
+    pz: number,
+    maxRadius: number,
+    units: readonly UnitEntity[],
+    predicate: (u: UnitEntity) => boolean
+  ): UnitEntity | null {
+    const cols = this.gridCols;
+    const maxCol = cols - 1;
+    const half = this.halfWorld;
+    const inv = this.invCellSize;
+
+    const rawMinCx = Math.floor((px - maxRadius + half) * inv);
+    const rawMaxCx = Math.floor((px + maxRadius + half) * inv);
+    const rawMinCz = Math.floor((pz - maxRadius + half) * inv);
+    const rawMaxCz = Math.floor((pz + maxRadius + half) * inv);
+
+    if (rawMaxCx < 0 || rawMinCx > maxCol || rawMaxCz < 0 || rawMinCz > maxCol) {
+      return null;
+    }
+
+    const minCx = rawMinCx < 0 ? 0 : rawMinCx;
+    const maxCx = rawMaxCx > maxCol ? maxCol : rawMaxCx;
+    const minCz = rawMinCz < 0 ? 0 : rawMinCz;
+    const maxCz = rawMaxCz > maxCol ? maxCol : rawMaxCz;
+
+    let bestUnit: UnitEntity | null = null;
+    let bestDistSq = maxRadius * maxRadius;
+
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      const rowOffset = cz * cols;
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        let idx = this.head[rowOffset + cx]!;
+        while (idx !== -1) {
+          const dx = this.posX[idx]! - px;
+          const dz = this.posZ[idx]! - pz;
+          const distSq = dx * dx + dz * dz;
+          if (distSq <= bestDistSq) {
+            const u = units[idx];
+            if (u && u.hp > 0 && u.garrisonedInId === null && predicate(u)) {
+              bestDistSq = distSq;
+              bestUnit = u;
+            }
+          }
+          idx = this.next[idx]!;
+        }
+      }
+    }
+
+    return bestUnit;
+  }
+}
+
 export class NavGrid {
   public readonly gridSize: number;
   public readonly cellSize: number;
@@ -19,7 +233,7 @@ export class NavGrid {
   public readonly grid: Uint8Array;
   private readonly map: MapData;
 
-  // Pre-allocated A* scratch buffers
+  // Pre-allocated A* & connected-region scratch buffers
   private readonly totalCells: number;
   private readonly gScore: Float32Array;
   private readonly parent: Int32Array;
@@ -28,6 +242,11 @@ export class NavGrid {
   private readonly heapIdx: Int32Array;
   private readonly heapF: Float32Array;
   private readonly heapPos: Int32Array;
+  private readonly traceCx: Int32Array;
+  private readonly traceCz: Int32Array;
+  private readonly bfsQueue: Int32Array;
+  private regionId: Uint16Array;
+  private regionsDirty = false;
   private heapSize = 0;
   private stampId = 1;
 
@@ -53,6 +272,12 @@ export class NavGrid {
     this.heapIdx = new Int32Array(this.totalCells);
     this.heapF = new Float32Array(this.totalCells);
     this.heapPos = new Int32Array(this.totalCells);
+    this.traceCx = new Int32Array(this.totalCells);
+    this.traceCz = new Int32Array(this.totalCells);
+    this.bfsQueue = new Int32Array(this.totalCells);
+    this.regionId = new Uint16Array(this.totalCells);
+
+    this.rebuildRegions();
   }
 
   public isCellWalkable(cx: number, cz: number): boolean {
@@ -90,6 +315,68 @@ export class NavGrid {
         }
       }
     }
+    this.regionsDirty = true;
+  }
+
+  /**
+   * 4-connected BFS flood-fill over walkable tiles.
+   * Exact A* reachability (since diagonal corner-cutting is forbidden) equals 4-connected components.
+   */
+  private rebuildRegions(): void {
+    this.regionId.fill(0);
+    const gs = this.gridSize;
+    const total = this.totalCells;
+    const grid = this.grid;
+    const regionId = this.regionId;
+    const queue = this.bfsQueue;
+    let curRegion = 0;
+
+    for (let i = 0; i < total; i++) {
+      if (grid[i] !== 0 || regionId[i] !== 0) continue;
+      if (curRegion < 65535) curRegion++;
+      regionId[i] = curRegion;
+
+      let head = 0;
+      let tail = 0;
+      queue[tail++] = i;
+
+      while (head < tail) {
+        const idx = queue[head++]!;
+        const cx = idx % gs;
+        const cz = (idx / gs) | 0;
+
+        if (cx + 1 < gs) {
+          const n = idx + 1;
+          if (grid[n] === 0 && regionId[n] === 0) {
+            regionId[n] = curRegion;
+            queue[tail++] = n;
+          }
+        }
+        if (cx > 0) {
+          const n = idx - 1;
+          if (grid[n] === 0 && regionId[n] === 0) {
+            regionId[n] = curRegion;
+            queue[tail++] = n;
+          }
+        }
+        if (cz + 1 < gs) {
+          const n = idx + gs;
+          if (grid[n] === 0 && regionId[n] === 0) {
+            regionId[n] = curRegion;
+            queue[tail++] = n;
+          }
+        }
+        if (cz > 0) {
+          const n = idx - gs;
+          if (grid[n] === 0 && regionId[n] === 0) {
+            regionId[n] = curRegion;
+            queue[tail++] = n;
+          }
+        }
+      }
+    }
+
+    this.regionsDirty = false;
   }
 
   public rebuildObstacles(buildings: BuildingEntity[], resources: ResourceNode[]): void {
@@ -121,6 +408,8 @@ export class NavGrid {
       const blockRadius = Math.max(0.65, r.radius * 0.78);
       this.markCircle(r.x, r.z, blockRadius, true);
     }
+
+    this.rebuildRegions();
   }
 
   public findNearestWalkableCell(cx: number, cz: number, maxRadius = 14): { cx: number; cz: number } | null {
@@ -266,8 +555,62 @@ export class NavGrid {
   }
 
   /**
-   * Binary-Heap A* with octile heuristic, no diagonal corner cutting,
-   * nearest-walkable fallback, and collinear + LOS waypoint pruning.
+   * Direct O(1) boundary approach raymarch within startRegion when goal lies in a disconnected region.
+   */
+  private findBoundaryApproachPoint(
+    startCx: number,
+    startCz: number,
+    goalCx: number,
+    goalCz: number,
+    startRegion: number
+  ): Vec2 {
+    const gs = this.gridSize;
+    let x = startCx;
+    let z = startCz;
+    let lastValidCx = startCx;
+    let lastValidCz = startCz;
+    const dx = Math.abs(goalCx - startCx);
+    const dz = Math.abs(goalCz - startCz);
+    const sx = startCx < goalCx ? 1 : -1;
+    const sz = startCz < goalCz ? 1 : -1;
+    let err = dx - dz;
+
+    while (x !== goalCx || z !== goalCz) {
+      const e2 = 2 * err;
+      let steppedX = false;
+      let steppedZ = false;
+      const prevX = x;
+      const prevZ = z;
+      if (e2 > -dz) {
+        err -= dz;
+        x += sx;
+        steppedX = true;
+      }
+      if (e2 < dx) {
+        err += dx;
+        z += sz;
+        steppedZ = true;
+      }
+      if (x < 0 || z < 0 || x >= gs || z >= gs) break;
+      if (steppedX && steppedZ) {
+        if (this.grid[prevZ * gs + x] !== 0 || this.grid[z * gs + prevX] !== 0) {
+          break;
+        }
+      }
+      const idx = z * gs + x;
+      if (this.grid[idx] !== 0 || this.regionId[idx] !== startRegion) {
+        break;
+      }
+      lastValidCx = x;
+      lastValidCz = z;
+    }
+
+    return this.map.cellToWorld(lastValidCx, lastValidCz);
+  }
+
+  /**
+   * Binary-Heap A* with octile heuristic, O(1) disconnected-region bailout,
+   * zero-GC trace buffers, no diagonal corner cutting, and collinear + LOS waypoint pruning.
    */
   public findPath(
     startX: number,
@@ -276,6 +619,10 @@ export class NavGrid {
     goalZ: number,
     maxExpansions = 8000
   ): Vec2[] {
+    if (this.regionsDirty) {
+      this.rebuildRegions();
+    }
+
     const rawStart = this.map.worldToCell(startX, startZ);
     const rawGoal = this.map.worldToCell(goalX, goalZ);
 
@@ -290,6 +637,25 @@ export class NavGrid {
         ? { x: goalX, z: goalZ }
         : this.map.cellToWorld(goalCell.cx, goalCell.cz);
       return [worldEnd];
+    }
+
+    const gs = this.gridSize;
+    const startIdx = startCell.cz * gs + startCell.cx;
+    const goalIdx = goalCell.cz * gs + goalCell.cx;
+
+    // O(1) connected-component check: bail out immediately for unreachable islands / walled-off pockets
+    const startRegion = this.regionId[startIdx]!;
+    const goalRegion = this.regionId[goalIdx]!;
+    if (startRegion !== 0 && goalRegion !== 0 && startRegion !== goalRegion) {
+      return [
+        this.findBoundaryApproachPoint(
+          startCell.cx,
+          startCell.cz,
+          goalCell.cx,
+          goalCell.cz,
+          startRegion
+        ),
+      ];
     }
 
     // Fast straight-line check
@@ -308,10 +674,6 @@ export class NavGrid {
     }
     const stamp = this.stampId;
     this.heapSize = 0;
-
-    const gs = this.gridSize;
-    const startIdx = startCell.cz * gs + startCell.cx;
-    const goalIdx = goalCell.cz * gs + goalCell.cx;
 
     const hStart = this.octile(startCell.cx, startCell.cz, goalCell.cx, goalCell.cz);
     this.gScore[startIdx] = 0;
@@ -379,58 +741,79 @@ export class NavGrid {
     }
 
     const endIdx = found ? goalIdx : bestClosestIdx;
-    const cellPath: Array<{ cx: number; cz: number }> = [];
+    const traceCx = this.traceCx;
+    const traceCz = this.traceCz;
+    let traceLen = 0;
     let trace = endIdx;
     while (trace !== -1 && trace !== startIdx) {
-      cellPath.push({ cx: trace % gs, cz: (trace / gs) | 0 });
+      traceCx[traceLen] = trace % gs;
+      traceCz[traceLen] = (trace / gs) | 0;
+      traceLen++;
       trace = this.parent[trace]!;
     }
-    cellPath.reverse();
 
-    if (cellPath.length === 0) {
+    if (traceLen === 0) {
       return [this.map.cellToWorld(goalCell.cx, goalCell.cz)];
     }
 
-    // 1. Collinear waypoint pruning
-    const pruned: Array<{ cx: number; cz: number }> = [];
+    // Reverse trace buffers in-place
+    for (let lo = 0, hi = traceLen - 1; lo < hi; lo++, hi--) {
+      const tx = traceCx[lo]!;
+      const tz = traceCz[lo]!;
+      traceCx[lo] = traceCx[hi]!;
+      traceCz[lo] = traceCz[hi]!;
+      traceCx[hi] = tx;
+      traceCz[hi] = tz;
+    }
+
+    // 1. In-place collinear waypoint pruning
+    let prunedLen = 0;
     let prevDx = 999;
     let prevDz = 999;
-    let prevCell = startCell;
+    let prevCx = startCell.cx;
+    let prevCz = startCell.cz;
 
-    for (let i = 0; i < cellPath.length; i++) {
-      const c = cellPath[i]!;
-      const dx = c.cx - prevCell.cx;
-      const dz = c.cz - prevCell.cz;
-      if (dx === prevDx && dz === prevDz && pruned.length > 0) {
-        pruned[pruned.length - 1] = c;
+    for (let k = 0; k < traceLen; k++) {
+      const cx = traceCx[k]!;
+      const cz = traceCz[k]!;
+      const dx = cx - prevCx;
+      const dz = cz - prevCz;
+      if (dx === prevDx && dz === prevDz && prunedLen > 0) {
+        traceCx[prunedLen - 1] = cx;
+        traceCz[prunedLen - 1] = cz;
       } else {
-        pruned.push(c);
+        traceCx[prunedLen] = cx;
+        traceCz[prunedLen] = cz;
+        prunedLen++;
         prevDx = dx;
         prevDz = dz;
       }
-      prevCell = c;
+      prevCx = cx;
+      prevCz = cz;
     }
 
-    // 2. Line-of-sight string pulling for smooth natural paths
-    const smoothed: Array<{ cx: number; cz: number }> = [];
-    let anchor = startCell;
+    // 2. Line-of-sight string pulling directly into final waypoints array
+    const waypoints: Vec2[] = [];
+    let anchorCx = startCell.cx;
+    let anchorCz = startCell.cz;
     let i = 0;
-    while (i < pruned.length) {
+    while (i < prunedLen) {
       let furthest = i;
-      const maxLookahead = Math.min(pruned.length - 1, i + 28);
+      const maxLookahead = Math.min(prunedLen - 1, i + 28);
       for (let j = maxLookahead; j > i; j--) {
-        if (this.hasGridLineOfSight(anchor.cx, anchor.cz, pruned[j]!.cx, pruned[j]!.cz)) {
+        if (this.hasGridLineOfSight(anchorCx, anchorCz, traceCx[j]!, traceCz[j]!)) {
           furthest = j;
           break;
         }
       }
-      const nextPt = pruned[furthest]!;
-      smoothed.push(nextPt);
-      anchor = nextPt;
+      const nextCx = traceCx[furthest]!;
+      const nextCz = traceCz[furthest]!;
+      waypoints.push(this.map.cellToWorld(nextCx, nextCz));
+      anchorCx = nextCx;
+      anchorCz = nextCz;
       i = furthest + 1;
     }
 
-    const waypoints: Vec2[] = smoothed.map((c) => this.map.cellToWorld(c.cx, c.cz));
     if (found && this.isWorldWalkable(goalX, goalZ) && waypoints.length > 0) {
       waypoints[waypoints.length - 1] = { x: goalX, z: goalZ };
     }
@@ -445,41 +828,232 @@ export class NavGrid {
 }
 
 /**
- * Smooth steering separation helper so units fan out organically in battle
- * and while marching instead of stacking on a single point.
+ * SC2-style asymmetric steering separation with optional O(1) SpatialHashGrid lookup
+ * and deterministic committed tangential side-pass to prevent corridor deadlocks and jitter.
  */
 export function computeSeparationVelocity(
   unit: UnitEntity,
-  allUnits: UnitEntity[],
-  separationStrength = 2.6
+  allUnits: readonly UnitEntity[],
+  separationStrength = 2.6,
+  spatialGrid?: SpatialHashGrid
 ): Vec2 {
   let sx = 0;
   let sz = 0;
   let count = 0;
-  const minComfortFactor = 2.15;
 
-  for (let i = 0; i < allUnits.length; i++) {
-    const other = allUnits[i]!;
-    if (other.id === unit.id || other.hp <= 0 || other.garrisonedInId !== null) continue;
+  // Ego travel direction for committed tangential side-pass
+  let dirX = 0;
+  let dirZ = 0;
+  let hasDir = false;
+  if (unit.waypoints.length > 0) {
+    const wp = unit.waypoints[0]!;
+    const wdx = wp.x - unit.x;
+    const wdz = wp.z - unit.z;
+    const wLen = Math.hypot(wdx, wdz);
+    if (wLen > 1e-4) {
+      dirX = wdx / wLen;
+      dirZ = wdz / wLen;
+      hasDir = true;
+    }
+  } else if (unit.vx * unit.vx + unit.vz * unit.vz > 0.01) {
+    const vLen = Math.hypot(unit.vx, unit.vz);
+    if (vLen > 1e-4) {
+      dirX = unit.vx / vLen;
+      dirZ = unit.vz / vLen;
+      hasDir = true;
+    }
+  }
 
-    const dx = unit.x - other.x;
-    const dz = unit.z - other.z;
-    const desiredDist = (unit.radius + other.radius) * minComfortFactor;
+  const unitAnchored = unit.stance === 'stand_ground' || unit.pendingAttackTimer !== undefined;
+  const unitMoving = hasDir || unit.vx * unit.vx + unit.vz * unit.vz > 0.01;
+  const ok = unit.order.kind;
+  const unitIdleOrGather =
+    !unitAnchored &&
+    (ok === 'idle' ||
+      ok === 'gather' ||
+      ok === 'return_resource' ||
+      ok === 'build' ||
+      ok === 'repair');
+
+  const ux = unit.x;
+  const uz = unit.z;
+  const uRadius = unit.radius;
+  const uTeam = unit.team;
+  const uId = unit.id;
+
+  const accumulateNeighbor = (
+    otherId: number,
+    ox: number,
+    oz: number,
+    orad: number,
+    oteam: number,
+    oflags: number
+  ): void => {
+    const dx = ux - ox;
+    const dz = uz - oz;
+    const isFriendly = oteam === uTeam;
+    const combinedRadius = uRadius + orad;
+    const desiredDist = isFriendly ? combinedRadius * 2.15 : combinedRadius * 1.35;
     const distSq = dx * dx + dz * dz;
 
-    if (distSq < desiredDist * desiredDist) {
-      if (distSq < 1e-6) {
-        // Deterministic tie-breaker push when exact overlap occurs
-        const angle = ((unit.id * 2654435761) % 360) * (Math.PI / 180);
-        sx += Math.cos(angle);
-        sz += Math.sin(angle);
-      } else {
-        const dist = Math.sqrt(distSq);
-        const weight = (desiredDist - dist) / desiredDist;
-        sx += (dx / dist) * weight;
-        sz += (dz / dist) * weight;
-      }
+    if (distSq >= desiredDist * desiredDist) return;
+
+    if (distSq < 1e-6) {
+      const angle = ((((uId * 2654435761) >>> 0) % 360) * Math.PI) / 180;
+      sx += Math.cos(angle);
+      sz += Math.sin(angle);
       count++;
+      return;
+    }
+
+    const dist = Math.sqrt(distSq);
+    const nx = dx / dist;
+    const nz = dz / dist;
+    const baseWeight = (desiredDist - dist) / desiredDist;
+
+    const otherAnchored = (oflags & (SH_FLAG_STAND_GROUND | SH_FLAG_ATTACKING)) !== 0;
+    const otherIdleOrGather = !otherAnchored && (oflags & SH_FLAG_IDLE_OR_GATHER) !== 0;
+    const otherMoving = (oflags & SH_FLAG_MOVING) !== 0;
+
+    let radialScale = 1.0;
+    let tanScale = 0.0;
+
+    if (!isFriendly) {
+      // Enemy units: crisp hard separation + tangential slide instead of soft overlap
+      radialScale = dist < combinedRadius ? 1.85 : 1.45;
+      tanScale = 0.75;
+    } else if (unitAnchored && !otherAnchored) {
+      // Stand-ground or actively mid-attack unit resists pushing from moving allies
+      radialScale = 0.25;
+      tanScale = 0.15;
+    } else if (!unitAnchored && otherAnchored) {
+      // Approaching unit steers strongly around friendly stand-ground / attacking unit
+      radialScale = 1.35;
+      tanScale = 1.15;
+    } else if (unitAnchored && otherAnchored) {
+      radialScale = 0.25;
+      tanScale = 0.0;
+    } else if (unitMoving && otherIdleOrGather) {
+      // Gentler obstacle slide past idle/gathering allies so corridors never deadlock
+      radialScale = 0.55;
+      tanScale = 1.25;
+    } else if (unitIdleOrGather && otherMoving) {
+      radialScale = 0.75;
+      tanScale = 0.85;
+    } else {
+      radialScale = 1.0;
+      tanScale = 0.65;
+    }
+
+    if (hasDir && tanScale > 0) {
+      const forwardDot = dirX * -nx + dirZ * -nz;
+      if (forwardDot > 0.15) {
+        const blockFactor = Math.min(1, (forwardDot - 0.15) / 0.65);
+        const perpX = -nz;
+        const perpZ = nx;
+        const dirDotPerp = dirX * perpX + dirZ * perpZ;
+        const sign =
+          Math.abs(dirDotPerp) > 0.08
+            ? dirDotPerp > 0
+              ? 1
+              : -1
+            : ((uId + otherId) & 1) === 0
+              ? 1
+              : -1;
+        const tanMag = baseWeight * tanScale * (0.35 + 0.65 * blockFactor);
+        sx += nx * (baseWeight * radialScale) + sign * perpX * tanMag;
+        sz += nz * (baseWeight * radialScale) + sign * perpZ * tanMag;
+        count++;
+        return;
+      }
+    }
+
+    sx += nx * (baseWeight * radialScale);
+    sz += nz * (baseWeight * radialScale);
+    count++;
+  };
+
+  if (spatialGrid) {
+    const queryR = uRadius * 3.5 + 1.8;
+    const cols = spatialGrid.gridCols;
+    const maxCol = cols - 1;
+    const half = spatialGrid.halfWorld;
+    const inv = spatialGrid.invCellSize;
+
+    const rawMinCx = Math.floor((ux - queryR + half) * inv);
+    const rawMaxCx = Math.floor((ux + queryR + half) * inv);
+    const rawMinCz = Math.floor((uz - queryR + half) * inv);
+    const rawMaxCz = Math.floor((uz + queryR + half) * inv);
+
+    if (rawMaxCx >= 0 && rawMinCx <= maxCol && rawMaxCz >= 0 && rawMinCz <= maxCol) {
+      const minCx = rawMinCx < 0 ? 0 : rawMinCx;
+      const maxCx = rawMaxCx > maxCol ? maxCol : rawMaxCx;
+      const minCz = rawMinCz < 0 ? 0 : rawMinCz;
+      const maxCz = rawMaxCz > maxCol ? maxCol : rawMaxCz;
+      const qRSq = queryR * queryR;
+
+      const head = spatialGrid.head;
+      const next = spatialGrid.next;
+      const entityIds = spatialGrid.entityIds;
+      const posX = spatialGrid.posX;
+      const posZ = spatialGrid.posZ;
+      const radii = spatialGrid.radii;
+      const teams = spatialGrid.teams;
+      const flags = spatialGrid.flags;
+
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const rowOffset = cz * cols;
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          let idx = head[rowOffset + cx]!;
+          while (idx !== -1) {
+            const otherId = entityIds[idx]!;
+            if (otherId !== uId) {
+              const ox = posX[idx]!;
+              const oz = posZ[idx]!;
+              const dx = ux - ox;
+              const dz = uz - oz;
+              if (dx * dx + dz * dz <= qRSq) {
+                const live = allUnits[idx];
+                if (!live || (live.hp > 0 && live.garrisonedInId === null)) {
+                  accumulateNeighbor(
+                    otherId,
+                    ox,
+                    oz,
+                    radii[idx]!,
+                    teams[idx]!,
+                    flags[idx]!
+                  );
+                }
+              }
+            }
+            idx = next[idx]!;
+          }
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < allUnits.length; i++) {
+      const other = allUnits[i]!;
+      if (other.id === uId || other.hp <= 0 || other.garrisonedInId !== null) continue;
+
+      let oflags = 0;
+      if (other.stance === 'stand_ground') oflags |= SH_FLAG_STAND_GROUND;
+      if (other.pendingAttackTimer !== undefined) oflags |= SH_FLAG_ATTACKING;
+      const ook = other.order.kind;
+      if (
+        ook === 'idle' ||
+        ook === 'gather' ||
+        ook === 'return_resource' ||
+        ook === 'build' ||
+        ook === 'repair'
+      ) {
+        oflags |= SH_FLAG_IDLE_OR_GATHER;
+      }
+      if (other.vx * other.vx + other.vz * other.vz > 0.01 || other.waypoints.length > 0) {
+        oflags |= SH_FLAG_MOVING;
+      }
+
+      accumulateNeighbor(other.id, other.x, other.z, other.radius, other.team, oflags);
     }
   }
 

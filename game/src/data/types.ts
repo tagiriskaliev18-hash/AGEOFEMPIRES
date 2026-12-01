@@ -299,6 +299,14 @@ export type UnitOrderKind =
   | 'garrison'
   | 'patrol';
 
+export interface RallyTarget {
+  x: number;
+  z: number;
+  kind?: 'move' | 'attack_move' | 'gather' | 'work_farm' | 'build' | 'repair' | 'hunt' | 'garrison';
+  targetId?: number;
+  resourceKind?: ResourceKind;
+}
+
 export interface UnitOrder {
   kind: UnitOrderKind;
   targetPos?: Vec2;
@@ -306,6 +314,7 @@ export interface UnitOrder {
   patrolStart?: Vec2;
   patrolEnd?: Vec2;
   patrolForward?: boolean;
+  isManualTarget?: boolean;
 }
 
 export interface UnitEntity {
@@ -327,7 +336,14 @@ export interface UnitEntity {
   animState: UnitAnimState;
   animTime: number;
   order: UnitOrder;
+  orderQueue?: UnitOrder[];
   waypoints: Vec2[];
+  leashOrigin?: Vec2;
+  replanCooldown?: number;
+  formationSpeedCap?: number;
+  assignedSlotTargetId?: number | null;
+  assignedSlotAngle?: number;
+  assignedSlotTimer?: number;
   attackCooldown: number;
   attackSeq: number;
   hitFlashTimer: number;
@@ -521,7 +537,7 @@ export interface BuildingEntity {
   isConstructed: boolean;
   buildProgress: number; // 0..1
   queue: ProductionQueueItem[];
-  rallyPoint: Vec2 | null;
+  rallyPoint: RallyTarget | null;
   garrisonedUnitIds: number[];
   attackCooldown: number;
   targetEntityId: number | null;

@@ -18,6 +18,50 @@ const WALL_GATE_STEP = 3.95;
 const GATE_GATE_STEP = 4.45;
 const WALL_CORNER_OFFSET = 1.45;
 
+export type HeroSkillProjectionShape = 'line' | 'circle' | 'unit' | 'self_aura';
+
+export interface HeroSkillProjectionSpec {
+  shape: HeroSkillProjectionShape;
+  castRange: number;
+  aoeRadius: number;
+  lineWidth?: number;
+  color: number;
+  label: string;
+}
+
+export function getHeroSkillProjectionSpec(
+  heroKind: UnitEntity['kind'],
+  slot: 0 | 1 | 2 | 3,
+): HeroSkillProjectionSpec {
+  if (heroKind === 'hero_dzumamoto') {
+    if (slot === 0) return { shape: 'self_aura', castRange: 14.0, aoeRadius: 14.0, color: 0x58f590, label: 'Сферы Гармонии · 光球' };
+    if (slot === 1) return { shape: 'self_aura', castRange: 11.5, aoeRadius: 11.5, color: 0xffe052, label: 'Солнечная Неуязвимость · 天盾' };
+    if (slot === 2) return { shape: 'circle', castRange: 15.0, aoeRadius: 9.5, color: 0x9b38ff, label: 'Проклятие Затмения · 日蝕' };
+    return { shape: 'self_aura', castRange: 18.0, aoeRadius: 16.0, color: 0xffae1a, label: 'УЛЬТ: Призыв Солнца · 天照' };
+  }
+  if (heroKind === 'hero_shiro') {
+    if (slot === 0) return { shape: 'self_aura', castRange: 7.5, aoeRadius: 5.5, color: 0x38dcff, label: 'Небесный Взлёт · 昇龍' };
+    if (slot === 1) return { shape: 'line', castRange: 17.0, aoeRadius: 3.5, lineWidth: 1.4, color: 0xff5218, label: 'Пламя Кансая · 龍炎球' };
+    if (slot === 2) return { shape: 'circle', castRange: 18.0, aoeRadius: 4.4, color: 0xffd848, label: 'Град Стрел · 矢雨' };
+    return { shape: 'self_aura', castRange: 12.0, aoeRadius: 5.0, color: 0xff6a22, label: 'УЛЬТ: Разъединение с Драконом' };
+  }
+  // Default / hero_onijutsu
+  if (slot === 0) return { shape: 'line', castRange: 12.5, aoeRadius: 1.8, lineWidth: 3.0, color: 0xff4d18, label: 'Огненный Разлом · 裂焔' };
+  if (slot === 1) return { shape: 'circle', castRange: 10.0, aoeRadius: 4.5, color: 0xf5a623, label: 'Орда Терракоты · 陶軍' };
+  if (slot === 2) return { shape: 'unit', castRange: 11.0, aoeRadius: 1.5, color: 0xff2238, label: 'Пожирание · 喰魂' };
+  return { shape: 'self_aura', castRange: 13.0, aoeRadius: 11.0, color: 0xe61e2a, label: 'УЛЬТ: Демонический Легион' };
+}
+
+const ANIMAL_NAMES_RU: Record<string, string> = {
+  deer: 'Олень',
+  fox: 'Лиса',
+  amaterasu_wolf: 'Белая волчица Аматэрасу',
+  oni: 'Демон Они',
+  tengu: 'Ворон Тэнгу',
+  kitsune: 'Девятихвостая Кицунэ',
+  kappa: 'Речной Каппа',
+};
+
 export type CursorModeClass = 'cursor-default' | 'cursor-attack' | 'cursor-gather' | 'cursor-build' | 'cursor-brush';
 
 export type SelectionTarget =
@@ -26,6 +70,13 @@ export type SelectionTarget =
   | { kind: 'building'; buildingId: number }
   | { kind: 'resource'; resourceId: number }
   | { kind: 'animal'; animalId: number };
+
+export interface HoverTargetInfo {
+  icon: string;
+  title: string;
+  hint: string;
+  tone?: 'neutral' | 'ally' | 'enemy' | 'resource';
+}
 
 export interface InputCommandSink {
   onSelectionChanged?: (selection: SelectionTarget) => void;
@@ -56,6 +107,9 @@ export interface InputCommandSink {
     targetZ?: number,
     targetUnitId?: number,
   ) => void;
+  onRequestArmHeroSkill?: (heroUnitId: number, slot: 0 | 1 | 2 | 3) => void;
+  onHeroSkillArmChanged?: (armed: { heroUnitId: number; slot: 0 | 1 | 2 | 3 } | null) => void;
+  onHoverTargetChanged?: (info: HoverTargetInfo | null) => void;
   onActivateShinobiStealth?: (unitIds: number[]) => void;
   onCastSunmoGift?: () => void;
   onBlockedActionHint?: (message: string) => void;
@@ -84,6 +138,7 @@ export class InputController {
   private lastSnapKey = '';
   private wallPreviewSegments: Array<{ x: number; z: number; rotation: number; valid: boolean }> = [];
   private brushPower: BrushPowerId | null = null;
+  private armedHeroSkill: { heroUnitId: number; heroKind: UnitEntity['kind']; slot: 0 | 1 | 2 | 3 } | null = null;
   private attackMoveMode = false;
   private enabled = true;
   private cursorClass: CursorModeClass = 'cursor-default';
@@ -135,9 +190,11 @@ export class InputController {
     this.onMouseUpBound = this.handleMouseUp.bind(this);
     this.onPointerLeaveBound = () => {
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
     };
     this.onWindowBlurBound = () => {
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
     };
     this.onContextMenuBound = (e: MouseEvent) => e.preventDefault();
     this.onKeyDownBound = this.handleKeyDown.bind(this);
@@ -190,6 +247,23 @@ export class InputController {
         this.emitSelection();
       }
     }
+
+    if (this.armedHeroSkill !== null) {
+      const armed = this.armedHeroSkill;
+      const hero = snapshot.units.find(
+        (u) =>
+          u.id === armed.heroUnitId &&
+          u.team === this.localTeam &&
+          u.hp > 0 &&
+          u.garrisonedInId === null &&
+          this.selectedUnitIds.includes(u.id),
+      );
+      if (!hero) {
+        this.cancelHeroSkillTargeting();
+      } else {
+        this.updateHeroSkillPreviewAtCursor();
+      }
+    }
   }
 
   public setEnabled(enabled: boolean): void {
@@ -201,17 +275,21 @@ export class InputController {
         this.selectionBoxEl.hidden = true;
       }
       this.attackMoveMode = false;
+      this.cancelHeroSkillTargeting();
       this.cancelBuildPlacement();
       this.cancelBrushCast();
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
       this.setCursorClass('cursor-default');
     }
   }
 
   public startBuildPlacement(kind: BuildingKind): void {
+    this.cancelHeroSkillTargeting();
     this.cancelBrushCast();
     this.attackMoveMode = false;
     this.world.setHoveredTarget(null);
+    this.sink.onHoverTargetChanged?.(null);
     this.buildKind = kind;
     this.lastSnapKey = '';
     this.wallDragBaseRot = null;
@@ -241,9 +319,11 @@ export class InputController {
   }
 
   public startBrushCast(power: BrushPowerId): void {
+    this.cancelHeroSkillTargeting();
     this.cancelBuildPlacement();
     this.attackMoveMode = false;
     this.world.setHoveredTarget(null);
+    this.sink.onHoverTargetChanged?.(null);
     this.brushPower = power;
     this.sink.onBrushModeChanged?.(power);
     this.setCursorClass('cursor-brush');
@@ -262,8 +342,180 @@ export class InputController {
     return this.brushPower;
   }
 
+  public armHeroSkill(heroUnitId: number, heroKind: UnitEntity['kind'], slot: 0 | 1 | 2 | 3): void {
+    this.cancelBuildPlacement();
+    this.cancelBrushCast();
+    this.attackMoveMode = false;
+    this.world.setHoveredTarget(null);
+    this.armedHeroSkill = { heroUnitId, heroKind, slot };
+    this.sink.onHeroSkillArmChanged?.({ heroUnitId, slot });
+    const spec = getHeroSkillProjectionSpec(heroKind, slot);
+    this.setCursorClass(spec.shape === 'unit' || spec.shape === 'line' ? 'cursor-attack' : 'cursor-brush');
+    this.updateHeroSkillPreviewAtCursor();
+  }
+
+  public cancelHeroSkillTargeting(): void {
+    if (this.armedHeroSkill === null) return;
+    this.armedHeroSkill = null;
+    this.world.setHeroSkillPreview(null);
+    this.sink.onHeroSkillArmChanged?.(null);
+    this.sink.onHoverTargetChanged?.(null);
+    this.setCursorClass('cursor-default');
+  }
+
+  public getArmedHeroSkill(): { heroUnitId: number; heroKind: UnitEntity['kind']; slot: 0 | 1 | 2 | 3 } | null {
+    return this.armedHeroSkill;
+  }
+
+  private computeHeroSkillTarget(): {
+    heroX: number;
+    heroZ: number;
+    targetX: number;
+    targetZ: number;
+    targetUnitId?: number;
+    inRange: boolean;
+    spec: HeroSkillProjectionSpec;
+  } | null {
+    const armed = this.armedHeroSkill;
+    if (!armed || !this.snapshot) return null;
+    const hero = this.snapshot.units.find(
+      (u) => u.id === armed.heroUnitId && u.team === this.localTeam && u.hp > 0 && u.garrisonedInId === null,
+    );
+    if (!hero) return null;
+
+    let originX = hero.x;
+    let originZ = hero.z;
+    let originRot = hero.rotation;
+    if (hero.kind === 'hero_shiro' && armed.slot === 1 && (hero.shiroDismountedTimer ?? 0) > 0.05) {
+      const dragon = this.snapshot.units.find(
+        (d) => d.kind === 'kansai_dragon' && d.dragonOwnerHeroId === hero.id && d.hp > 0,
+      );
+      if (dragon) {
+        originX = dragon.x;
+        originZ = dragon.z;
+        originRot = dragon.rotation;
+      }
+    }
+
+    const spec = getHeroSkillProjectionSpec(armed.heroKind, armed.slot);
+    if (spec.shape === 'self_aura') {
+      return {
+        heroX: originX,
+        heroZ: originZ,
+        targetX: originX,
+        targetZ: originZ,
+        inRange: true,
+        spec,
+      };
+    }
+
+    const ndc = this.toNdc(this.lastMouseClientX, this.lastMouseClientY);
+    const wp = this.world.screenToWorld(ndc.x, ndc.y);
+
+    if (spec.shape === 'unit') {
+      const pick = this.world.pickEntityAt(ndc.x, ndc.y, { ignoreFriendlyUnits: true });
+      if (pick && pick.type === 'unit') {
+        const target = this.snapshot.units.find(
+          (u) => u.id === pick.id && u.team !== this.localTeam && u.hp > 0 && u.garrisonedInId === null && (u.stealthTimer ?? 0) <= 0,
+        );
+        if (target) {
+          const dist = Math.hypot(target.x - originX, target.z - originZ);
+          return {
+            heroX: originX,
+            heroZ: originZ,
+            targetX: target.x,
+            targetZ: target.z,
+            targetUnitId: target.id,
+            inRange: dist <= spec.castRange + 0.5,
+            spec,
+          };
+        }
+      }
+      if (wp) {
+        const dx = wp.x - originX;
+        const dz = wp.z - originZ;
+        const dist = Math.hypot(dx, dz);
+        const inRange = dist <= spec.castRange;
+        const tx = !inRange && dist > 0.01 ? originX + (dx / dist) * spec.castRange : wp.x;
+        const tz = !inRange && dist > 0.01 ? originZ + (dz / dist) * spec.castRange : wp.z;
+        return { heroX: originX, heroZ: originZ, targetX: tx, targetZ: tz, inRange, spec };
+      }
+      return {
+        heroX: originX,
+        heroZ: originZ,
+        targetX: originX + Math.sin(originRot) * 4,
+        targetZ: originZ + Math.cos(originRot) * 4,
+        inRange: true,
+        spec,
+      };
+    }
+
+    const rawX = wp ? wp.x : originX + Math.sin(originRot) * spec.castRange;
+    const rawZ = wp ? wp.z : originZ + Math.cos(originRot) * spec.castRange;
+    const dx = rawX - originX;
+    const dz = rawZ - originZ;
+    const dist = Math.hypot(dx, dz);
+    const dirX = dist > 0.05 ? dx / dist : Math.sin(originRot);
+    const dirZ = dist > 0.05 ? dz / dist : Math.cos(originRot);
+
+    if (spec.shape === 'line') {
+      // Full-length fissure line (width >= 2.5) vs variable-range fireball line
+      const len = (spec.lineWidth ?? 0) >= 2.5 ? spec.castRange : Math.min(spec.castRange, Math.max(2.2, dist));
+      return {
+        heroX: originX,
+        heroZ: originZ,
+        targetX: originX + dirX * len,
+        targetZ: originZ + dirZ * len,
+        inRange: true,
+        spec,
+      };
+    }
+
+    // 'circle' ground AoE clamped to castRange
+    const clampedDist = Math.min(spec.castRange, dist);
+    return {
+      heroX: originX,
+      heroZ: originZ,
+      targetX: originX + dirX * clampedDist,
+      targetZ: originZ + dirZ * clampedDist,
+      inRange: true,
+      spec,
+    };
+  }
+
+  private updateHeroSkillPreviewAtCursor(): void {
+    const res = this.computeHeroSkillTarget();
+    if (!res) {
+      this.world.setHeroSkillPreview(null);
+      return;
+    }
+    this.world.setHeroSkillPreview({
+      heroX: res.heroX,
+      heroZ: res.heroZ,
+      targetX: res.targetX,
+      targetZ: res.targetZ,
+      shape: res.spec.shape,
+      castRange: res.spec.castRange,
+      aoeRadius: res.spec.aoeRadius,
+      lineWidth: res.spec.lineWidth,
+      color: res.spec.color,
+      inRange: res.inRange,
+    });
+    this.sink.onHoverTargetChanged?.({
+      icon: '技',
+      title: res.spec.label,
+      hint: 'ЛКМ — применить · ПКМ / Esc — отмена',
+      tone: 'ally',
+    });
+  }
+
   public startAttackMoveMode(): void {
-    if (this.getSelectedPlayerUnitIds().length > 0 && this.buildKind === null && this.brushPower === null) {
+    if (
+      this.getSelectedPlayerUnitIds().length > 0 &&
+      this.buildKind === null &&
+      this.brushPower === null &&
+      this.armedHeroSkill === null
+    ) {
       this.attackMoveMode = true;
       this.setCursorClass('cursor-attack');
     }
@@ -378,6 +630,25 @@ export class InputController {
     this.lastMouseClientY = e.clientY;
 
     if (e.button === 0) {
+      if (this.armedHeroSkill !== null) {
+        const armed = this.armedHeroSkill;
+        const target = this.computeHeroSkillTarget();
+        this.cancelHeroSkillTargeting();
+        if (target) {
+          this.sink.onCastHeroSkill?.(
+            armed.heroUnitId,
+            armed.slot,
+            target.targetX,
+            target.targetZ,
+            target.targetUnitId,
+          );
+        } else {
+          this.sink.onCastHeroSkill?.(armed.heroUnitId, armed.slot);
+        }
+        this.updateHoverCursor(e.clientX, e.clientY);
+        return;
+      }
+
       if (this.brushPower !== null) {
         const ndc = this.toNdc(e.clientX, e.clientY);
         const wp = this.world.screenToWorld(ndc.x, ndc.y);
@@ -426,6 +697,11 @@ export class InputController {
       this.dragStartX = e.clientX;
       this.dragStartY = e.clientY;
     } else if (e.button === 2) {
+      if (this.armedHeroSkill !== null) {
+        this.cancelHeroSkillTargeting();
+        this.updateHoverCursor(e.clientX, e.clientY);
+        return;
+      }
       if (this.brushPower !== null) {
         this.cancelBrushCast();
         return;
@@ -450,6 +726,15 @@ export class InputController {
     this.lastMouseClientY = e.clientY;
     if (!this.enabled) {
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
+      return;
+    }
+
+    if (this.armedHeroSkill !== null) {
+      this.updateHeroSkillPreviewAtCursor();
+      const spec = getHeroSkillProjectionSpec(this.armedHeroSkill.heroKind, this.armedHeroSkill.slot);
+      this.setCursorClass(spec.shape === 'unit' || spec.shape === 'line' ? 'cursor-attack' : 'cursor-brush');
+      this.world.setHoveredTarget(null);
       return;
     }
 
@@ -457,6 +742,7 @@ export class InputController {
       this.updateBrushTargetAtCursor();
       this.setCursorClass('cursor-brush');
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
       return;
     }
 
@@ -472,6 +758,7 @@ export class InputController {
       }
       this.setCursorClass('cursor-build');
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
       return;
     }
 
@@ -481,6 +768,7 @@ export class InputController {
       if (!this.isDraggingBox && Math.hypot(dx, dy) > 6) {
         this.isDraggingBox = true;
         this.world.setHoveredTarget(null);
+        this.sink.onHoverTargetChanged?.(null);
       }
       if (this.isDraggingBox && this.selectionBoxEl) {
         const left = Math.min(this.dragStartX, e.clientX);
@@ -498,11 +786,13 @@ export class InputController {
 
     if (e.altKey || (e.buttons & 4) !== 0 || this.world.cameraController.isDraggingCamera()) {
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
       return;
     }
 
     if (e.target !== this.canvas) {
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
       this.setCursorClass('cursor-default');
       return;
     }
@@ -656,7 +946,7 @@ export class InputController {
     const unitIds = this.getSelectedPlayerUnitIds();
     if (unitIds.length === 0) return;
 
-    const pick = this.world.pickEntityAt(ndcX, ndcY);
+    const pick = this.world.pickEntityAt(ndcX, ndcY, { ignoreFriendlyUnits: true });
     if (pick && pick.type === 'unit') {
       const target = this.snapshot?.units.find((u) => u.id === pick.id);
       if (target && target.team !== this.localTeam) {
@@ -737,7 +1027,11 @@ export class InputController {
       return;
     }
 
-    const pick = this.world.pickEntityAt(ndcX, ndcY);
+    const hasVillagers = this.filterVillagers(playerUnitIds).length > 0;
+    const pick = this.world.pickEntityAt(ndcX, ndcY, {
+      ignoreFriendlyUnits: true,
+      preferResources: hasVillagers,
+    });
     if (pick) {
       if (pick.type === 'unit') {
         const targetUnit = this.snapshot?.units.find((u) => u.id === pick.id);
@@ -1119,24 +1413,39 @@ export class InputController {
   }
 
   private updateHoverCursor(clientX: number, clientY: number): void {
+    if (this.armedHeroSkill !== null) {
+      this.updateHeroSkillPreviewAtCursor();
+      this.world.setHoveredTarget(null);
+      return;
+    }
     if (this.brushPower !== null) {
       this.setCursorClass('cursor-brush');
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
       return;
     }
     if (this.buildKind !== null) {
       this.setCursorClass('cursor-build');
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
       return;
     }
     if (this.attackMoveMode) {
       this.setCursorClass('cursor-attack');
       this.world.setHoveredTarget(null);
+      this.sink.onHoverTargetChanged?.(null);
       return;
     }
 
+    const playerUnitIds = this.getSelectedPlayerUnitIds();
+    const hasSelection = playerUnitIds.length > 0;
+    const hasVillagers = hasSelection && this.filterVillagers(playerUnitIds).length > 0;
     const ndc = this.toNdc(clientX, clientY);
-    const pick = this.world.pickEntityAt(ndc.x, ndc.y);
+    const pick = this.world.pickEntityAt(
+      ndc.x,
+      ndc.y,
+      hasSelection ? { ignoreFriendlyUnits: true, preferResources: hasVillagers } : undefined,
+    );
     if (pick && (pick.type === 'unit' || pick.type === 'building')) {
       this.world.setHoveredTarget({ type: pick.type, id: pick.id });
     } else if (pick && pick.type === 'resource') {
@@ -1146,10 +1455,200 @@ export class InputController {
       } else {
         this.world.setHoveredTarget(null);
       }
+    } else if (pick && pick.type === 'animal') {
+      const animal = this.snapshot?.animals.find((a) => a.id === pick.id);
+      if (animal && (!animal.dead || animal.foodRemaining > 0)) {
+        this.world.setHoveredTarget({ type: 'animal', id: pick.id });
+      } else {
+        this.world.setHoveredTarget(null);
+      }
     } else {
       this.world.setHoveredTarget(null);
     }
     this.updateHoverCursorFromPick(pick);
+    this.emitHoverTargetInfo(pick, playerUnitIds);
+  }
+
+  private emitHoverTargetInfo(pick: PickResult | null, playerUnitIds: number[]): void {
+    if (!this.sink.onHoverTargetChanged) return;
+    if (!pick || !this.snapshot) {
+      this.sink.onHoverTargetChanged(null);
+      return;
+    }
+    const hasVill = this.filterVillagers(playerUnitIds).length > 0;
+    const hasUnits = playerUnitIds.length > 0;
+
+    if (pick.type === 'resource') {
+      const res = this.snapshot.resources.find((r) => r.id === pick.id);
+      if (!res || res.depleted) {
+        this.sink.onHoverTargetChanged(null);
+        return;
+      }
+      if (res.kind === 'gold_mine') {
+        this.sink.onHoverTargetChanged({
+          icon: '金',
+          title: 'Золотая жила Кобан',
+          hint: hasVill ? 'ПКМ — добывать золото' : 'ЛКМ — осмотреть',
+          tone: 'resource',
+        });
+      } else if (res.kind === 'stone_mine') {
+        this.sink.onHoverTargetChanged({
+          icon: '石',
+          title: 'Каменный карьер',
+          hint: hasVill ? 'ПКМ — добывать камень' : 'ЛКМ — осмотреть',
+          tone: 'resource',
+        });
+      } else if (res.kind === 'berry_bush') {
+        this.sink.onHoverTargetChanged({
+          icon: '実',
+          title: 'Дикие ягоды',
+          hint: hasVill ? 'ПКМ — собирать еду' : 'ЛКМ — осмотреть',
+          tone: 'resource',
+        });
+      } else {
+        this.sink.onHoverTargetChanged({
+          icon: '木',
+          title: 'Дерево (древесина)',
+          hint: hasVill ? 'ПКМ — рубить лес' : 'ЛКМ — осмотреть',
+          tone: 'resource',
+        });
+      }
+      return;
+    }
+
+    if (pick.type === 'building') {
+      const b = this.snapshot.buildings.find((item) => item.id === pick.id);
+      if (!b || b.hp <= 0) {
+        this.sink.onHoverTargetChanged(null);
+        return;
+      }
+      const def = BUILDINGS[b.kind];
+      if (b.team === this.localTeam) {
+        if (!b.isConstructed) {
+          this.sink.onHoverTargetChanged({
+            icon: '築',
+            title: `${def.name} (стройка)`,
+            hint: hasVill ? 'ПКМ — достроить' : 'ЛКМ — выбрать постройку',
+            tone: 'ally',
+          });
+        } else if (b.kind === 'farm') {
+          this.sink.onHoverTargetChanged({
+            icon: '米',
+            title: 'Рисовое поле (∞)',
+            hint: hasVill ? 'ПКМ — работать на поле (∞)' : 'ЛКМ — выбрать постройку',
+            tone: 'ally',
+          });
+        } else if (b.hp < b.maxHp && hasVill) {
+          this.sink.onHoverTargetChanged({
+            icon: '修',
+            title: def.name,
+            hint: 'ПКМ — починить',
+            tone: 'ally',
+          });
+        } else if (def.garrisonCap > 0 && hasUnits) {
+          this.sink.onHoverTargetChanged({
+            icon: '城',
+            title: def.name,
+            hint: 'ЛКМ — выбрать · ПКМ — гарнизон / сдать ресурсы',
+            tone: 'ally',
+          });
+        } else {
+          this.sink.onHoverTargetChanged({
+            icon: '城',
+            title: def.name,
+            hint: 'ЛКМ — выбрать постройку',
+            tone: 'ally',
+          });
+        }
+      } else if (b.team === NEUTRAL_TEAM_EDOIA || b.team === NEUTRAL_TEAM_QUEST) {
+        this.sink.onHoverTargetChanged({
+          icon: '社',
+          title: def.name,
+          hint: hasUnits ? 'ПКМ — подойти' : 'ЛКМ — осмотреть',
+          tone: 'neutral',
+        });
+      } else if (b.team !== this.localTeam && b.team !== NEUTRAL_TEAM_EDOIA && b.team !== NEUTRAL_TEAM_QUEST) {
+        this.sink.onHoverTargetChanged({
+          icon: '城',
+          title: def.name,
+          hint: hasUnits ? 'ПКМ — атаковать постройку' : 'Вражеская постройка',
+          tone: 'enemy',
+        });
+      }
+      return;
+    }
+
+    if (pick.type === 'animal') {
+      const a = this.snapshot.animals.find((item) => item.id === pick.id);
+      if (!a || (a.dead && a.foodRemaining <= 0)) {
+        this.sink.onHoverTargetChanged(null);
+        return;
+      }
+      if (a.dead && a.foodRemaining > 0) {
+        this.sink.onHoverTargetChanged({
+          icon: '肉',
+          title: `Туша оленя (${Math.ceil(a.foodRemaining)} еды)`,
+          hint: hasVill ? 'ПКМ — собрать мясо' : 'ЛКМ — осмотреть',
+          tone: 'resource',
+        });
+      } else if (a.isHostile || a.team === 1) {
+        this.sink.onHoverTargetChanged({
+          icon: '鬼',
+          title: ANIMAL_NAMES_RU[a.kind] ?? 'Враждебный ёкай',
+          hint: hasUnits ? 'ПКМ — атаковать' : 'ЛКМ — осмотреть',
+          tone: 'enemy',
+        });
+      } else if (a.kind === 'amaterasu_wolf') {
+        this.sink.onHoverTargetChanged({
+          icon: '獣',
+          title: ANIMAL_NAMES_RU.amaterasu_wolf ?? 'Белая волчица Аматэрасу',
+          hint: 'Священный хранитель долины',
+          tone: 'ally',
+        });
+      } else {
+        this.sink.onHoverTargetChanged({
+          icon: '獣',
+          title: ANIMAL_NAMES_RU[a.kind] ?? 'Зверь',
+          hint: hasVill ? 'ПКМ — охотиться (еда)' : hasUnits ? 'ПКМ — охотиться' : 'ЛКМ — осмотреть',
+          tone: 'resource',
+        });
+      }
+      return;
+    }
+
+    if (pick.type === 'unit') {
+      const u = this.snapshot.units.find((item) => item.id === pick.id);
+      if (!u || u.hp <= 0) {
+        this.sink.onHoverTargetChanged(null);
+        return;
+      }
+      const def = UNITS[u.kind];
+      if (u.team === this.localTeam) {
+        this.sink.onHoverTargetChanged({
+          icon: '武',
+          title: def.name,
+          hint: 'ЛКМ — выбрать · 2×ЛКМ — все этого типа',
+          tone: 'ally',
+        });
+      } else if (u.team === NEUTRAL_TEAM_EDOIA || u.team === NEUTRAL_TEAM_QUEST) {
+        this.sink.onHoverTargetChanged({
+          icon: '武',
+          title: def.name,
+          hint: hasUnits ? 'ПКМ — подойти' : 'ЛКМ — осмотреть',
+          tone: 'neutral',
+        });
+      } else {
+        this.sink.onHoverTargetChanged({
+          icon: '武',
+          title: def.name,
+          hint: hasUnits ? 'ПКМ — атаковать' : 'ЛКМ — осмотреть',
+          tone: 'enemy',
+        });
+      }
+      return;
+    }
+
+    this.sink.onHoverTargetChanged(null);
   }
 
   private updateHoverCursorFromPick(pick: PickResult | null): void {
@@ -1246,7 +1745,10 @@ export class InputController {
     }
 
     if (e.code === 'Escape') {
-      if (this.brushPower !== null) {
+      if (this.armedHeroSkill !== null) {
+        this.cancelHeroSkillTargeting();
+        this.updateHoverCursor(this.lastMouseClientX, this.lastMouseClientY);
+      } else if (this.brushPower !== null) {
         this.cancelBrushCast();
       } else if (this.buildKind !== null) {
         this.cancelBuildPlacement();
@@ -1348,17 +1850,12 @@ export class InputController {
           const hero = selPlayerUnits.find((u) => UNITS[u.kind].isAltarHero);
           if (hero) {
             e.preventDefault();
-            const ndc = this.toNdc(this.lastMouseClientX, this.lastMouseClientY);
-            const wp = this.world.screenToWorld(ndc.x, ndc.y);
-            const picked = this.world.pickEntityAt(ndc.x, ndc.y);
-            const hoveredEnemyUnitId = picked && picked.type === 'unit' ? picked.id : undefined;
-            this.sink.onCastHeroSkill?.(
-              hero.id,
-              (groupNum - 1) as 0 | 1 | 2 | 3,
-              wp?.x,
-              wp?.z,
-              hoveredEnemyUnitId,
-            );
+            const slot = (groupNum - 1) as 0 | 1 | 2 | 3;
+            if (this.sink.onRequestArmHeroSkill) {
+              this.sink.onRequestArmHeroSkill(hero.id, slot);
+            } else {
+              this.armHeroSkill(hero.id, hero.kind, slot);
+            }
             return;
           }
 

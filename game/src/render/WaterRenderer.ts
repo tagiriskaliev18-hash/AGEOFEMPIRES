@@ -159,12 +159,12 @@ export class WaterRenderer {
           float ndotv = clamp(dot(N, V), 0.0, 1.0);
           float fresnel = 0.14 + 0.86 * pow(1.0 - ndotv, 3.2);
 
-          // Hokusai / Ōkami ukiyo-e palette: translucent jade-turquoise (#2ca3b5) -> rich Prussian blue (#104d73)
-          vec3 shallowCol = vec3(0.095, 0.425, 0.495); // linear-calibrated #2ca3b5 jade-turquoise
-          vec3 deepCol = vec3(0.022, 0.125, 0.255);    // linear-calibrated #104d73 Prussian blue
+          // Jewel-like comic-book Hokusai palette: electric turquoise-jade -> vibrant cobalt-Prussian blue
+          vec3 shallowCol = vec3(0.08, 0.64, 0.74);
+          vec3 deepCol = vec3(0.02, 0.22, 0.48);
           float absorb = 1.0 - exp(-depth * 1.45);
-          // Woodblock 3-step depth quantization blended smoothly
-          float depthBand = mix(absorb, floor(absorb * 3.0 + 0.5) / 3.0, 0.42);
+          // Crisp 3-band comic cel-stepped depth (0.68 quantization blend)
+          float depthBand = mix(absorb, floor(absorb * 3.0 + 0.5) / 3.0, 0.68);
           vec3 waterBody = mix(shallowCol, deepCol, clamp(depthBand, 0.0, 1.0));
 
           // Broad, calm Hokusai ukiyo-e calligraphic wave ribbons (smooth painted strokes, zero high-freq shimmer!)
@@ -181,29 +181,30 @@ export class WaterRenderer {
 
           float depthMask = smoothstep(0.16, 0.58, depth);
           float ribbonMask = smoothstep(0.76, 0.92, waveVal) * depthMask;
-          // Expressive sumi-e fude ink outline hugging the broad Hokusai foam wave crests
+          // Bold crisp black comic ink outline hugging the Hokusai foam wave crests
           float crestInkOutline = smoothstep(0.62, 0.75, waveVal) * (1.0 - smoothstep(0.78, 0.88, waveVal)) * depthMask;
           float inkShadowMask = smoothstep(0.42, 0.68, waveVal) * (1.0 - ribbonMask) * depthMask;
 
-          // Broad, tranquil brushed current strokes (replaces noisy thin dashes)
-          float currentWash = smoothstep(0.56, 0.82, valueNoise(vec2(uAlong * 0.14 - uTime * 0.35, vAcross * 0.62)));
+          // Vivid brushed current strokes
+          float currentWash = smoothstep(0.54, 0.80, valueNoise(vec2(uAlong * 0.14 - uTime * 0.35, vAcross * 0.62)));
 
-          waterBody = mix(waterBody, vec3(0.016, 0.062, 0.13), inkShadowMask * 0.52);
-          waterBody = mix(waterBody, vec3(0.13, 0.50, 0.58), currentWash * 0.24 * depthMask);
-          vec3 col = mix(waterBody, mix(uSkyColor * 0.66, vec3(0.24, 0.68, 0.75), 0.48), clamp(fresnel * 0.58, 0.0, 0.70));
-          col = mix(col, vec3(0.018, 0.018, 0.032), crestInkOutline * 0.84);
-          col = mix(col, vec3(0.95, 0.97, 0.94), ribbonMask * 0.90);
+          waterBody = mix(waterBody, vec3(0.014, 0.08, 0.22), inkShadowMask * 0.54);
+          waterBody = mix(waterBody, vec3(0.14, 0.74, 0.82), currentWash * 0.30 * depthMask);
+          vec3 col = mix(waterBody, mix(uSkyColor * 0.76, vec3(0.24, 0.82, 0.90), 0.54), clamp(fresnel * 0.60, 0.0, 0.72));
+          col = mix(col, vec3(0.014, 0.012, 0.028), crestInkOutline * 0.94);
+          col = mix(col, vec3(0.99, 0.99, 0.98), ribbonMask * 0.96);
 
-          // Soft silky woodblock sun sheen (zero harsh specular sparkle aliasing)
+          // Bright stylized comic cel sun sheen & crisp specular glints (smooth anti-aliased threshold)
           vec3 H = normalize(L + V);
           float ndoth = max(dot(N, H), 0.0);
-          float specSilky = pow(ndoth, 24.0) * 0.26;
-          col += uSunColor * specSilky;
+          float specSilky = pow(ndoth, 22.0) * 0.24;
+          float specComicGlint = smoothstep(0.87, 0.92, ndoth) * 0.56;
+          col += uSunColor * (specSilky + specComicGlint);
 
           float edgeAlpha = smoothstep(0.0, 0.12, depth);
           float shallowTrans = smoothstep(0.02, 0.24, depth);
           float bodyAlpha = mix(0.32, mix(0.64, 0.95, clamp(absorb, 0.0, 1.0)), shallowTrans);
-          float alpha = max(edgeAlpha * bodyAlpha, max(ribbonMask * 0.90, crestInkOutline * 0.88));
+          float alpha = max(edgeAlpha * bodyAlpha, max(ribbonMask * 0.94, crestInkOutline * 0.92));
 
           // Guard shoreline foam rings + dark inked shoreline contour line where water meets land
           if (depth < 0.46) {
@@ -215,10 +216,10 @@ export class WaterRenderer {
             float bankDepth = depth + (foamNoise - 0.5) * 0.03;
             float shoreInkLine = smoothstep(0.015, 0.045, bankDepth) * (1.0 - smoothstep(0.075, 0.125, bankDepth));
 
-            col = mix(col, vec3(0.015, 0.016, 0.026), foamInkEdge * 0.72);
-            col = mix(col, vec3(0.95, 0.97, 0.95), clamp(foamRing * 0.90, 0.0, 0.94));
-            col = mix(col, vec3(0.012, 0.011, 0.020), shoreInkLine * 0.92);
-            alpha = max(alpha, max(foamRing * 0.88 * edgeAlpha, shoreInkLine * 0.90));
+            col = mix(col, vec3(0.014, 0.012, 0.024), foamInkEdge * 0.88);
+            col = mix(col, vec3(0.99, 0.99, 0.98), clamp(foamRing * 0.95, 0.0, 0.97));
+            col = mix(col, vec3(0.012, 0.010, 0.022), shoreInkLine * 0.94);
+            alpha = max(alpha, max(foamRing * 0.90 * edgeAlpha, shoreInkLine * 0.92));
           }
 
           // Distance atmospheric haze matching warm washi FogExp2

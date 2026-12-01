@@ -61,6 +61,7 @@ export interface CompactResourceDelta {
 
 export interface CompactStateSync {
   isDelta?: boolean;
+  removedUnitIds?: number[];
   removedBuildingIds?: number[];
   removedAnimalIds?: number[];
   tick: number;
@@ -224,6 +225,7 @@ export class MultiplayerSession {
   private currentSyncIntervalMs = 85;
   private syncSeq = 0;
   private lastResSent = new Map<number, string>();
+  private lastUnitSig = new Map<number, string>();
   private lastBldgSig = new Map<number, string>();
   private lastAnimalSig = new Map<number, string>();
   private lastMetaSig = '';
@@ -597,6 +599,7 @@ export class MultiplayerSession {
     this.syncSeq = 0;
     this.lastSyncSentMs = 0;
     this.lastResSent.clear();
+    this.lastUnitSig.clear();
     this.lastBldgSig.clear();
     this.lastAnimalSig.clear();
     this.lastMetaSig = '';
@@ -618,39 +621,64 @@ export class MultiplayerSession {
     if (this.role !== 'host' || this.ws?.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
     if (!force && now - this.lastSyncSentMs < this.currentSyncIntervalMs) return;
-    if (!force && this.ws.bufferedAmount > 96_000) return; // Backpressure guard against TCP bufferbloat
+    if (!force && this.ws.bufferedAmount > 48_000) return; // Stricter Radmin VPN anti-bufferbloat cap
     this.lastSyncSentMs = now;
 
-    const isKeyframe = force || this.syncSeq % 20 === 0;
+    const isKeyframe = force || this.syncSeq % 25 === 0;
     this.syncSeq++;
     const isDelta = !isKeyframe;
     const q2 = (n: number): number => Math.round(n * 100) / 100;
 
-    // Compact units: strip waypoints & host-only AI fields, quantize kinematics/hp/mana
-    const compactUnits = new Array<UnitEntity>(snapshot.units.length);
+    // Delta units: strip waypoints & host-only AI fields, send only changed/new units on delta frames
+    const compactUnits: UnitEntity[] = [];
+    const removedUnitIds: number[] = [];
+    if (isKeyframe) {
+      this.lastUnitSig.clear();
+    }
+    const currentUnitIds = isDelta ? new Set<number>() : null;
     for (let i = 0; i < snapshot.units.length; i++) {
       const u = snapshot.units[i]!;
-      const cu: UnitEntity = {
-        ...u,
-        selected: false,
-        waypoints: [],
-        x: q2(u.x),
-        y: q2(u.y),
-        z: q2(u.z),
-        vx: q2(u.vx),
-        vz: q2(u.vz),
-        rotation: q2(u.rotation),
-        hp: q2(u.hp),
-      };
-      if (cu.heroMana !== undefined) cu.heroMana = q2(cu.heroMana);
-      delete cu.shumonLastX;
-      delete cu.shumonLastZ;
-      delete cu.shumonStuckTimer;
-      delete cu.pendingAttackTimer;
-      delete cu.pendingAttackTargetId;
-      delete cu.pendingAttackTargetType;
-      delete cu.homePos;
-      compactUnits[i] = cu;
+      if (currentUnitIds) currentUnitIds.add(u.id);
+      const sig =
+        `${Math.round(u.x * 10)}|${Math.round(u.z * 10)}|${Math.round(u.y * 10)}|` +
+        `${Math.round(u.vx * 10)}|${Math.round(u.vz * 10)}|${Math.round(u.rotation * 10)}|` +
+        `${Math.round(u.hp)}|${u.animState}|${u.team}|${u.garrisonedInId ?? ''}|` +
+        `${u.carryAmount}|${Math.round(u.heroMana ?? 0)}|${u.attackSeq ?? 0}|` +
+        `${u.flyingTimer ? 1 : 0}|${u.possessedByTeam ?? ''}|${u.jorogumoMutated ? 1 : 0}|` +
+        `${u.ondekoSpinning ? 1 : 0}|${u.danceTranceTimer ? 1 : 0}|${u.stealthTimer ? 1 : 0}|` +
+        `${u.devouredByHeroId ?? ''}|${u.heroCastAnimState ?? ''}|${u.shiroDismountedTimer ? 1 : 0}`;
+      if (isKeyframe || this.lastUnitSig.get(u.id) !== sig) {
+        this.lastUnitSig.set(u.id, sig);
+        const cu: UnitEntity = {
+          ...u,
+          selected: false,
+          waypoints: [],
+          x: q2(u.x),
+          y: q2(u.y),
+          z: q2(u.z),
+          vx: q2(u.vx),
+          vz: q2(u.vz),
+          rotation: q2(u.rotation),
+          hp: q2(u.hp),
+        };
+        if (cu.heroMana !== undefined) cu.heroMana = q2(cu.heroMana);
+        delete cu.shumonLastX;
+        delete cu.shumonLastZ;
+        delete cu.shumonStuckTimer;
+        delete cu.pendingAttackTimer;
+        delete cu.pendingAttackTargetId;
+        delete cu.pendingAttackTargetType;
+        delete cu.homePos;
+        compactUnits.push(cu);
+      }
+    }
+    if (currentUnitIds) {
+      for (const prevId of this.lastUnitSig.keys()) {
+        if (!currentUnitIds.has(prevId)) {
+          removedUnitIds.push(prevId);
+          this.lastUnitSig.delete(prevId);
+        }
+      }
     }
 
     // Delta buildings
@@ -757,6 +785,7 @@ export class MultiplayerSession {
 
     const state: CompactStateSync = {
       isDelta,
+      ...(removedUnitIds.length > 0 ? { removedUnitIds } : {}),
       ...(removedBuildingIds.length > 0 ? { removedBuildingIds } : {}),
       ...(removedAnimalIds.length > 0 ? { removedAnimalIds } : {}),
       tick: snapshot.tick,

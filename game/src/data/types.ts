@@ -421,12 +421,25 @@ export interface UnitEntity {
   /** Home anchor & panic flee timer for peaceful valley peasants (NEUTRAL_TEAM_PEASANTS) */
   homePos?: Vec2;
   hurtTimer?: number;
+  /** Villager autonomous threat-flee timer & remembered work node */
+  fleeTimer?: number;
+  fleeResumeNodeId?: number | null;
+  fleeResumeKind?: ResourceKind | null;
+  /** Strict locked resource kind player ordered villager to gather */
+  targetGatherKind?: ResourceKind | null;
+  /** Emergency Town Center Guard flag (0 pop cost, expires via summonTimer) */
+  isTownGuard?: boolean;
   /** Demon Akuryo 1-time possession & survival state */
   possessionUsed?: boolean;
   possessedByTeam?: TeamId;
   possessedOriginalTeam?: TeamId;
   possessedSpiritHp?: number;
   possessedTimer?: number;
+  /** Active 0.72s Shadow Fiend possession dive state */
+  possessingTargetId?: number | null;
+  possessProgress?: number;
+  possessStartPos?: Vec2;
+  beingPossessedById?: number | null;
   /** Demon Jorogumo maiden <-> spider metamorphosis, Eat & venom DoT */
   jorogumoMutated?: boolean;
   jorogumoMorphTimer?: number;
@@ -674,6 +687,7 @@ export type SimEventType =
   | 'farm_occupied'
   | 'karma_shift'
   | 'peasant_plunder'
+  | 'demon_possess_start'
   | 'demon_possess'
   | 'demon_possess_emerge'
   | 'demon_jorogumo_morph'
@@ -717,6 +731,8 @@ export interface PlayerState {
   sunmoGiftCooldown?: number;
   /** Cooldown (seconds) for praying to Goddess Kitsune at the Hero Altar */
   altarPrayerCooldown?: number;
+  /** Cooldown (seconds) for calling Emergency Town Center Guards (300s = 5m) */
+  townGuardCooldown: number;
   /** Opposing Karma Scale: -500 (Demon Oni 500) .. 0 .. +500 (Goddess Kitsune 500) */
   alignment: number;
   kitsuneGrantedTiers: number[];

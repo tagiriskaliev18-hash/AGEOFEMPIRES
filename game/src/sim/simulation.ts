@@ -440,6 +440,7 @@ export class GameSimulation implements SimCommandHost {
       researchedTechs: [],
       techsInProgress: [],
       altarPrayerCooldown: 0,
+      townGuardCooldown: 0,
       alignment: 0,
       kitsuneGrantedTiers: [],
       oniGrantedTiers: [],
@@ -577,8 +578,6 @@ export class GameSimulation implements SimCommandHost {
       name: string;
       kanji: string;
       description: string;
-      gx: number;
-      gz: number;
       guardians: MythGuardianKind[];
       rewardResources: Resources;
       rewardSpirit?: number;
@@ -590,8 +589,6 @@ export class GameSimulation implements SimCommandHost {
         name: 'Сундук Кобан',
         kanji: '小判箱',
         description: 'Древняя казна с золотыми монетами: +260 золота и +100 дерева.',
-        gx: -24,
-        gz: 28,
         guardians: ['kappa'],
         rewardResources: { wood: 100, food: 0, gold: 260, stone: 0 },
       },
@@ -600,8 +597,6 @@ export class GameSimulation implements SimCommandHost {
         name: 'Реликварий Сакуры',
         kanji: '桜の社',
         description: 'Священный ларец цветения: +240 риса и +75 Небесного Духа.',
-        gx: -48,
-        gz: 2,
         guardians: ['kitsune'],
         rewardResources: { wood: 0, food: 240, gold: 0, stone: 0 },
         rewardSpirit: 75,
@@ -611,8 +606,6 @@ export class GameSimulation implements SimCommandHost {
         name: 'Арсенал Сёгуна',
         kanji: '武具庫',
         description: 'Тайник с доспехами и оружием: +160 золота, +140 камня и 2 самурая.',
-        gx: 2,
-        gz: -4,
         guardians: ['oni', 'tengu'],
         rewardResources: { wood: 0, food: 0, gold: 160, stone: 140 },
         rewardUnit: 'samurai',
@@ -623,8 +616,6 @@ export class GameSimulation implements SimCommandHost {
         name: 'Алтарь Офуда',
         kanji: '御札壇',
         description: 'Храм горных духов: +110 Небесного Духа и +180 золота.',
-        gx: 28,
-        gz: 36,
         guardians: ['tengu'],
         rewardResources: { wood: 0, food: 0, gold: 180, stone: 0 },
         rewardSpirit: 110,
@@ -634,8 +625,6 @@ export class GameSimulation implements SimCommandHost {
         name: 'Нефритовая ступа',
         kanji: '翡翠塔',
         description: 'Реликвия древней династии: +180 дерева, +180 риса и +180 золота.',
-        gx: -26,
-        gz: -36,
         guardians: ['oni'],
         rewardResources: { wood: 180, food: 180, gold: 180, stone: 0 },
       },
@@ -644,8 +633,6 @@ export class GameSimulation implements SimCommandHost {
         name: 'Сокровищница у переправы',
         kanji: '秘宝蔵',
         description: 'Забытый клад речного стража: +220 золота, +120 камня и +50 Духа.',
-        gx: 26,
-        gz: -26,
         guardians: ['kitsune', 'kappa'],
         rewardResources: { wood: 0, food: 0, gold: 220, stone: 120 },
         rewardSpirit: 50,
@@ -662,25 +649,78 @@ export class GameSimulation implements SimCommandHost {
       kappa: { hp: 135, radius: 0.65, dmg: 16, range: 1.85 },
     };
 
+    const margin = MAP_HALF - 20;
+    const basePositions = Object.values(this.map.playerBases).filter((p): p is Vec2 => Boolean(p));
+    const qz = this.map.questZones;
+    const questCenters: Vec2[] = [
+      qz.samuraiHouse,
+      qz.banditCamp,
+      qz.edoiaCity,
+      qz.shumonVillage,
+    ];
+
+    const isValidTreasureSpot = (cx: number, cz: number, minResDist = 10): boolean => {
+      if (cx < -margin || cx > margin || cz < -margin || cz > margin) return false;
+      if (this.map.isWater(cx, cz) || !this.nav.isWorldWalkable(cx, cz)) return false;
+      if (this.map.sampleHeight(cx, cz) < 0.35) return false;
+      const n = this.map.sampleNormal(cx, cz);
+      if (n.y < 0.85) return false;
+      if (basePositions.some((b) => Math.hypot(b.x - cx, b.z - cz) < 34)) return false;
+      if (questCenters.some((q) => Math.hypot(q.x - cx, q.z - cz) < 22)) return false;
+      if (this.treasures.some((t) => Math.hypot(t.x - cx, t.z - cz) < 24)) return false;
+      if (this.buildings.some((b) => Math.hypot(b.x - cx, b.z - cz) < 10)) return false;
+      if (this.resources.some((r) => Math.hypot(r.x - cx, r.z - cz) < minResDist)) return false;
+      return true;
+    };
+
+    const isValidGuardianSpot = (gx: number, gz: number): boolean => {
+      if (gx < -MAP_HALF + 6 || gx > MAP_HALF - 6 || gz < -MAP_HALF + 6 || gz > MAP_HALF - 6) return false;
+      if (this.map.isWater(gx, gz) || !this.nav.isWorldWalkable(gx, gz)) return false;
+      if (this.map.sampleHeight(gx, gz) < 0.25) return false;
+      if (this.buildings.some((b) => Math.hypot(b.x - gx, b.z - gz) < 4.5)) return false;
+      return true;
+    };
+
+    const sectorRotation = this.rng() * Math.PI * 2;
+    const sectorOrder = specs.map((_, i) => i);
+    for (let i = sectorOrder.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      const tmp = sectorOrder[i]!;
+      sectorOrder[i] = sectorOrder[j]!;
+      sectorOrder[j] = tmp;
+    }
+
     for (let idx = 0; idx < specs.length; idx++) {
       const spec = specs[idx]!;
-      // Find clean walkable dry land near desired anchor
-      let tx = spec.gx;
-      let tz = spec.gz;
+      const sectorIdx = sectorOrder[idx]!;
+      const sectorAngle = sectorRotation + (sectorIdx / specs.length) * Math.PI * 2;
+
+      let tx = 0;
+      let tz = 0;
       let found = false;
-      for (let rad = 0; rad <= 22 && !found; rad += 2.5) {
-        const steps = rad === 0 ? 1 : 12;
-        for (let s = 0; s < steps; s++) {
-          const ang = (s / steps) * Math.PI * 2 + idx * 0.7;
-          const cx = clamp(spec.gx + Math.cos(ang) * rad, -MAP_HALF + 10, MAP_HALF - 10);
-          const cz = clamp(spec.gz + Math.sin(ang) * rad, -MAP_HALF + 10, MAP_HALF - 10);
-          if (this.map.isWater(cx, cz) || this.map.sampleHeight(cx, cz) < 0.35) continue;
-          const n = this.map.sampleNormal(cx, cz);
-          if (n.y < 0.85) continue;
-          const nearBldg = this.buildings.some((b) => Math.hypot(b.x - cx, b.z - cz) < 11);
-          const nearRes = this.resources.some((r) => Math.hypot(r.x - cx, r.z - cz) < 3.6);
-          const nearTr = this.treasures.some((t) => Math.hypot(t.x - cx, t.z - cz) < 18);
-          if (!nearBldg && !nearRes && !nearTr) {
+
+      // Primary pass: spread shrines across distinct map sectors with randomized angle & radius
+      for (let attempt = 0; attempt < 96; attempt++) {
+        const angle = sectorAngle + (this.rng() - 0.5) * 0.9;
+        const radius = 22 + this.rng() * 95;
+        const cx = Math.cos(angle) * radius;
+        const cz = Math.sin(angle) * radius;
+        if (isValidTreasureSpot(cx, cz, 10)) {
+          tx = cx;
+          tz = cz;
+          found = true;
+          break;
+        }
+      }
+
+      // Secondary pass: full-map random sampling if the assigned sector was blocked by river/cliffs
+      if (!found) {
+        for (let attempt = 0; attempt < 140; attempt++) {
+          const angle = this.rng() * Math.PI * 2;
+          const radius = 18 + this.rng() * 100;
+          const cx = Math.cos(angle) * radius;
+          const cz = Math.sin(angle) * radius;
+          if (isValidTreasureSpot(cx, cz, 10)) {
             tx = cx;
             tz = cz;
             found = true;
@@ -688,6 +728,7 @@ export class GameSimulation implements SimCommandHost {
           }
         }
       }
+
       if (!found) continue;
 
       const treasureId = this.nextId++;
@@ -695,9 +736,28 @@ export class GameSimulation implements SimCommandHost {
       for (let g = 0; g < spec.guardians.length; g++) {
         const gKind = spec.guardians[g]!;
         const gStats = GUARDIAN_STATS[gKind];
-        const gAng = idx * 1.1 + g * 2.4;
-        const gx = clamp(tx + Math.cos(gAng) * 2.8, -MAP_HALF + 6, MAP_HALF - 6);
-        const gz = clamp(tz + Math.sin(gAng) * 2.8, -MAP_HALF + 6, MAP_HALF - 6);
+        const baseAng = this.rng() * Math.PI * 2 + g * 2.4;
+        let gx = tx;
+        let gz = tz;
+        let gAng = baseAng;
+        let gFound = false;
+
+        for (const rad of [2.8, 3.6, 4.4, 2.2, 5.2]) {
+          for (let step = 0; step < 12; step++) {
+            const ang = baseAng + (step / 12) * Math.PI * 2;
+            const candX = clamp(tx + Math.cos(ang) * rad, -MAP_HALF + 6, MAP_HALF - 6);
+            const candZ = clamp(tz + Math.sin(ang) * rad, -MAP_HALF + 6, MAP_HALF - 6);
+            if (isValidGuardianSpot(candX, candZ)) {
+              gx = candX;
+              gz = candZ;
+              gAng = ang;
+              gFound = true;
+              break;
+            }
+          }
+          if (gFound) break;
+        }
+
         const gy = this.map.sampleHeight(gx, gz);
         const gid = this.nextId++;
         guardianIds.push(gid);
@@ -740,7 +800,7 @@ export class GameSimulation implements SimCommandHost {
         x: tx,
         y: this.map.sampleHeight(tx, tz),
         z: tz,
-        rotation: (idx * 1.37) % (Math.PI * 2),
+        rotation: this.rng() * Math.PI * 2,
         radius: 1.55,
         guardianIds,
         claimed: false,
@@ -873,7 +933,7 @@ export class GameSimulation implements SimCommandHost {
     if (victim.kind !== 'villager' && victim.stance !== 'stand_ground' && victim.order.kind === 'idle') {
       this.issueMove([victim.id], fromX, fromZ, true);
     }
-    this.alertDefendersNearPoint(victim.team, victim.x, victim.z, fromX, fromZ, 12.0);
+    this.alertDefendersNearPoint(victim.team, victim.x, victim.z, fromX, fromZ, 14.0);
   }
 
   private alertDefendersNearPoint(
@@ -883,9 +943,13 @@ export class GameSimulation implements SimCommandHost {
     attackerX: number,
     attackerZ: number,
     radius: number,
+    attackerUnitId?: number,
   ): void {
     if (team === NEUTRAL_TEAM_PEASANTS) {
       this.triggerPeasantPanic(centerX, centerZ, attackerX, attackerZ, Math.max(radius, 14.0), 8.5);
+      return;
+    }
+    if (team === NEUTRAL_TEAM_EDOIA || team === NEUTRAL_TEAM_QUEST || this.sunmoPeaceTimer > 0) {
       return;
     }
     const radSq = radius * radius;
@@ -893,7 +957,15 @@ export class GameSimulation implements SimCommandHost {
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i]!;
       if (u.team !== team || u.hp <= 0 || u.garrisonedInId !== null) continue;
-      if (u.kind === 'villager' || u.kind === 'peaceful_peasant' || u.stance === 'stand_ground' || u.order.kind !== 'idle') {
+      if (
+        u.kind === 'villager' ||
+        u.kind === 'peaceful_peasant' ||
+        u.kind === 'edoia_villager' ||
+        u.kind === 'quest_wife' ||
+        (u.kind === 'quest_samurai' && u.team === NEUTRAL_TEAM_QUEST) ||
+        u.stance === 'stand_ground' ||
+        u.order.kind !== 'idle'
+      ) {
         continue;
       }
       const dx = u.x - centerX;
@@ -903,6 +975,20 @@ export class GameSimulation implements SimCommandHost {
       }
     }
     if (responders.length > 0) {
+      if (attackerUnitId !== undefined) {
+        const atk = this.units.find(
+          (a) =>
+            a.id === attackerUnitId &&
+            a.hp > 0 &&
+            a.garrisonedInId === null &&
+            (a.stealthTimer ?? 0) <= 0 &&
+            this.areTeamsHostile(team, a.team)
+        );
+        if (atk) {
+          this.issueAttackUnit(responders, atk.id);
+          return;
+        }
+      }
       this.issueMove(responders, attackerX, attackerZ, true);
     }
   }
@@ -1714,6 +1800,86 @@ export class GameSimulation implements SimCommandHost {
       detail: '30',
     });
     return { ok: true };
+  }
+
+  /** Emergency Town Center Militia/Guards: spawns 6 temporary guards (60s lifetime, 0 pop, 5m CD) */
+  public callTownGuards(team: TeamId, buildingId?: number): { ok: boolean; count: number; reason?: string } {
+    const player = this.players[team];
+    if (!player || player.defeated) {
+      return { ok: false, count: 0, reason: 'Клан не найден' };
+    }
+    if ((player.townGuardCooldown ?? 0) > 0.05) {
+      const rem = Math.ceil(player.townGuardCooldown);
+      const mins = Math.floor(rem / 60);
+      const secs = String(rem % 60).padStart(2, '0');
+      return { ok: false, count: 0, reason: `Перезарядка призыва стражи: ${mins}:${secs}` };
+    }
+    const tc =
+      (buildingId !== undefined
+        ? this.buildings.find(
+            (b) => b.id === buildingId && b.team === team && b.kind === 'town_center' && b.hp > 0 && b.isConstructed
+          )
+        : undefined) ??
+      this.buildings.find((b) => b.team === team && b.kind === 'town_center' && b.hp > 0 && b.isConstructed);
+    if (!tc) {
+      return { ok: false, count: 0, reason: 'Нет готовой Главной усадьбы' };
+    }
+
+    const meleeKind: UnitKind = player.age >= 3 ? 'samurai' : 'ashigaru';
+    const guardKinds: UnitKind[] = [meleeKind, meleeKind, meleeKind, meleeKind, 'yumi', 'yumi'];
+    const ringRadius = tc.radius + 2.2;
+    const nearEnemy = this.findNearestHostileUnit(tc.x, tc.z, team, 32, 0, true);
+    const nearBeast = nearEnemy ? null : this.findNearestHostileAnimal(tc.x, tc.z, team, 32);
+
+    for (let i = 0; i < guardKinds.length; i++) {
+      const kind = guardKinds[i]!;
+      const angle = (i / guardKinds.length) * Math.PI * 2;
+      let spawnX = clamp(tc.x + Math.cos(angle) * ringRadius, -MAP_HALF + 3, MAP_HALF - 3);
+      let spawnZ = clamp(tc.z + Math.sin(angle) * ringRadius, -MAP_HALF + 3, MAP_HALF - 3);
+      if (!this.nav.isWorldWalkable(spawnX, spawnZ)) {
+        const innerR = tc.radius + 1.35;
+        const altX = clamp(tc.x + Math.cos(angle) * innerR, -MAP_HALF + 3, MAP_HALF - 3);
+        const altZ = clamp(tc.z + Math.sin(angle) * innerR, -MAP_HALF + 3, MAP_HALF - 3);
+        if (this.nav.isWorldWalkable(altX, altZ)) {
+          spawnX = altX;
+          spawnZ = altZ;
+        }
+      }
+      const rot = Math.atan2(Math.cos(angle), Math.sin(angle));
+      const guard = this.spawnUnitEntity(team, kind, spawnX, spawnZ, rot);
+      guard.isTownGuard = true;
+      guard.summonTimer = 60.0;
+      guard.summonMaxTimer = 60.0;
+      guard.stance = 'aggressive';
+      guard.buffTimer = 60.0;
+
+      if (nearEnemy && !(this.isAirborneUnit(nearEnemy) && this.isMeleeOnlyAttacker(kind))) {
+        guard.order = {
+          kind: 'attack_unit',
+          targetId: nearEnemy.id,
+          targetPos: { x: nearEnemy.x, z: nearEnemy.z },
+        };
+        guard.waypoints = this.findUnitPath(guard, nearEnemy.x, nearEnemy.z);
+      } else if (nearBeast) {
+        guard.order = {
+          kind: 'attack_animal',
+          targetId: nearBeast.id,
+          targetPos: { x: nearBeast.x, z: nearBeast.z },
+        };
+        guard.waypoints = this.findUnitPath(guard, nearBeast.x, nearBeast.z);
+      }
+    }
+
+    this.recomputePopulation(team);
+    player.townGuardCooldown = 300.0;
+    this.events.push({
+      type: 'war_cry',
+      team,
+      pos: { x: tc.x, y: tc.y + 1.4, z: tc.z },
+      entityId: tc.id,
+      detail: 'town_guards',
+    });
+    return { ok: true, count: guardKinds.length };
   }
 
   public prayAtAltar(team: TeamId, buildingId: number): boolean {
@@ -2716,6 +2882,10 @@ export class GameSimulation implements SimCommandHost {
 
       this.cancelPendingAttack(u);
       u.gatherTool = null;
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+      u.targetGatherKind = null;
       u.order = {
         kind: attackMove ? 'attack_move' : 'move',
         targetPos: { x: tx, z: tz },
@@ -2755,6 +2925,10 @@ export class GameSimulation implements SimCommandHost {
     for (const u of units) {
       this.cancelPendingAttack(u);
       u.gatherTool = null;
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+      u.targetGatherKind = null;
       u.order = { kind: 'idle' };
       u.waypoints = [];
       u.vx = 0;
@@ -2789,10 +2963,14 @@ export class GameSimulation implements SimCommandHost {
     for (const u of units) {
       this.cancelPendingAttack(u);
       u.gatherTool = null;
-      if (u.carryKind !== null && u.carryKind !== node.resourceKind && u.carryAmount > 0) {
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+      if (u.carryKind !== null && u.carryKind !== node.resourceKind) {
         u.carryAmount = 0;
       }
       u.carryKind = node.resourceKind;
+      u.targetGatherKind = node.resourceKind;
       u.lastGatherNodeId = node.id;
       u.order = {
         kind: 'gather',
@@ -2856,10 +3034,14 @@ export class GameSimulation implements SimCommandHost {
       for (const u of units) {
         this.cancelPendingAttack(u);
         u.gatherTool = null;
-        if (u.carryKind !== null && u.carryKind !== 'food' && u.carryAmount > 0) {
+        u.fleeTimer = 0;
+        u.fleeResumeNodeId = null;
+        u.fleeResumeKind = null;
+        if (u.carryKind !== null && u.carryKind !== 'food') {
           u.carryAmount = 0;
         }
         u.carryKind = 'food';
+        u.targetGatherKind = 'food';
         u.lastGatherNodeId = farm.id;
         u.order = { kind: 'build', targetId: farm.id, targetPos: { x: farm.x, z: farm.z } };
         u.waypoints = this.findUnitPath(u, farm.x, farm.z, this.humanTeams.has(u.team));
@@ -2905,10 +3087,14 @@ export class GameSimulation implements SimCommandHost {
 
       this.cancelPendingAttack(u);
       u.gatherTool = null;
-      if (u.carryKind !== null && u.carryKind !== 'food' && u.carryAmount > 0) {
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+      if (u.carryKind !== null && u.carryKind !== 'food') {
         u.carryAmount = 0;
       }
       u.carryKind = 'food';
+      u.targetGatherKind = 'food';
       u.lastGatherNodeId = targetFarm.id;
       u.order = { kind: 'gather', targetId: targetFarm.id, targetPos: { x: targetFarm.x, z: targetFarm.z } };
       u.waypoints = this.findUnitPath(u, targetFarm.x, targetFarm.z, this.humanTeams.has(u.team));
@@ -2931,11 +3117,15 @@ export class GameSimulation implements SimCommandHost {
     for (const u of units) {
       this.cancelPendingAttack(u);
       u.gatherTool = null;
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
       if (UNITS[u.kind].canGather && animal.foodRemaining > 0) {
-        if (u.carryKind !== null && u.carryKind !== 'food' && u.carryAmount > 0) {
+        if (u.carryKind !== null && u.carryKind !== 'food') {
           u.carryAmount = 0;
         }
         u.carryKind = 'food';
+        u.targetGatherKind = 'food';
         u.lastGatherNodeId = animal.id;
       }
       u.order = {
@@ -2973,6 +3163,10 @@ export class GameSimulation implements SimCommandHost {
     const sharedPath = this.computeSharedTargetPath(units, target.x, target.z, isHuman);
     for (const u of units) {
       u.gatherTool = null;
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+      u.targetGatherKind = null;
       u.order = {
         kind: 'attack_unit',
         targetId: target.id,
@@ -3004,6 +3198,10 @@ export class GameSimulation implements SimCommandHost {
     const sharedPath = this.computeSharedTargetPath(units, target.x, target.z, isHuman);
     for (const u of units) {
       u.gatherTool = null;
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+      u.targetGatherKind = null;
       u.order = {
         kind: 'attack_building',
         targetId: target.id,
@@ -3170,6 +3368,10 @@ export class GameSimulation implements SimCommandHost {
       if (u.team !== team) continue;
       this.cancelPendingAttack(u);
       u.gatherTool = null;
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+      u.targetGatherKind = kind === 'farm' ? 'food' : null;
       u.order = {
         kind: 'build',
         targetId: building.id,
@@ -3258,6 +3460,10 @@ export class GameSimulation implements SimCommandHost {
     for (const u of builders) {
       this.cancelPendingAttack(u);
       u.gatherTool = null;
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+      u.targetGatherKind = bldg.kind === 'farm' ? 'food' : null;
       u.order = {
         kind: bldg.isConstructed ? 'repair' : 'build',
         targetId: bldg.id,
@@ -3592,6 +3798,10 @@ export class GameSimulation implements SimCommandHost {
     for (const u of units) {
       this.cancelPendingAttack(u);
       u.gatherTool = null;
+      u.fleeTimer = 0;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+      u.targetGatherKind = null;
       u.order = {
         kind: 'garrison',
         targetId: bldg.id,
@@ -3913,6 +4123,9 @@ export class GameSimulation implements SimCommandHost {
       }
       if (player.altarPrayerCooldown && player.altarPrayerCooldown > 0) {
         player.altarPrayerCooldown = Math.max(0, player.altarPrayerCooldown - dt);
+      }
+      if (player.townGuardCooldown > 0) {
+        player.townGuardCooldown = Math.max(0, player.townGuardCooldown - dt);
       }
 
       if (this.mode === 'training' && team === 0) {
@@ -4456,6 +4669,8 @@ export class GameSimulation implements SimCommandHost {
             u.deathTimer = DEATH_DESPAWN_SECONDS + 0.5; // Vanish immediately upon returning to Shiro
           } else {
             u.hp = 0;
+            u.selected = false;
+            this.cancelPendingAttack(u);
             u.deathTimer = Math.max(u.deathTimer, DEATH_DESPAWN_SECONDS - 0.65);
           }
         }
@@ -4479,6 +4694,18 @@ export class GameSimulation implements SimCommandHost {
 
       if (u.hp <= 0) {
         this.cancelPendingAttack(u);
+        if (u.possessingTargetId != null) {
+          const v = this.units.find((t) => t.id === u.possessingTargetId);
+          if (v && v.beingPossessedById === u.id) {
+            v.beingPossessedById = null;
+          }
+          u.possessingTargetId = null;
+          u.possessProgress = undefined;
+          u.possessStartPos = undefined;
+        }
+        if (u.beingPossessedById != null) {
+          u.beingPossessedById = null;
+        }
         u.gatherTool = null;
         u.animState = 'Death';
         u.vx = 0;
@@ -4493,6 +4720,15 @@ export class GameSimulation implements SimCommandHost {
         u.isCharged = false;
         u.deathTimer += dt;
         continue;
+      }
+
+      if (u.beingPossessedById != null) {
+        const possessor = this.units.find(
+          (p) => p.id === u.beingPossessedById && p.hp > 0 && p.possessingTargetId === u.id
+        );
+        if (!possessor) {
+          u.beingPossessedById = null;
+        }
       }
 
       if (u.garrisonedInId !== null) {
@@ -4804,6 +5040,114 @@ export class GameSimulation implements SimCommandHost {
         }
       }
 
+      // Active Shadow Fiend (demon_akuryo) 0.72s Cinematic Possession Dive
+      if (u.possessingTargetId != null) {
+        const target = this.units.find(
+          (v) =>
+            v.id === u.possessingTargetId &&
+            v.hp > 0 &&
+            v.garrisonedInId === null &&
+            v.devouredByHeroId == null
+        );
+        if (!target || this.sunmoPeaceTimer > 0) {
+          if (target && target.beingPossessedById === u.id) {
+            target.beingPossessedById = null;
+          }
+          u.possessingTargetId = null;
+          u.possessProgress = undefined;
+          u.possessStartPos = undefined;
+          u.order = { kind: 'idle' };
+          u.animState = 'Idle';
+        } else {
+          const nextProg = Math.min(1.0, (u.possessProgress ?? 0) + dt / 0.72);
+          u.possessProgress = nextProg;
+          u.vx = 0;
+          u.vz = 0;
+          u.waypoints = [];
+          this.cancelPendingAttack(u);
+          u.animState = 'Attack';
+          const startPos = u.possessStartPos ?? { x: u.x, z: u.z };
+          const dx = target.x - u.x;
+          const dz = target.z - u.z;
+          if (Math.hypot(dx, dz) > 0.05) {
+            u.rotation = Math.atan2(dx, dz);
+          }
+          target.stunTimer = Math.max(target.stunTimer ?? 0, 0.12);
+          target.beingPossessedById = u.id;
+
+          if (nextProg >= 0.28) {
+            const diveT = clamp((nextProg - 0.28) / 0.72, 0, 1);
+            const easeInCubic = diveT * diveT * diveT;
+            u.x = startPos.x + (target.x - startPos.x) * easeInCubic;
+            u.z = startPos.z + (target.z - startPos.z) * easeInCubic;
+          }
+          u.y = this.map.sampleHeight(u.x, u.z);
+
+          if (nextProg >= 1.0) {
+            target.beingPossessedById = null;
+            target.stunTimer = 0;
+            u.possessingTargetId = null;
+            u.possessProgress = undefined;
+            u.possessStartPos = undefined;
+
+            const origTeam = target.team;
+            const spiritTeam = u.team;
+            const spiritHp = Math.max(85, u.hp);
+            target.possessedOriginalTeam = origTeam;
+            target.possessedByTeam = spiritTeam;
+            target.possessedSpiritHp = spiritHp;
+            target.possessedTimer = 15.0;
+            target.team = spiritTeam;
+            target.selected = false;
+            this.cancelPendingAttack(target);
+
+            let nearestFormerAlly: UnitEntity | null = null;
+            let nearestAllyDist = Infinity;
+            for (let ai = 0; ai < this.units.length; ai++) {
+              const ally = this.units[ai]!;
+              if (ally.id === target.id || ally.team !== origTeam || ally.hp <= 0 || ally.garrisonedInId !== null) {
+                continue;
+              }
+              const ad = Math.hypot(ally.x - target.x, ally.z - target.z);
+              if (ad < nearestAllyDist) {
+                nearestAllyDist = ad;
+                nearestFormerAlly = ally;
+              }
+            }
+            target.stance = 'aggressive';
+            if (nearestFormerAlly) {
+              target.order = {
+                kind: 'attack_unit',
+                targetId: nearestFormerAlly.id,
+                targetPos: { x: nearestFormerAlly.x, z: nearestFormerAlly.z },
+              };
+              target.waypoints = this.findUnitPath(target, nearestFormerAlly.x, nearestFormerAlly.z);
+            } else {
+              target.order = { kind: 'idle' };
+              target.waypoints = [];
+            }
+
+            this.cancelPendingAttack(u);
+            u.hp = 0;
+            u.selected = false;
+            u.vx = 0;
+            u.vz = 0;
+            u.order = { kind: 'idle' };
+            u.deathTimer = DEATH_DESPAWN_SECONDS + 1;
+            this.recomputePopulation(origTeam);
+            this.recomputePopulation(spiritTeam);
+
+            this.events.push({
+              type: 'demon_possess',
+              team: spiritTeam,
+              pos: { x: target.x, y: target.y + 0.9, z: target.z },
+              entityId: target.id,
+            });
+          }
+          continue;
+        }
+      }
+
       // Active Hero Skill Cast Animation Lock (CastSlam / CastSummon / CastDevour)
       if (u.heroCastAnimTimer && u.heroCastAnimTimer > 0 && u.heroCastAnimState) {
         u.heroCastAnimTimer = Math.max(0, u.heroCastAnimTimer - dt);
@@ -4988,6 +5332,11 @@ export class GameSimulation implements SimCommandHost {
           u.pendingAttackTimer = undefined;
           this.resolvePendingUnitAttack(u);
         }
+      }
+
+      if (u.kind === 'villager' && this.tryVillagerFleeThreat(u, dt)) {
+        u.y = this.map.sampleHeight(u.x, u.z);
+        continue;
       }
 
       switch (u.order.kind) {
@@ -5529,6 +5878,209 @@ export class GameSimulation implements SimCommandHost {
     return false;
   }
 
+  private tryVillagerFleeThreat(u: UnitEntity, dt: number): boolean {
+    if (u.kind !== 'villager' || u.hp <= 0 || u.garrisonedInId !== null) return false;
+    if (
+      u.order.kind === 'attack_unit' ||
+      u.order.kind === 'attack_building' ||
+      u.order.kind === 'attack_animal' ||
+      u.order.kind === 'garrison'
+    ) {
+      return false;
+    }
+    if (this.sunmoPeaceTimer > 0 || u.stance === 'aggressive') return false;
+
+    const isHurt = (u.hurtTimer ?? 0) > 0;
+    const threatRadius = isHurt ? 15.0 : 11.5;
+    const animalRadius = isHurt ? 13.5 : 10.5;
+    const combatThreats: Vec2[] = [];
+    const otherThreats: Vec2[] = [];
+
+    for (let i = 0; i < this.units.length; i++) {
+      const other = this.units[i]!;
+      if (
+        other.id === u.id ||
+        other.hp <= 0 ||
+        other.garrisonedInId !== null ||
+        (other.stealthTimer ?? 0) > 0 ||
+        !this.areTeamsHostile(u.team, other.team)
+      ) {
+        continue;
+      }
+      const d = Math.hypot(other.x - u.x, other.z - u.z);
+      if (d > threatRadius) continue;
+      const oStats = UNITS[other.kind];
+      const isCombatThreat =
+        other.kind !== 'villager' &&
+        other.kind !== 'peaceful_peasant' &&
+        other.kind !== 'edoia_villager' &&
+        other.kind !== 'quest_wife' &&
+        (oStats.attack > 0 || oStats.isAltarHero || this.isDemonUnit(other));
+      if (isCombatThreat) {
+        combatThreats.push({ x: other.x, z: other.z });
+      } else if (isHurt || d < 7.5) {
+        otherThreats.push({ x: other.x, z: other.z });
+      }
+    }
+
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i]!;
+      if (
+        !a.isHostile ||
+        a.dead ||
+        a.hp <= 0 ||
+        (a.team !== null && !this.areTeamsHostile(u.team, a.team))
+      ) {
+        continue;
+      }
+      const d = Math.hypot(a.x - u.x, a.z - u.z);
+      if (d <= animalRadius) {
+        combatThreats.push({ x: a.x, z: a.z });
+      }
+    }
+
+    const activeThreats = combatThreats.length > 0 ? combatThreats : otherThreats;
+    if (activeThreats.length > 0) {
+      if (u.fleeResumeNodeId == null) {
+        if (u.lastGatherNodeId != null) {
+          u.fleeResumeNodeId = u.lastGatherNodeId;
+          u.fleeResumeKind = u.targetGatherKind ?? u.carryKind;
+        } else if (u.order.kind === 'gather' && u.order.targetId !== undefined) {
+          u.fleeResumeNodeId = u.order.targetId;
+          u.fleeResumeKind = u.targetGatherKind ?? u.carryKind ?? 'food';
+        }
+      }
+
+      let cx = 0;
+      let cz = 0;
+      for (let i = 0; i < activeThreats.length; i++) {
+        cx += activeThreats[i]!.x;
+        cz += activeThreats[i]!.z;
+      }
+      cx /= activeThreats.length;
+      cz /= activeThreats.length;
+
+      let awayX = u.x - cx;
+      let awayZ = u.z - cz;
+      const awayLen = Math.hypot(awayX, awayZ);
+      if (awayLen > 0.01) {
+        awayX /= awayLen;
+        awayZ /= awayLen;
+      } else {
+        awayX = Math.sin(u.rotation + Math.PI);
+        awayZ = Math.cos(u.rotation + Math.PI);
+      }
+
+      let safeBldg: BuildingEntity | null = null;
+      let safeDist = Infinity;
+      for (let i = 0; i < this.buildings.length; i++) {
+        const b = this.buildings[i]!;
+        if (
+          b.team !== u.team ||
+          b.hp <= 0 ||
+          !b.isConstructed ||
+          (b.kind !== 'town_center' && b.kind !== 'castle' && b.kind !== 'watch_tower')
+        ) {
+          continue;
+        }
+        const bd = Math.hypot(b.x - u.x, b.z - u.z);
+        if (bd < safeDist) {
+          safeDist = bd;
+          safeBldg = b;
+        }
+      }
+
+      let dirX = awayX;
+      let dirZ = awayZ;
+      if (safeBldg && safeDist > 2.5) {
+        const sdx = (safeBldg.x - u.x) / safeDist;
+        const sdz = (safeBldg.z - u.z) / safeDist;
+        dirX = awayX * 0.55 + sdx * 0.45;
+        dirZ = awayZ * 0.55 + sdz * 0.45;
+        const dLen = Math.hypot(dirX, dirZ) || 1;
+        dirX /= dLen;
+        dirZ /= dLen;
+      }
+
+      const fleeX = clamp(u.x + dirX * 12.0, -MAP_HALF + 4, MAP_HALF - 4);
+      const fleeZ = clamp(u.z + dirZ * 12.0, -MAP_HALF + 4, MAP_HALF - 4);
+      this.cancelPendingAttack(u);
+      this.moveUnitTowardPoint(u, fleeX, fleeZ, dt, false);
+      u.animState = 'Run';
+      u.gatherTool = null;
+      u.fleeTimer = 2.6;
+      return true;
+    }
+
+    if ((u.fleeTimer ?? 0) > 0) {
+      u.fleeTimer = Math.max(0, (u.fleeTimer ?? 0) - dt);
+      const hasThreatWithin15 =
+        this.findNearestHostileUnit(u.x, u.z, u.team, 15.0, 0, true) !== null ||
+        this.findNearestHostileAnimal(u.x, u.z, u.team, 15.0) !== null;
+
+      if (u.fleeTimer >= 1.0 && hasThreatWithin15 && u.waypoints.length > 0) {
+        this.followWaypoints(u, dt, false);
+        u.animState = 'Run';
+        u.gatherTool = null;
+        return true;
+      }
+
+      u.fleeTimer = 0;
+      const resumeId = u.fleeResumeNodeId ?? null;
+      const resumeKind = u.fleeResumeKind ?? null;
+      u.fleeResumeNodeId = null;
+      u.fleeResumeKind = null;
+
+      if (u.carryAmount > 0 && u.carryKind !== null) {
+        if (resumeId !== null) u.lastGatherNodeId = resumeId;
+        if (resumeKind !== null) u.targetGatherKind = resumeKind;
+        this.switchToReturnResource(u);
+        return false;
+      }
+
+      if (resumeId !== null) {
+        const farm = this.buildings.find((b) => b.id === resumeId && b.kind === 'farm' && b.hp > 0);
+        if (farm) {
+          this.issueGatherFarm([u.id], farm.id);
+          return false;
+        }
+        const animal = this.animals.find((a) => a.id === resumeId && (!a.dead || a.foodRemaining > 0));
+        if (animal) {
+          this.issueHuntAnimal([u.id], animal.id);
+          return false;
+        }
+        const node = this.resources.find((r) => r.id === resumeId && !r.depleted && r.amount > 0);
+        if (node) {
+          this.issueGather([u.id], node.id);
+          return false;
+        }
+        if (resumeKind) {
+          const nextNode = this.findNearestResourceNode(
+            u.x,
+            u.z,
+            (r) => r.resourceKind === resumeKind && Math.hypot(r.x - u.x, r.z - u.z) < 26
+          );
+          if (nextNode) {
+            this.issueGather([u.id], nextNode.id);
+            return false;
+          }
+        }
+      }
+
+      if (u.order.kind === 'build' || u.order.kind === 'repair') {
+        u.waypoints = [];
+        return false;
+      }
+
+      u.gatherTool = null;
+      u.order = { kind: 'idle' };
+      u.waypoints = [];
+      u.animState = 'Idle';
+    }
+
+    return false;
+  }
+
   private tickUnitIdle(u: UnitEntity, dt: number): void {
     u.vx = 0;
     u.vz = 0;
@@ -5561,12 +6113,15 @@ export class GameSimulation implements SimCommandHost {
       return;
     }
 
-    const aggroRange =
-      u.stance === 'stand_ground'
-        ? this.getEffectiveUnitRange(u)
+    const isCombatUnit = u.kind !== 'villager';
+    const effRange = this.getEffectiveUnitRange(u);
+    const aggroRange = isCombatUnit
+      ? u.stance === 'stand_ground'
+        ? effRange
         : u.stance === 'defensive'
-          ? Math.max(7.5, this.getEffectiveUnitRange(u) + 2.5)
-          : Math.max(stats.los * 0.75, this.getEffectiveUnitRange(u) + 4.5);
+          ? Math.max(12.0, stats.los * 0.78, effRange + 4.0)
+          : Math.max(15.5, stats.los * 1.0, effRange + 6.0)
+      : Math.max(stats.los * 0.75, effRange + 4.5);
 
     const targetUnit = this.findNearestHostileUnit(
       u.x,
@@ -5590,9 +6145,37 @@ export class GameSimulation implements SimCommandHost {
       return;
     }
 
-    if (u.stance === 'aggressive') {
-      const targetBldg = this.findNearestHostileBuilding(u.x, u.z, u.team, aggroRange);
-      if (targetBldg) {
+    if (isCombatUnit) {
+      const targetAnimal = this.findNearestHostileAnimal(u.x, u.z, u.team, aggroRange);
+      if (targetAnimal) {
+        const distA = Math.hypot(targetAnimal.x - u.x, targetAnimal.z - u.z);
+        if (u.stance !== 'stand_ground' || distA <= effRange + targetAnimal.radius + u.radius + 0.4) {
+          u.order = {
+            kind: 'attack_animal',
+            targetId: targetAnimal.id,
+            targetPos: { x: targetAnimal.x, z: targetAnimal.z },
+          };
+          u.waypoints = u.stance === 'stand_ground' ? [] : this.findUnitPath(u, targetAnimal.x, targetAnimal.z);
+          return;
+        }
+      }
+    }
+
+    const bldgAggroRange =
+      u.stance === 'aggressive'
+        ? aggroRange
+        : u.stance === 'defensive'
+          ? Math.max(10.0, effRange + 3.0)
+          : effRange;
+    const targetBldg = this.findNearestHostileBuilding(u.x, u.z, u.team, bldgAggroRange);
+    if (targetBldg) {
+      if (u.stance === 'stand_ground') {
+        const distB = Math.hypot(targetBldg.x - u.x, targetBldg.z - u.z);
+        if (distB <= effRange + targetBldg.radius + u.radius) {
+          this.performUnitAttackOnBuilding(u, targetBldg);
+          return;
+        }
+      } else {
         u.order = {
           kind: 'attack_building',
           targetId: targetBldg.id,
@@ -5615,43 +6198,91 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private tickUnitMove(u: UnitEntity, dt: number, attackMove: boolean): void {
-    if (
-      attackMove &&
+    const isCombatUnit =
       u.kind !== 'villager' &&
       u.kind !== 'peaceful_peasant' &&
-      this.sunmoPeaceTimer <= 0 &&
+      u.kind !== 'edoia_villager' &&
+      u.kind !== 'quest_wife' &&
+      !(u.kind === 'quest_samurai' && u.team === NEUTRAL_TEAM_QUEST) &&
       u.team !== NEUTRAL_TEAM_EDOIA &&
-      u.team !== NEUTRAL_TEAM_PEASANTS
-    ) {
-      const scanRange = Math.max(UNITS[u.kind].los * 0.75, this.getEffectiveUnitRange(u) + 4);
-      const enemy = this.findNearestHostileUnit(
-        u.x,
-        u.z,
-        u.team,
-        scanRange,
-        0,
-        !this.isMeleeOnlyAttacker(u.kind)
-      );
-      if (enemy) {
-        const dist = Math.hypot(enemy.x - u.x, enemy.z - u.z);
-        if (dist <= this.getEffectiveUnitRange(u) + enemy.radius + u.radius) {
-          this.performUnitAttackOnUnit(u, enemy);
+      u.team !== NEUTRAL_TEAM_PEASANTS;
+
+    if (isCombatUnit && this.sunmoPeaceTimer <= 0) {
+      if (attackMove) {
+        const scanRange = Math.max(14.0, UNITS[u.kind].los * 0.85, this.getEffectiveUnitRange(u) + 5.0);
+        const enemy = this.findNearestHostileUnit(
+          u.x,
+          u.z,
+          u.team,
+          scanRange,
+          0,
+          !this.isMeleeOnlyAttacker(u.kind)
+        );
+        if (enemy) {
+          const dist = Math.hypot(enemy.x - u.x, enemy.z - u.z);
+          if (dist <= this.getEffectiveUnitRange(u) + enemy.radius + u.radius) {
+            this.performUnitAttackOnUnit(u, enemy);
+            return;
+          }
+          if (dist < scanRange) {
+            this.moveUnitTowardPoint(u, enemy.x, enemy.z, dt, true);
+            return;
+          }
+        }
+        const hostileAnimal = this.findNearestHostileAnimal(u.x, u.z, u.team, scanRange);
+        if (hostileAnimal) {
+          u.order = {
+            kind: 'attack_animal',
+            targetId: hostileAnimal.id,
+            targetPos: { x: hostileAnimal.x, z: hostileAnimal.z },
+          };
+          u.waypoints = this.findUnitPath(u, hostileAnimal.x, hostileAnimal.z);
           return;
         }
-        if (dist < scanRange) {
-          this.moveUnitTowardPoint(u, enemy.x, enemy.z, dt, true);
+        const enemyBldg = this.findNearestHostileBuilding(u.x, u.z, u.team, scanRange);
+        if (enemyBldg) {
+          const dist = Math.hypot(enemyBldg.x - u.x, enemyBldg.z - u.z);
+          if (dist <= this.getEffectiveUnitRange(u) + enemyBldg.radius + u.radius) {
+            this.performUnitAttackOnBuilding(u, enemyBldg);
+            return;
+          }
+          this.moveUnitTowardPoint(u, enemyBldg.x, enemyBldg.z, dt, true);
           return;
         }
-      }
-      const enemyBldg = this.findNearestHostileBuilding(u.x, u.z, u.team, scanRange);
-      if (enemyBldg) {
-        const dist = Math.hypot(enemyBldg.x - u.x, enemyBldg.z - u.z);
-        if (dist <= this.getEffectiveUnitRange(u) + enemyBldg.radius + u.radius) {
-          this.performUnitAttackOnBuilding(u, enemyBldg);
-          return;
+      } else if (u.stance !== 'stand_ground') {
+        const distToDest = u.order.targetPos ? Math.hypot(u.order.targetPos.x - u.x, u.order.targetPos.z - u.z) : 0;
+        const nearlyArrived = u.waypoints.length <= 1 && distToDest < 6.0;
+        const isHurt = (u.hurtTimer ?? 0) > 0;
+        if (isHurt || nearlyArrived) {
+          const engageRange = isHurt ? Math.max(10.0, this.getEffectiveUnitRange(u) + 3.0) : 5.5;
+          const enemy = this.findNearestHostileUnit(
+            u.x,
+            u.z,
+            u.team,
+            engageRange,
+            0,
+            !this.isMeleeOnlyAttacker(u.kind)
+          );
+          if (enemy) {
+            u.order = {
+              kind: 'attack_unit',
+              targetId: enemy.id,
+              targetPos: { x: enemy.x, z: enemy.z },
+            };
+            u.waypoints = this.findUnitPath(u, enemy.x, enemy.z);
+            return;
+          }
+          const hostileAnimal = this.findNearestHostileAnimal(u.x, u.z, u.team, engageRange);
+          if (hostileAnimal) {
+            u.order = {
+              kind: 'attack_animal',
+              targetId: hostileAnimal.id,
+              targetPos: { x: hostileAnimal.x, z: hostileAnimal.z },
+            };
+            u.waypoints = this.findUnitPath(u, hostileAnimal.x, hostileAnimal.z);
+            return;
+          }
         }
-        this.moveUnitTowardPoint(u, enemyBldg.x, enemyBldg.z, dt, true);
-        return;
       }
     }
 
@@ -5665,6 +6296,7 @@ export class GameSimulation implements SimCommandHost {
       u.isCharged = false;
       u.gatherTool = null;
       u.animState = 'Idle';
+      this.tickUnitIdle(u, 0);
     }
   }
 
@@ -5857,11 +6489,11 @@ export class GameSimulation implements SimCommandHost {
       if (u.carryAmount > 0) {
         this.switchToReturnResource(u);
       } else {
-        const kind = u.carryKind ?? 'wood';
+        const desiredKind = u.targetGatherKind ?? u.carryKind ?? 'wood';
         const nextNode = this.findNearestResourceNode(
           u.x,
           u.z,
-          (r) => r.resourceKind === kind && Math.hypot(r.x - u.x, r.z - u.z) < 24
+          (r) => r.resourceKind === desiredKind && Math.hypot(r.x - u.x, r.z - u.z) < 24
         );
         if (nextNode) {
           this.issueGather([u.id], nextNode.id);
@@ -5956,7 +6588,7 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private switchToReturnResource(u: UnitEntity): void {
-    const kind = u.carryKind ?? 'wood';
+    const kind = u.carryKind ?? u.targetGatherKind ?? 'wood';
     const dropoff = this.findNearestDropoff(u.team, kind, u.x, u.z);
     u.gatherTool = null;
     if (!dropoff) {
@@ -6035,10 +6667,11 @@ export class GameSimulation implements SimCommandHost {
       }
     }
 
+    const desiredKind = u.targetGatherKind ?? u.carryKind ?? 'wood';
     const fallbackNode = this.findNearestResourceNode(
       u.x,
       u.z,
-      (r) => r.resourceKind === kind && Math.hypot(r.x - u.x, r.z - u.z) < 26
+      (r) => r.resourceKind === desiredKind && Math.hypot(r.x - u.x, r.z - u.z) < 26
     );
     if (fallbackNode) {
       this.issueGather([u.id], fallbackNode.id);
@@ -6151,14 +6784,18 @@ export class GameSimulation implements SimCommandHost {
             u.order = { kind: 'idle' };
             u.animState = 'Idle';
           }
-        } else if (stats.dropoffKinds.length > 0) {
+        } else if (
+          (bldg.kind === 'lumber_camp' || bldg.kind === 'mill' || bldg.kind === 'mining_camp') &&
+          stats.dropoffKinds.length > 0
+        ) {
           const nearRes = this.findNearestResourceNode(
             bldg.x,
             bldg.z,
-            (r) => stats.dropoffKinds.includes(r.resourceKind) && Math.hypot(r.x - bldg.x, r.z - bldg.z) < 22
+            (r) => stats.dropoffKinds.includes(r.resourceKind) && Math.hypot(r.x - bldg.x, r.z - bldg.z) < 16
           );
           if (nearRes) {
             this.issueGather([u.id], nearRes.id);
+            u.targetGatherKind = nearRes.resourceKind;
           } else {
             u.gatherTool = null;
             u.order = { kind: 'idle' };
@@ -6197,11 +6834,23 @@ export class GameSimulation implements SimCommandHost {
       u.animState = 'Idle';
       return;
     }
+    if (
+      u.kind === 'demon_akuryo' &&
+      !u.possessionUsed &&
+      target.beingPossessedById != null &&
+      target.beingPossessedById !== u.id
+    ) {
+      this.cancelPendingAttack(u);
+      u.order = { kind: 'idle' };
+      u.animState = 'Idle';
+      return;
+    }
 
     const dist = Math.hypot(target.x - u.x, target.z - u.z);
     const canPossess =
       u.kind === 'demon_akuryo' &&
       !u.possessionUsed &&
+      u.possessingTargetId == null &&
       target.hp > 0 &&
       target.team !== u.team &&
       this.areTeamsHostile(u.team, target.team) &&
@@ -6209,73 +6858,43 @@ export class GameSimulation implements SimCommandHost {
       target.team !== NEUTRAL_TEAM_EDOIA &&
       target.team !== NEUTRAL_TEAM_QUEST &&
       target.possessedByTeam === undefined &&
+      target.beingPossessedById == null &&
       target.kind !== 'demon_akuryo' &&
       target.kind !== 'kansai_dragon' &&
       !this.isAirborneUnit(target) &&
       target.devouredByHeroId == null &&
       (target.invulnerableTimer ?? 0) <= 0;
 
-    if (canPossess && dist <= Math.max(2.4, u.radius + target.radius + 1.15)) {
-      const origTeam = target.team;
-      const spiritTeam = u.team;
-      const spiritHp = Math.max(85, u.hp);
-      target.possessedOriginalTeam = origTeam;
-      target.possessedByTeam = spiritTeam;
-      target.possessedSpiritHp = spiritHp;
-      target.possessedTimer = 15.0;
-      target.team = spiritTeam;
-      target.selected = false;
-      this.cancelPendingAttack(target);
-
-      // Immediately force possessed host to attack its nearest former ally!
-      let nearestFormerAlly: UnitEntity | null = null;
-      let nearestAllyDist = Infinity;
-      for (let ai = 0; ai < this.units.length; ai++) {
-        const ally = this.units[ai]!;
-        if (ally.id === target.id || ally.team !== origTeam || ally.hp <= 0 || ally.garrisonedInId !== null) {
-          continue;
-        }
-        const ad = Math.hypot(ally.x - target.x, ally.z - target.z);
-        if (ad < nearestAllyDist) {
-          nearestAllyDist = ad;
-          nearestFormerAlly = ally;
-        }
-      }
-      if (nearestFormerAlly) {
-        target.stance = 'aggressive';
-        target.order = {
-          kind: 'attack_unit',
-          targetId: nearestFormerAlly.id,
-          targetPos: { x: nearestFormerAlly.x, z: nearestFormerAlly.z },
-        };
-        target.waypoints = this.findUnitPath(target, nearestFormerAlly.x, nearestFormerAlly.z);
-      } else {
-        target.stance = 'aggressive';
-        target.order = { kind: 'idle' };
-        target.waypoints = [];
-      }
-
+    const possessTriggerDist = Math.max(3.6, u.radius + target.radius + 2.2);
+    if (canPossess && dist <= possessTriggerDist) {
       this.cancelPendingAttack(u);
-      u.hp = 0;
-      u.selected = false;
+      this.cancelPendingAttack(target);
+      u.possessingTargetId = target.id;
+      u.possessProgress = 0;
+      u.possessStartPos = { x: u.x, z: u.z };
       u.vx = 0;
       u.vz = 0;
-      u.order = { kind: 'idle' };
-      u.deathTimer = DEATH_DESPAWN_SECONDS + 1;
-      this.recomputePopulation(origTeam);
-      this.recomputePopulation(spiritTeam);
+      u.waypoints = [];
+      u.rotation = Math.atan2(target.x - u.x, target.z - u.z);
+      u.animState = 'Attack';
+
+      target.beingPossessedById = u.id;
+      target.stunTimer = Math.max(target.stunTimer ?? 0, 0.78);
+      target.vx = 0;
+      target.vz = 0;
 
       this.events.push({
-        type: 'demon_possess',
-        team: spiritTeam,
-        pos: { x: target.x, y: target.y + 0.9, z: target.z },
-        entityId: target.id,
+        type: 'demon_possess_start',
+        team: u.team,
+        pos: { x: u.x, y: u.y + 1.0, z: u.z },
+        entityId: u.id,
+        detail: String(target.id),
       });
       return;
     }
 
     const effRange = canPossess
-      ? Math.min(this.getEffectiveUnitRange(u) + target.radius + u.radius, Math.max(2.35, u.radius + target.radius + 1.05))
+      ? possessTriggerDist
       : this.getEffectiveUnitRange(u) + target.radius + u.radius;
     const minRange = UNITS[u.kind].minRange;
     const isMelee = !UNITS[u.kind].projectileKind;
@@ -6376,6 +6995,12 @@ export class GameSimulation implements SimCommandHost {
       : this.getEffectiveUnitRange(u) + animal.radius + u.radius + 0.4;
     const dist = Math.hypot(animal.x - u.x, animal.z - u.z);
     if (dist > effRange) {
+      if (u.stance === 'stand_ground' && !isVillagerHunter) {
+        this.cancelPendingAttack(u);
+        u.order = { kind: 'idle' };
+        u.animState = 'Idle';
+        return;
+      }
       this.moveUnitTowardPoint(u, animal.x, animal.z, dt, true);
       return;
     }
@@ -8591,6 +9216,9 @@ export class GameSimulation implements SimCommandHost {
     const finalDmg = Math.max(1, Math.round((rawDamage - armor) * hatamotoMitigation));
     target.hp = Math.max(0, target.hp - finalDmg);
     target.hitFlashTimer = Math.max(target.hitFlashTimer, flashDuration);
+    if (target.hp > 0 && attackerTeam !== target.team && target.team !== NEUTRAL_TEAM_PEASANTS) {
+      target.hurtTimer = Math.max(target.hurtTimer ?? 0, 3.5);
+    }
 
     if (target.team === NEUTRAL_TEAM_PEASANTS && target.hp > 0) {
       const atkUnit = this.units.find((u) => u.team === attackerTeam && u.hp > 0 && Math.hypot(u.x - target.x, u.z - target.z) < 30);
@@ -8599,6 +9227,41 @@ export class GameSimulation implements SimCommandHost {
       this.triggerPeasantPanic(target.x, target.z, fromX, fromZ, 12.0, 8.5);
       if (isPlayableTeam(attackerTeam)) {
         this.failPeasantQuestForEntity(target.id, 'unit');
+      }
+    } else if (
+      attackerTeam !== target.team &&
+      target.team !== NEUTRAL_TEAM_EDOIA &&
+      target.team !== NEUTRAL_TEAM_QUEST &&
+      this.sunmoPeaceTimer <= 0
+    ) {
+      let nearestAtkUnit: UnitEntity | null = null;
+      let bestAtkDist = 28.0;
+      for (let ai = 0; ai < this.units.length; ai++) {
+        const au = this.units[ai]!;
+        if (au.team !== attackerTeam || au.hp <= 0 || au.garrisonedInId !== null || (au.stealthTimer ?? 0) > 0) {
+          continue;
+        }
+        const ad = Math.hypot(au.x - target.x, au.z - target.z);
+        if (ad < bestAtkDist) {
+          bestAtkDist = ad;
+          nearestAtkUnit = au;
+        }
+      }
+      if (nearestAtkUnit) {
+        this.alertDefendersNearPoint(
+          target.team,
+          target.x,
+          target.z,
+          nearestAtkUnit.x,
+          nearestAtkUnit.z,
+          14.0,
+          nearestAtkUnit.id
+        );
+      } else {
+        const nearBeast = this.findNearestHostileAnimal(target.x, target.z, target.team, 18.0);
+        if (nearBeast) {
+          this.alertDefendersNearPoint(target.team, target.x, target.z, nearBeast.x, nearBeast.z, 14.0);
+        }
       }
     }
 
@@ -9068,6 +9731,7 @@ export class GameSimulation implements SimCommandHost {
     const player = this.players[team];
     let pop = 0;
     for (const u of this.units) {
+      if (u.isTownGuard) continue;
       if (u.team === team && u.hp > 0 && !u.isDemonCopy) {
         pop += UNITS[u.kind].popCost;
       }
@@ -9190,6 +9854,33 @@ export class GameSimulation implements SimCommandHost {
       if (d <= maxRange + u.radius && d >= minRange && d < bestDist) {
         bestDist = d;
         best = u;
+      }
+    }
+    return best;
+  }
+
+  private findNearestHostileAnimal(
+    x: number,
+    z: number,
+    myTeam: TeamId,
+    maxRange: number
+  ): AnimalEntity | null {
+    let best: AnimalEntity | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i]!;
+      if (
+        a.dead ||
+        a.hp <= 0 ||
+        !a.isHostile ||
+        (a.team !== null && !this.areTeamsHostile(myTeam, a.team))
+      ) {
+        continue;
+      }
+      const d = Math.hypot(a.x - x, a.z - z);
+      if (d <= maxRange + a.radius && d < bestDist) {
+        bestDist = d;
+        best = a;
       }
     }
     return best;

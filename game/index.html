@@ -9,6 +9,12 @@
     <link rel="icon" type="image/png" sizes="256x256" href="./assets/ui/app-icon-256.png?v=3" />
     <link rel="apple-touch-icon" sizes="512x512" href="./assets/ui/app-icon-512.png?v=3" />
     <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Rubik:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
     <style>
       @font-face {
         font-family: 'GeorgiaLocal';
@@ -68,108 +74,145 @@
     <div id="selection-box" hidden></div>
 
     <!-- Top Resource & Shogunate Lacquer-Gold Banner -->
-    <header id="top-bar" class="aoe-panel okami-scroll era-age-1" hidden>
+    <header id="top-bar" class="top-bar-aaa era-age-1" hidden>
       <div class="top-bar-left">
-        <!-- Wood: Bamboo & Timber Bundle -->
+        <!-- Wood: Stacked Cedar Timber Logs -->
         <div class="res-chip" data-res="wood" title="Дерево и бамбук">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="4" y="6" width="5" height="14" rx="1.5" fill="#709448" stroke="#15110f" stroke-width="1.3" />
-            <rect x="9.5" y="4" width="5" height="16" rx="1.5" fill="#88ad5a" stroke="#15110f" stroke-width="1.3" />
-            <rect x="15" y="7" width="5" height="13" rx="1.5" fill="#62833d" stroke="#15110f" stroke-width="1.3" />
-            <path stroke="#15110f" stroke-width="1.2" d="M4 11h5M9.5 9.5h5M9.5 14.5h5M15 12h5" />
-            <path stroke="#c92b1d" stroke-width="1.8" d="M3.5 16.5h17" />
+            <rect x="3" y="13" width="14" height="6" rx="2.5" fill="#c9742c" stroke="#120d10" stroke-width="1.6" />
+            <circle cx="17" cy="16" r="2.8" fill="#ffdba8" stroke="#120d10" stroke-width="1.5" />
+            <rect x="7" y="7.5" width="13.5" height="6" rx="2.5" fill="#e59546" stroke="#120d10" stroke-width="1.6" />
+            <circle cx="20" cy="10.5" r="2.7" fill="#ffe5bc" stroke="#120d10" stroke-width="1.5" />
+            <rect x="3.5" y="4" width="11.5" height="5.5" rx="2.3" fill="#f0a85e" stroke="#120d10" stroke-width="1.5" />
           </svg>
-          <span id="res-wood" class="res-val">200</span>
+          <div class="res-meta">
+            <span class="res-name">Дерево</span>
+            <span id="res-wood" class="res-val">200</span>
+          </div>
         </div>
 
-        <!-- Food: Japanese Rice Bowl & Sheaf -->
+        <!-- Food: Rice Bowl & Golden Sheaf -->
         <div class="res-chip" data-res="food" title="Рис и провизия">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M5 12a7 7 0 0 1 14 0z" fill="#f5ebd3" stroke="#15110f" stroke-width="1.3" />
-            <path d="M4 12h16c0 4.5-3.2 7.5-8 7.5S4 16.5 4 12z" fill="#c92b1d" stroke="#15110f" stroke-width="1.3" />
-            <path d="M8.5 19.2h7l-.8 2H9.3z" fill="#7d1b12" stroke="#15110f" stroke-width="1.2" />
-            <path stroke="#f5cc66" stroke-width="1.4" stroke-linecap="round" d="M13 7l6-4M15.5 8l4.5-3" />
+            <path d="M5 12.5a7 7 0 0 1 14 0z" fill="#fff3d6" stroke="#120d10" stroke-width="1.5" />
+            <path d="M3.8 12.5h16.4c0 4.6-3.3 7.4-8.2 7.4S3.8 17.1 3.8 12.5z" fill="#d93829" stroke="#120d10" stroke-width="1.5" />
+            <path d="M8.5 19.6h7l-.8 1.9H9.3z" fill="#8c1f14" stroke="#120d10" stroke-width="1.3" />
+            <path d="M12.5 9.5C14 5.5 17 3.8 20.5 3.5" fill="none" stroke="#7ce858" stroke-width="2.1" stroke-linecap="round" />
+            <ellipse cx="16.5" cy="5.5" rx="2.2" ry="1.1" transform="rotate(-25 16.5 5.5)" fill="#7ce858" stroke="#120d10" stroke-width="1" />
+            <ellipse cx="19.5" cy="4.2" rx="2" ry="1" transform="rotate(-15 19.5 4.2)" fill="#a8f573" stroke="#120d10" stroke-width="1" />
           </svg>
-          <span id="res-food" class="res-val">200</span>
+          <div class="res-meta">
+            <span class="res-name">Еда</span>
+            <span id="res-food" class="res-val">200</span>
+          </div>
         </div>
 
-        <!-- Gold: Koban Oval Coin -->
+        <!-- Gold: Radiant Koban Oval Coin -->
         <div class="res-chip" data-res="gold" title="Золото (Кобан)">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="6.5" y="3" width="11" height="18" rx="5.5" fill="#d9a438" stroke="#15110f" stroke-width="1.3" />
-            <rect x="8.5" y="5" width="7" height="14" rx="3.5" fill="#f5cc66" stroke="#7d5b20" stroke-width="0.9" />
-            <path stroke="#5c3e0b" stroke-width="1.3" d="M9.5 9h5M9.5 12h5M9.5 15h5" />
+            <rect x="6" y="2.5" width="12" height="19" rx="6" fill="#f0a91a" stroke="#120d10" stroke-width="1.6" />
+            <rect x="8.2" y="4.8" width="7.6" height="14.4" rx="3.8" fill="#ffd447" stroke="#8c5a08" stroke-width="1" />
+            <path stroke="#5c3806" stroke-width="1.5" stroke-linecap="round" d="M9.5 9h5M9.5 12h5M9.5 15h5" />
           </svg>
-          <span id="res-gold" class="res-val">100</span>
+          <div class="res-meta">
+            <span class="res-name">Золото</span>
+            <span id="res-gold" class="res-val">100</span>
+          </div>
         </div>
 
-        <!-- Stone: Ishigaki Castle Stone -->
+        <!-- Stone: Chiseled Slate-Silver Block -->
         <div class="res-chip" data-res="stone" title="Камень (Исигаки)">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
-            <polygon points="4,16 7,7 14,5 20,9 19,17 10,19" fill="#9ea5ad" stroke="#15110f" stroke-width="1.3" />
-            <polygon points="7,7 14,5 14.5,11.5 9,12.5" fill="#d8dfe6" />
-            <polygon points="14.5,11.5 20,9 19,17 10,19" fill="#6b727b" />
+            <polygon points="3.5,16 6.8,6.5 14.5,4.2 20.5,8.8 19.2,17.5 10,19.8" fill="#a8c0d8" stroke="#120d10" stroke-width="1.6" stroke-linejoin="round" />
+            <polygon points="6.8,6.5 14.5,4.2 14.8,11.6 8.8,12.8" fill="#dceaf7" />
+            <polygon points="14.8,11.6 20.5,8.8 19.2,17.5 10,19.8" fill="#6b829b" />
           </svg>
-          <span id="res-stone" class="res-val">200</span>
+          <div class="res-meta">
+            <span class="res-name">Камень</span>
+            <span id="res-stone" class="res-val">200</span>
+          </div>
         </div>
 
-        <!-- Population: Samurai Kabuto Helmet -->
-        <div class="res-chip res-pop" data-res="pop" title="Население / Лимит">
+        <!-- Population: Sky-Azure Samurai Kabuto -->
+        <div class="res-chip res-pop" data-res="pop" title="Население / Лимит жилья">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M5 13a7 7 0 0 1 14 0v3.5l-2.5 2H7.5L5 16.5z" fill="#3a3330" stroke="#15110f" stroke-width="1.3" />
-            <path d="M3.5 15.5l3-1.5v3.5l-3 1zM20.5 15.5l-3-1.5v3.5l3 1z" fill="#c92b1d" stroke="#15110f" stroke-width="1.1" />
-            <path d="M12 10L8.2 4.5l2.3 1.5L12 3.5l1.5 2.5 2.3-1.5z" fill="#f5cc66" stroke="#15110f" stroke-width="1" />
+            <path d="M5 13a7 7 0 0 1 14 0v3.5l-2.5 2H7.5L5 16.5z" fill="#274c78" stroke="#120d10" stroke-width="1.5" />
+            <path d="M3.2 15.5l3.2-1.5v3.6l-3.2 1zM20.8 15.5l-3.2-1.5v3.6l3.2 1z" fill="#66ccff" stroke="#120d10" stroke-width="1.3" />
+            <path d="M12 10.2L8 4.2l2.5 1.7L12 3.2l1.5 2.7L16 4.2z" fill="#ffd447" stroke="#120d10" stroke-width="1.2" stroke-linejoin="round" />
           </svg>
-          <span id="res-pop" class="res-val">3/5</span>
+          <div class="res-meta">
+            <span class="res-name">Люди</span>
+            <span id="res-pop" class="res-val">3/5</span>
+          </div>
         </div>
 
-        <!-- Spirit of Kami: Luminous Sakura-Gold -->
+        <!-- Spirit of Kami: Luminous Sakura-Violet Flame -->
         <div class="res-chip res-spirit" data-res="spirit" title="Дух Ками (霊力) для Небесной Кисти">
           <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="8" fill="#f3a4be" fill-opacity="0.28" stroke="#f5cc66" stroke-width="1.3" />
-            <path d="M12 5.2c1.6 2.5 4.8 3.2 4.8 6.3a4.8 4.8 0 0 1-9.6 0c0-3.1 3.2-3.8 4.8-6.3z" fill="#f3a4be" stroke="#15110f" stroke-width="1.1" />
-            <circle cx="12" cy="12.5" r="2.1" fill="#fff6e0" />
+            <circle cx="12" cy="12" r="8.8" fill="#e07aff" fill-opacity="0.24" stroke="#e07aff" stroke-opacity="0.65" stroke-width="1.3" />
+            <path d="M12 4.2c2.1 2.8 5.4 4.1 5.4 7.7a5.4 5.4 0 0 1-10.8 0c0-3.6 3.3-4.9 5.4-7.7z" fill="#e07aff" stroke="#120d10" stroke-width="1.4" />
+            <path d="M12 9.4c1 1.4 2.3 2 2.3 3.7a2.3 2.3 0 0 1-4.6 0c0-1.7 1.3-2.3 2.3-3.7z" fill="#ffe6ff" />
           </svg>
-          <span class="spirit-kanji" aria-hidden="true">霊力</span>
-          <span id="res-spirit" class="res-val spirit-val">60/120</span>
+          <div class="res-meta">
+            <span class="res-name">Дух</span>
+            <span id="res-spirit" class="res-val spirit-val">60/120</span>
+          </div>
         </div>
       </div>
 
       <div class="top-bar-center">
         <div class="age-emblem era-age-1" id="hud-age-badge" title="Текущая эпоха клана">
           <span class="hanko-seal age-kanji" id="hud-age-kanji">弥生</span>
-          <span class="age-name" id="hud-age-name">I Эпоха Яёй</span>
+          <span class="age-name" id="hud-age-name">I · Яёй</span>
         </div>
         <div class="civ-pill" id="hud-civ-name">Ода 織田</div>
       </div>
 
       <div class="top-bar-right">
-        <button id="btn-idle-villager" class="top-btn top-btn-alert" type="button" title="Выбрать свободного крестьянина (.)">
-          <span class="top-btn-label">Без дела</span>
+        <button id="btn-idle-villager" class="top-btn top-btn-alert" type="button" title="Свободные крестьяне [.]">
+          <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9.5 3.5l3 3M3 13l7-7M7 4l5 5" />
+          </svg>
           <span id="idle-villager-count" class="badge-count">0</span>
         </button>
-        <button id="btn-focus-tc" class="top-btn" type="button" title="Перейти к Главной усадьбе Ясики (Пробел)">Ясики</button>
-        <button id="btn-reset-cam" class="top-btn" type="button" title="Сбросить угол камеры">Камера</button>
-        <span class="top-divider"></span>
-        <span id="hud-timer" class="match-timer">00:00</span>
-        <span id="hud-fps" class="fps-pill" title="Текущая частота кадров (FPS)">60 FPS</span>
-        <span id="hud-ping" class="fps-pill ping-pill" hidden title="Задержка сети (пинг)">🟢 0 мс</span>
-        <button
-          id="btn-time-of-day"
-          class="top-btn top-btn-time phase-day"
-          data-phase="day"
-          type="button"
-          title="Сменить время суток (N): Рассвет → День → Закат → Ночь"
-        >
-          昼 День
-        </button>
-        <button id="btn-quality" class="top-btn top-btn-compact" type="button" title="Качество графики: Высокое">Выс</button>
-        <button id="btn-speed" class="top-btn top-btn-compact" type="button" title="Скорость игры">1×</button>
-        <button id="btn-pause" class="top-btn top-btn-compact" type="button" title="Пауза">⏸</button>
-        <button id="btn-mute" class="top-btn top-btn-compact" type="button" title="Звук">🔊</button>
-        <button id="btn-main-menu" class="top-btn" type="button" title="Вернуться в главное меню">☰ Меню</button>
-        <button id="btn-fullscreen" class="top-btn top-btn-compact" type="button" title="Полный экран (F11)">⛶</button>
-        <button id="btn-exit-game" class="top-btn top-btn-compact" type="button" title="Выйти из игры">✕</button>
+
+        <div class="top-telemetry-capsule">
+          <span id="hud-timer" class="match-timer">00:00</span>
+          <span id="hud-fps" class="fps-pill" hidden aria-hidden="true">60 FPS</span>
+          <span id="hud-ping" class="fps-pill ping-pill" hidden title="Задержка сети (пинг)">0 мс</span>
+        </div>
+
+        <div class="top-pill-group">
+          <button id="btn-pause" class="top-btn top-btn-compact" type="button" title="Пауза">
+            <svg class="ui-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <rect x="4" y="3" width="3" height="10" rx="0.8" />
+              <rect x="9" y="3" width="3" height="10" rx="0.8" />
+            </svg>
+          </button>
+          <button id="btn-hud-settings" class="top-btn" type="button" title="Настройки игры">
+            <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2" />
+              <path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M12.1 3.9l-.9.9M4.8 11.2l-.9.9" />
+            </svg>
+            <span>Настройки</span>
+          </button>
+          <button id="btn-main-menu" class="top-btn" type="button" title="Меню паузы [Esc]">
+            <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+              <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+            </svg>
+            <span>Меню</span>
+          </button>
+        </div>
+
+        <!-- Hidden DOM sentinels kept for HudController compatibility (controls live in Settings / Hotkeys) -->
+        <button id="btn-speed" class="top-btn-hidden" type="button" hidden aria-hidden="true">1×</button>
+        <button id="btn-mute" class="top-btn-hidden" type="button" hidden aria-hidden="true">Звук</button>
+        <button id="btn-fullscreen" class="top-btn-hidden" type="button" hidden aria-hidden="true">Экран</button>
+        <button id="btn-focus-tc" class="top-btn-hidden" type="button" hidden aria-hidden="true">Ясики</button>
+        <button id="btn-reset-cam" class="top-btn-hidden" type="button" hidden aria-hidden="true">Камера</button>
+        <button id="btn-time-of-day" class="top-btn-hidden" data-phase="day" type="button" hidden aria-hidden="true">День</button>
+        <button id="btn-quality" class="top-btn-hidden" type="button" hidden aria-hidden="true">Выс</button>
+        <button id="btn-exit-game" class="top-btn-hidden" type="button" hidden aria-hidden="true">Выход</button>
       </div>
     </header>
 
@@ -182,10 +225,10 @@
       <span id="sunmo-peace-text" class="sunmo-peace-text">ДАР БОГИНИ СУНЬМО · Всеобщее перемирие: 30с (разрешена только охота на зверей)</span>
     </div>
 
-    <!-- Collapsible Story Quests Scroll Tracker (Top-Left) -->
-    <aside id="quest-tracker" class="aoe-panel quest-tracker" hidden aria-label="Свиток заданий">
+    <!-- Collapsible Story Quests Floating Tracker (Top-Left) -->
+    <aside id="quest-tracker" class="quest-tracker" hidden aria-label="Задания долины">
       <button id="quest-tracker-toggle" class="quest-tracker-header" type="button">
-        <span><span class="hanko-mini">務</span> Задания долины · 任務</span>
+        <span><span class="qt-dot" aria-hidden="true"></span> Задания долины</span>
         <span id="quest-tracker-arrow">▾</span>
       </button>
       <div id="quest-tracker-list" class="quest-tracker-list"></div>
@@ -203,7 +246,7 @@
         </div>
         <p id="quest-dialog-body" class="quest-dialog-body"></p>
         <div class="quest-dialog-actions">
-          <button id="btn-quest-dialog-focus" class="menu-secondary-btn" type="button" hidden>📍 Показать на карте</button>
+          <button id="btn-quest-dialog-focus" class="menu-secondary-btn" type="button" hidden>Показать на карте</button>
           <button id="btn-quest-dialog-accept" class="menu-primary-btn gold-cta-btn" type="button" hidden>Помочь</button>
           <button id="btn-quest-dialog-ok" class="gold-cta-btn" type="button">Понятно · 承知</button>
         </div>
@@ -255,8 +298,8 @@
             <button id="btn-sandbox-spirit" class="sandbox-action-btn" type="button" title="Восстановить Дух Ками до максимума">+Дух Ками</button>
             <button id="btn-sandbox-ai" class="sandbox-action-btn" type="button" title="Включить или выключить ИИ противника">ИИ: Выкл</button>
             <button id="btn-sandbox-reveal" class="sandbox-action-btn is-active" type="button" title="Открыть или скрыть туман войны">Туман: Откр</button>
-            <button id="btn-sandbox-kitsune" class="sandbox-action-btn sandbox-kitsune-btn" type="button" title="Добавить +100 к шкале Богини Кицунэ">🦊 +100 Кицунэ</button>
-            <button id="btn-sandbox-oni" class="sandbox-action-btn sandbox-oni-btn" type="button" title="Добавить +100 к шкале Демона Они">👹 +100 Они</button>
+            <button id="btn-sandbox-kitsune" class="sandbox-action-btn sandbox-kitsune-btn" type="button" title="Добавить +100 к шкале Богини Кицунэ">狐 +100 Кицунэ</button>
+            <button id="btn-sandbox-oni" class="sandbox-action-btn sandbox-oni-btn" type="button" title="Добавить +100 к шкале Демона Они">鬼 +100 Они</button>
           </div>
         </div>
 
@@ -330,8 +373,21 @@
       </div>
     </div>
 
-    <!-- Bottom 3-Column Emakimono Command Deck (Minimap LEFT · Selection CENTER · Skills/Commands RIGHT) -->
+    <!-- Bottom 4-Column Emakimono Command Deck (Minimap + Karma LEFT · Actions CENTER · Info Scroll FAR RIGHT) -->
     <footer id="bottom-hud" hidden>
+      <div
+        id="hud-resize-handle"
+        class="hud-resize-handle"
+        role="slider"
+        tabindex="0"
+        aria-label="Изменить размер нижней панели HUD"
+        aria-valuemin="72"
+        aria-valuemax="138"
+        aria-valuenow="100"
+        title="Потяните вверх/вниз для изменения размера HUD · Двойной клик — сбросить"
+      >
+        <span class="hud-resize-grip">↕ Размер HUD</span>
+      </div>
       <!-- Left: Ukiyo-e Cartographer's Isometric Diamond Minimap -->
       <section id="minimap-wrap" class="aoe-panel hud-col-right">
         <div class="minimap-frame">
@@ -343,7 +399,7 @@
         </div>
       </section>
 
-      <!-- Karma Art Dock: Dual Kitsune & Oni Fine-Art Cards + Live Vertical Column Gauges -->
+      <!-- Left-Inner: Karma Art Dock (Dual Kitsune & Oni Fine-Art Cards + Live Vertical Column Gauges) -->
       <section id="hud-karma-dock" class="aoe-panel hud-karma-dock" title="Нажмите, чтобы открыть Свиток Пути Кицунэ ↔ Они (все отметки и бонусы)">
         <button id="btn-open-karma" class="karma-dock-btn" type="button">
           <div class="karma-dock-pair">
@@ -389,8 +445,44 @@
         </button>
       </section>
 
-      <!-- Center: Portrait & Selection / Queue -->
-      <section id="hud-selection-panel" class="aoe-panel hud-col-left">
+      <!-- Center: Wide 2-Section Shoji Action Command Hub -->
+      <section id="hud-command-panel" class="aoe-panel hud-col-center">
+        <div class="command-header">
+          <span id="cmd-context-title" class="cmd-context-title">ПРИКАЗЫ · 号令</span>
+          <button id="btn-cmd-stop" class="cmd-header-stop-btn" type="button" hidden title="Остановить выбранных юнитов">■ Стоп</button>
+          <span id="cmd-build-banner" class="cmd-build-banner" hidden></span>
+        </div>
+        <div id="command-grid" class="command-grid-split" role="group" aria-label="Панель действий">
+          <div id="cmd-empty-state" class="cmd-empty-state">
+            <div class="cmd-empty-title">Выберите отряд или постройку · ЛКМ выбор · ПКМ приказ</div>
+            <div class="cmd-empty-actions">
+              <button id="btn-empty-focus-tc" class="cmd-empty-btn" type="button" title="Выбрать и приблизить Главную усадьбу Ясики [Пробел]">
+                <img src="./assets/icons/bldg_jp_tc.png" class="empty-btn-art" alt="" />
+                <span class="empty-btn-label">Главная усадьба</span>
+                <kbd class="cmd-kbd">Пробел</kbd>
+              </button>
+              <button id="btn-empty-idle-villager" class="cmd-empty-btn cmd-empty-btn-idle" type="button" title="Найти свободного крестьянина [.]">
+                <img src="./assets/icons/unit_villager.png" class="empty-btn-art" alt="" />
+                <span class="empty-btn-label">Свободный крестьянин</span>
+                <kbd class="cmd-kbd">.</kbd>
+                <span id="empty-idle-count" class="empty-idle-badge" hidden>0</span>
+              </button>
+            </div>
+          </div>
+          <div id="cmd-group-primary" class="cmd-group cmd-group-primary" hidden>
+            <div id="cmd-group-primary-title" class="cmd-group-title">ОТРЯДЫ · 徴兵</div>
+            <div id="cmd-group-primary-slots" class="cmd-group-slots"></div>
+          </div>
+          <div id="cmd-split-divider" class="cmd-split-divider" hidden></div>
+          <div id="cmd-group-secondary" class="cmd-group cmd-group-secondary" hidden>
+            <div id="cmd-group-secondary-title" class="cmd-group-title">УЛУЧШЕНИЯ · 研究</div>
+            <div id="cmd-group-secondary-slots" class="cmd-group-slots"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Far Right: Portrait & Selection / Queue Info Scroll -->
+      <section id="hud-selection-panel" class="aoe-panel hud-col-info">
         <div id="selection-empty" class="selection-empty">
           <div class="empty-seal">大神</div>
           <div class="empty-text">Выберите отряд, крестьянина или постройку клана</div>
@@ -443,16 +535,14 @@
           <div id="multi-grid" class="multi-grid"></div>
         </div>
       </section>
-
-      <!-- Right: 4x3 Shoji Manga Action Command Grid -->
-      <section id="hud-command-panel" class="aoe-panel hud-col-center">
-        <div class="command-header">
-          <span id="cmd-context-title" class="cmd-context-title">ПРИКАЗЫ · 号令</span>
-          <span id="cmd-build-banner" class="cmd-build-banner" hidden></span>
-        </div>
-        <div id="command-grid" class="command-grid" role="group" aria-label="Сетка команд"></div>
-      </section>
     </footer>
+
+    <!-- Live Floating Hover Target Pill -->
+    <div id="hud-hover-pill" class="hud-hover-pill" data-tone="neutral" hidden>
+      <span id="hud-hover-icon" class="hud-hover-icon"></span>
+      <span id="hud-hover-title" class="hud-hover-title"></span>
+      <span id="hud-hover-hint" class="hud-hover-hint"></span>
+    </div>
 
     <!-- Okami Washi Comic Callout Hover Tooltip -->
     <div id="hud-tooltip" class="hud-tooltip okami-tooltip" hidden role="tooltip">
@@ -590,7 +680,7 @@
           <div class="kakejiku-kanji-col kanji-col-right" aria-hidden="true">戦国絵巻</div>
 
           <div class="okami-crest-row">
-            <div class="sun-disc-crest">☀</div>
+            <div class="sun-disc-crest">陽</div>
             <div class="hanko-stamp" title="Печать Аматэрасу — Оками">大神</div>
           </div>
           <h1 class="main-menu-title">ŌKAMI: ЭПОХА СЁГУНАТА</h1>
@@ -599,25 +689,32 @@
             <span>桜</span>
           </div>
           <div class="main-menu-buttons">
+            <button id="btn-menu-resume" class="gold-cta-btn main-menu-cta main-menu-resume-btn" type="button" hidden>
+              <span>▶ Продолжить игру [Esc]</span>
+              <span class="btn-kanji-sub">再開</span>
+            </button>
             <button id="btn-menu-play" class="gold-cta-btn main-menu-cta" type="button">
-              <span>⚔ Начать игру</span>
+              <span>Начать игру</span>
               <span class="btn-kanji-sub">出陣</span>
             </button>
             <button id="btn-menu-mp" class="menu-secondary-btn main-menu-cta menu-mp-btn" type="button">
-              <span>🌐 Мультиплеер (Локальный сервер)</span>
+              <span>Мультиплеер (Локальный сервер)</span>
               <span class="btn-kanji-sub">対戦</span>
             </button>
             <button id="btn-menu-training" class="menu-secondary-btn main-menu-cta" type="button">
-              <span>⚒ Тренировка</span>
+              <span>Тренировка</span>
               <span class="btn-kanji-sub">稽古</span>
             </button>
           </div>
-          <div class="main-menu-utility">
-            <button id="btn-menu-fullscreen" class="menu-utility-btn" type="button">
-              ⛶ Полный экран
+          <div class="main-menu-utility main-menu-utility-3">
+            <button id="btn-main-settings" class="menu-utility-btn" type="button">
+              Настройки
+            </button>
+            <button id="btn-menu-fullscreen" class="menu-utility-btn" type="button" title="Полноэкранный режим [F11]">
+              Полный экран
             </button>
             <button id="btn-menu-exit" class="menu-utility-btn menu-exit-btn" type="button">
-              ✕ Выход · 退出
+              Выход · 退出
             </button>
           </div>
         </div>
@@ -648,12 +745,51 @@
             <div id="setup-player-civs" class="civ-cards"></div>
 
             <div class="setup-civ-detail" id="setup-civ-detail">
-              <div class="civ-detail-head">
-                <span id="setup-civ-name" class="civ-detail-name"></span>
-                <span id="setup-civ-sub" class="civ-detail-sub"></span>
+              <div id="setup-civ-watermark" class="civ-detail-watermark" aria-hidden="true"></div>
+              <div class="civ-showcase-head">
+                <div id="setup-civ-kamon" class="civ-showcase-kamon" aria-hidden="true"></div>
+                <div class="civ-showcase-meta">
+                  <div class="civ-detail-head">
+                    <span id="setup-civ-name" class="civ-detail-name"></span>
+                    <span id="setup-civ-playstyle" class="civ-playstyle-pill"></span>
+                  </div>
+                  <p id="setup-civ-motto" class="civ-detail-motto"></p>
+                </div>
               </div>
-              <p id="setup-civ-desc" class="civ-detail-desc"></p>
-              <ul id="setup-civ-bonuses" class="civ-bonus-list"></ul>
+
+              <div class="civ-showcase-mid">
+                <div class="civ-power-bars" aria-label="Сила клана">
+                  <div class="civ-power-row">
+                    <span class="civ-power-lbl">Экономика</span>
+                    <div class="civ-power-track"><div id="civ-bar-econ" class="civ-power-fill fill-econ" style="width: 60%"></div></div>
+                    <span id="civ-val-econ" class="civ-power-num">3/5</span>
+                  </div>
+                  <div class="civ-power-row">
+                    <span class="civ-power-lbl">Армия</span>
+                    <div class="civ-power-track"><div id="civ-bar-army" class="civ-power-fill fill-army" style="width: 80%"></div></div>
+                    <span id="civ-val-army" class="civ-power-num">4/5</span>
+                  </div>
+                  <div class="civ-power-row">
+                    <span class="civ-power-lbl">Защита и дух</span>
+                    <div class="civ-power-track"><div id="civ-bar-spirit" class="civ-power-fill fill-spirit" style="width: 60%"></div></div>
+                    <span id="civ-val-spirit" class="civ-power-num">3/5</span>
+                  </div>
+                </div>
+
+                <div class="civ-unique-unit-card" id="setup-civ-unit-card">
+                  <div class="civ-unit-thumb">
+                    <img id="setup-civ-unit-img" alt="" />
+                    <span id="setup-civ-unit-fb" class="civ-unit-fb" hidden>士</span>
+                  </div>
+                  <div class="civ-unit-info">
+                    <span class="civ-unit-tag">УНИКАЛЬНЫЙ ОТРЯД</span>
+                    <strong id="setup-civ-unit-name" class="civ-unit-name"></strong>
+                    <span id="setup-civ-unit-role" class="civ-unit-role"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div id="setup-civ-bonuses" class="civ-bonus-chips"></div>
             </div>
           </div>
 
@@ -733,7 +869,7 @@
                 ← Главное меню
               </button>
               <button id="btn-start-skirmish" class="gold-cta-btn" type="button">
-                ⚔ В поход! · 出陣
+                В поход! · 出陣
               </button>
             </div>
           </div>
@@ -754,8 +890,8 @@
         </header>
 
         <div class="mp-tabs" role="tablist">
-          <button id="mp-tab-host" class="mp-tab-btn is-active" type="button">🏰 Создать сервер (Хост)</button>
-          <button id="mp-tab-join" class="mp-tab-btn" type="button">⚡ Подключиться к хосту</button>
+          <button id="mp-tab-host" class="mp-tab-btn is-active" type="button">Создать сервер (Хост)</button>
+          <button id="mp-tab-join" class="mp-tab-btn" type="button">Подключиться к хосту</button>
         </div>
 
         <div class="mp-body">
@@ -801,7 +937,7 @@
                 </div>
                 <div class="mp-address-row">
                   <code id="mp-host-address-val">127.0.0.1:7777</code>
-                  <button id="btn-mp-copy-addr" class="menu-secondary-btn" type="button">📋 Копировать ссылку</button>
+                  <button id="btn-mp-copy-addr" class="menu-secondary-btn" type="button">Копировать ссылку</button>
                 </div>
                 <div id="mp-host-browser-hint" class="mp-address-hint"></div>
               </div>
@@ -823,7 +959,7 @@
                 </label>
               </div>
               <div class="mp-host-btns">
-                <button id="btn-mp-connect" class="gold-cta-btn" type="button">⚡ Подключиться к хосту</button>
+                <button id="btn-mp-connect" class="gold-cta-btn" type="button">Подключиться к хосту</button>
                 <button id="btn-mp-disconnect" class="menu-secondary-btn" type="button" hidden>✕ Отключиться</button>
               </div>
               <div id="mp-open-rooms-wrap" class="mp-open-rooms-wrap">
@@ -856,7 +992,7 @@
 
             <div class="setup-actions mp-footer-actions">
               <button id="btn-mp-back" class="menu-secondary-btn" type="button">← Главное меню</button>
-              <button id="btn-mp-launch" class="gold-cta-btn" type="button" disabled>⚔ Начать сетевую битву! · 出陣</button>
+              <button id="btn-mp-launch" class="gold-cta-btn" type="button" disabled>Начать сетевую битву! · 出陣</button>
             </div>
           </div>
         </div>
@@ -1001,10 +1137,10 @@
 
         <footer class="karma-rules-strip">
           <div>
-            <strong>🦊 Как растить Кицунэ:</strong> выполнение квестов долины (+100..+120), помощь мирным хуторам (+28..+38 Кицунэ), молитва на Алтаре (+24..30 Кицунэ), постройка Святилищ Дзиндзя (+35), найм Сохэев/Ямабуси (+15) и Дзумамото (+50).
+            <strong>狐 Как растить Кицунэ:</strong> выполнение квестов долины (+100..+120), помощь мирным хуторам (+28..+38 Кицунэ), молитва на Алтаре (+24..30 Кицунэ), постройка Святилищ Дзиндзя (+35), найм Сохэев/Ямабуси (+15) и Дзумамото (+50).
           </div>
           <div>
-            <strong>👹 Как растить Они:</strong> убийство вражеских крестьян (+18), разбой и убийство мирных жителей или разграбление построек их хуторов (+10..+18 Они / −Кицунэ), постройка Казарм Демонов (+20 Они), призыв демонов (+6 Они) и Демона Онидзюцу (+55).
+            <strong>鬼 Как растить Они:</strong> убийство вражеских крестьян (+18), разбой и убийство мирных жителей или разграбление построек их хуторов (+10..+18 Они / −Кицунэ), постройка Казарм Демонов (+20 Они), призыв демонов (+6 Они) и Демона Онидзюцу (+55).
           </div>
           <div>
             <strong>⚖ Кара отступничества:</strong> рост одной шкалы снижает другую. При падении ниже рубежа дары изымаются обратно (ресурсы — вплоть до отрицательного долга, отряды — переходят врагу).
@@ -1017,13 +1153,130 @@
     <div id="endgame-overlay" class="overlay-backdrop endgame-backdrop" hidden>
       <div class="endgame-card washi-scroll-card">
         <div class="endgame-rays" aria-hidden="true"></div>
-        <div id="endgame-crest" class="endgame-crest">☀</div>
+        <div id="endgame-crest" class="endgame-crest">陽</div>
         <h2 id="endgame-title" class="endgame-title">ПОБЕДА · 勝利</h2>
         <p id="endgame-subtitle" class="endgame-subtitle"></p>
         <div id="endgame-stats" class="endgame-stats"></div>
         <div class="endgame-actions">
-          <button id="btn-endgame-mainmenu" class="menu-secondary-btn" type="button">☰ Главное меню</button>
-          <button id="btn-endgame-menu" class="gold-cta-btn" type="button">⚔ Новая битва</button>
+          <button id="btn-endgame-mainmenu" class="menu-secondary-btn" type="button">Главное меню</button>
+          <button id="btn-endgame-menu" class="gold-cta-btn" type="button">Новая битва</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Modal Overlay (設定 · НАСТРОЙКИ) -->
+    <div id="settings-modal-overlay" class="overlay-backdrop settings-backdrop" hidden>
+      <div class="settings-modal-card washi-scroll-card">
+        <header class="setup-header settings-modal-head">
+          <div class="hanko-stamp-sm">設</div>
+          <div class="setup-header-text">
+            <h2 class="setup-title">НАСТРОЙКИ ИГРЫ · 設定</h2>
+            <p class="setup-subtitle">Графика, скорость, звук, время суток, экран и памятка по управлению</p>
+          </div>
+          <button id="btn-settings-close" class="menu-secondary-btn settings-close-btn" type="button">✕ Закрыть</button>
+        </header>
+
+        <div class="settings-grid">
+          <div class="settings-section">
+            <div class="settings-label">
+              <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <rect x="2" y="3" width="12" height="9" rx="1.5" />
+                <path d="M5.5 14h5M8 12v2" />
+              </svg>
+              <span>Качество графики</span>
+            </div>
+            <div class="settings-btn-row" id="settings-quality-row">
+              <button type="button" class="settings-opt-btn" data-quality="low">Низкое</button>
+              <button type="button" class="settings-opt-btn" data-quality="medium">Среднее</button>
+              <button type="button" class="settings-opt-btn is-active" data-quality="high">Высокое</button>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-label">
+              <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M3 6.5h2.5L9 3.5v9l-3.5-3H3z" />
+                <path d="M11.5 5.5a3.5 3.5 0 0 1 0 5" />
+              </svg>
+              <span>Звук и экран</span>
+            </div>
+            <div class="settings-btn-row">
+              <button id="btn-settings-mute" type="button" class="settings-opt-btn is-active">Звук: Вкл</button>
+              <button id="btn-settings-fullscreen" type="button" class="settings-opt-btn" title="Полноэкранный режим [F11]">Полный экран</button>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-label">
+              <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.8" />
+                <path d="M8 4.8v3.4l2.4 1.4" />
+              </svg>
+              <span>Скорость игры</span>
+            </div>
+            <div class="settings-btn-row" id="settings-speed-row">
+              <button type="button" class="settings-opt-btn is-active" data-speed="1">1×</button>
+              <button type="button" class="settings-opt-btn" data-speed="1.5">1.5×</button>
+              <button type="button" class="settings-opt-btn" data-speed="2">2×</button>
+            </div>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-label-row">
+              <span class="settings-label">
+                <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M2.5 5.5V2.5h3M13.5 5.5V2.5h-3M2.5 10.5v3h3M13.5 10.5v3h-3" />
+                </svg>
+                <span>Масштаб HUD</span>
+              </span>
+              <span id="settings-hud-scale-val" class="settings-scale-readout">100%</span>
+            </div>
+            <div class="settings-scale-row">
+              <input
+                id="settings-hud-scale"
+                class="settings-range-slider"
+                type="range"
+                min="72"
+                max="138"
+                step="2"
+                value="100"
+              />
+              <button id="btn-settings-hud-reset" type="button" class="settings-mini-toggle">100%</button>
+            </div>
+          </div>
+
+          <div class="settings-section settings-section-wide">
+            <div class="settings-label-row">
+              <span class="settings-label">
+                <svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <circle cx="8" cy="8" r="3" />
+                  <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6" />
+                </svg>
+                <span>Время суток</span>
+              </span>
+              <button id="btn-settings-auto-time" type="button" class="settings-mini-toggle is-active">Авто-цикл: Вкл</button>
+            </div>
+            <div class="settings-btn-row" id="settings-time-row">
+              <button type="button" class="settings-opt-btn" data-phase="dawn">暁 Утро</button>
+              <button type="button" class="settings-opt-btn is-active" data-phase="day">昼 День</button>
+              <button type="button" class="settings-opt-btn" data-phase="sunset">夕 Закат</button>
+              <button type="button" class="settings-opt-btn" data-phase="night">夜 Ночь</button>
+            </div>
+          </div>
+
+          <div class="settings-section settings-section-wide settings-controls-box">
+            <div class="settings-label">Управление (памятка)</div>
+            <div class="settings-hotkeys-grid">
+              <div class="sh-item"><kbd>WASD / Стрелки</kbd><span>камера</span></div>
+              <div class="sh-item"><kbd>Колесо мыши</kbd><span>масштаб</span></div>
+              <div class="sh-item"><kbd>Alt + мышь</kbd><span>вращение камеры</span></div>
+              <div class="sh-item"><kbd>Пробел</kbd><span>Усадьба Ясики</span></div>
+              <div class="sh-item"><kbd>. (точка)</kbd><span>свободный крестьянин</span></div>
+              <div class="sh-item"><kbd>A</kbd><span>атака-передвижение</span></div>
+              <div class="sh-item"><kbd>B / T / G</kbd><span>Кисть богов</span></div>
+              <div class="sh-item"><kbd>Esc</kbd><span>меню / отмена</span></div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

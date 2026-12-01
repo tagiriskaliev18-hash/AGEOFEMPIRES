@@ -121,16 +121,21 @@ export interface HudCallbacks {
   onStopUnits: () => void;
   onAttackMoveMode: () => void;
   onCastHeroSkill?: (heroUnitId: number, slot: 0 | 1 | 2 | 3) => void;
+  onArmHeroSkill?: (heroUnitId: number, slot: 0 | 1 | 2 | 3) => void;
   onActivateShinobiStealth?: (unitIds: number[]) => void;
+  onCallTownGuards?: (buildingId: number) => void;
+  onResumeFromMenu?: () => void;
   onSelectIdleVillager: () => void;
   onFocusTownCenter: () => void;
   onResetCamera: () => void;
   onTogglePause: () => void;
   onCycleSpeed: () => void;
   onCycleQuality?: (quality: QualityPreset) => void;
+  onQualityChange?: (quality: QualityPreset) => void;
   onCycleTimeOfDay?: () => void;
   onSetTimeOfDay?: (phase: TimeOfDayPhase) => void;
   onToggleDayCycleAuto?: () => void;
+  onToggleAutoTime?: () => void;
   onToggleMute: () => void;
   onMinimapJump: (x: number, z: number) => void;
   onMinimapOrder: (x: number, z: number) => void;
@@ -145,20 +150,34 @@ interface CommandSlot {
   iconPath?: string;
   glyph: string;
   shortLabel: string;
+  group?: 'primary' | 'secondary';
   costs?: Resources;
+  manaCost?: number;
   spiritCost?: number;
+  badgeText?: string;
+  centerCdText?: string;
   bannerText?: string;
   popReq?: { current: number; required: number };
   reqText?: string;
   statsText?: string;
   disabled?: boolean;
   locked?: boolean;
+  unaffordable?: boolean;
   active?: boolean;
   isHeroFrame?: boolean;
+  isHeroSkill?: boolean;
+  isTargeting?: boolean;
+  isUrgent?: boolean;
   isDanger?: boolean;
   queueCount?: number;
   progress?: number; // 0..1
   onTrigger: () => void;
+}
+
+interface CommandDeckMeta {
+  contextTitle: string;
+  leftTitle: string;
+  rightTitle: string;
 }
 
 const HOTKEYS = ['Q', 'W', 'E', 'R', 'A', 'S', 'D', 'F', 'Z', 'X', 'C', 'V'] as const;
@@ -170,9 +189,9 @@ const BRUSH_SHORT_NAMES: Record<BrushPowerId, string> = {
 };
 
 const BRUSH_EMOJI: Record<BrushPowerId, string> = {
-  bloom: '🌸',
-  thunder: '⚡',
-  gale: '🌪',
+  bloom: '桜',
+  thunder: '雷',
+  gale: '風',
 };
 
 const BRUSH_KEY_HINTS: Record<BrushPowerId, { badge: string; tooltip: string; keyCode: string }> = {
@@ -199,8 +218,8 @@ const MIL_BUILDINGS: BuildingKind[] = [
   'watch_tower',
   'wall',
   'gate',
-  'castle',
   'shrine',
+  'castle',
   'hero_altar',
   'demon_barracks',
 ];
@@ -341,6 +360,131 @@ const RESOURCE_LABELS: Record<ResourceKind, string> = {
   stone: 'Камень',
 };
 
+const RES_MINI_ORDER: readonly ResourceKind[] = ['food', 'wood', 'gold', 'stone'];
+const RES_MINI_CLASSES: Record<ResourceKind, string> = {
+  wood: 'cost-wood',
+  food: 'cost-food',
+  gold: 'cost-gold',
+  stone: 'cost-stone',
+};
+
+const SHORT_BUILDING_LABELS: Record<BuildingKind, string> = {
+  town_center: 'Усадьба',
+  house: 'Дом минка',
+  mill: 'Амбар',
+  lumber_camp: 'Лесопилка',
+  mining_camp: 'Рудник',
+  farm: 'Рис. поле',
+  dojo: 'Додзё',
+  archery: 'Тир',
+  stable: 'Конюшня',
+  forge: 'Кузница',
+  shrine: 'Святилище',
+  market: 'Рынок',
+  watch_tower: 'Башня',
+  wall: 'Стена',
+  gate: 'Ворота',
+  castle: 'Замок',
+  hero_altar: 'Алтарь',
+  demon_barracks: 'Демоны',
+};
+
+const SHORT_UNIT_LABELS: Partial<Record<UnitKind, string>> = {
+  villager: 'Крестьянин',
+  ashigaru: 'Асигару',
+  samurai: 'Самурай',
+  yumi: 'Лучник',
+  cavalry: 'Всадник',
+  shinobi: 'Синоби',
+  sohei: 'Сохэй',
+  teppo: 'Тэппо',
+  daimyo: 'Даймё',
+  ozutsu: 'Пушка',
+  oda_tanegashima: 'Ода Тэппо',
+  takeda_akazonae: 'Акадзонаэ',
+  tokugawa_hatamoto: 'Хатамото',
+  iga_jonin: 'Ига',
+  uesugi_yamabushi: 'Ямабуси',
+  hero_onijutsu: 'Онидзюцу',
+  hero_dzumamoto: 'Дзумамото',
+  hero_shiro: 'Широ',
+  demon_akuryo: 'Акрё',
+  demon_jorogumo: 'Дзёрогумо',
+  demon_ondeko: 'Ондэко',
+  demon_suuiba: 'Сууиба',
+};
+
+const SHORT_TECH_LABELS: Record<TechId, string> = {
+  straw_sandals: 'Варадзи',
+  tc_village_watch: 'Колокола',
+  tc_clan_banner: 'Знамя',
+  tc_imperial_edict: 'Эдикт',
+  house_hearth: 'Очаг',
+  house_tatami: 'Татами',
+  house_tile_roof: 'Кавара',
+  house_clan_quarter: 'Вассалы',
+  mill_irrigation: 'Каналы',
+  mill_terrace_paddy: 'Террасы',
+  mill_waterwheel: 'Мельница',
+  mill_imperial_granary: 'Амбары',
+  lumber_iron_hatchet: 'Топоры',
+  bamboo_forestry: 'Бамбук',
+  lumber_sawmill: 'Пилы',
+  lumber_cedar_guild: 'Кедр',
+  mining_iron_picks: 'Кирки',
+  mining_gold_sluice: 'Золото',
+  mining_quarry_chisels: 'Зубила',
+  mining_deep_shafts: 'Садо',
+  farm_seed_selection: 'Зёрна',
+  farm_fertilizer: 'Удобр.',
+  farm_double_crop: '2× Урожай',
+  farm_golden_harvest: 'Жатва',
+  dojo_yari_drills: 'Копья',
+  dojo_kendo_stance: 'Кэндо',
+  bushido: 'Бусидо',
+  ninja_arts: 'Ига',
+  dojo_master_swordsmen: 'Кэнсэй',
+  archery_bamboo_fletching: 'Оперение',
+  archery_fire_arrows: 'Огн. стрелы',
+  teppo_drills: 'Тэппо',
+  takeda_steeds: 'Скакуны',
+  stable_barding: 'Баёрой',
+  stable_shock_charge: 'Натиск',
+  tamahagane: 'Сталь',
+  oyoroi_armor: 'О-ёрой',
+  yumi_archery: 'Кюдо',
+  forge_folded_steel: 'Ковка',
+  forge_tosei_gusoku: 'Тосэй',
+  shrine_purification: 'Мисоги',
+  shinto_blessing: 'Ками',
+  shrine_celestial_grace: 'Аматэрасу',
+  market_caravans: 'Караваны',
+  market_za_guilds: 'Купцы',
+  market_shogun_mint: 'Кобан',
+  tower_watchfire: 'Огни',
+  tower_stone_base: 'Цоколь',
+  tower_matchlock_posts: 'Аркебузы',
+  wall_plaster_coat: 'Сиккуй',
+  wall_fortified_ishigaki: 'Исигаки+',
+  wall_shogun_bastion: 'Бастион',
+  stone_base: 'Исигаки',
+  castle_archers: 'Бойницы',
+  castle_siege_engineers: 'Инженеры',
+  hero_vitality_1: 'Закалка',
+  hero_mastery_1: 'Легенда',
+  hero_ascension_2: 'Ками+',
+};
+
+const SHORT_AGE_LABELS: Record<AgeTechId, string> = {
+  age_heian: 'II Эпоха',
+  age_kamakura: 'III Эпоха',
+  age_sengoku: 'IV Эпоха',
+};
+
+const HUD_SCALE_STORAGE_KEY = 'okami_hud_scale';
+const HUD_SCALE_MIN = 0.72;
+const HUD_SCALE_MAX = 1.38;
+
 const SPEED_OPTIONS = [1, 1.5, 2];
 
 const TIME_PHASE_META: Record<
@@ -461,9 +605,35 @@ export class HudController {
   private btnSpeed = this.reqEl('btn-speed');
   private btnPause = this.reqEl('btn-pause');
   private btnMute = this.reqEl('btn-mute');
+  private btnHudSettings = document.getElementById('btn-hud-settings');
   private btnMainMenu = this.reqEl('btn-main-menu');
   private btnFullscreen = this.reqEl('btn-fullscreen');
   private btnExitGame = this.reqEl('btn-exit-game');
+
+  // Menu, Settings, Hover Pill & HUD Resize elements
+  private btnMenuResume = document.getElementById('btn-menu-resume') as HTMLButtonElement | null;
+  private btnMainSettings = document.getElementById('btn-main-settings');
+  private btnMenuFullscreen = document.getElementById('btn-menu-fullscreen');
+  private settingsModalOverlay = document.getElementById('settings-modal-overlay');
+  private btnSettingsClose = document.getElementById('btn-settings-close');
+  private btnSettingsMute = document.getElementById('btn-settings-mute');
+  private btnSettingsFullscreen = document.getElementById('btn-settings-fullscreen');
+  private btnSettingsAutoTime = document.getElementById('btn-settings-auto-time');
+  private settingsQualityRow = document.getElementById('settings-quality-row');
+  private settingsSpeedRow = document.getElementById('settings-speed-row');
+  private settingsTimeRow = document.getElementById('settings-time-row');
+  private currentGameSpeed = 1;
+  private settingsHudScaleInput = document.getElementById('settings-hud-scale') as HTMLInputElement | null;
+  private settingsHudScaleVal = document.getElementById('settings-hud-scale-val');
+  private btnSettingsHudReset = document.getElementById('btn-settings-hud-reset');
+  private hudResizeHandle = document.getElementById('hud-resize-handle');
+  private hudHoverPill = document.getElementById('hud-hover-pill');
+  private hudHoverIcon = document.getElementById('hud-hover-icon');
+  private hudHoverTitle = document.getElementById('hud-hover-title');
+  private hudHoverHint = document.getElementById('hud-hover-hint');
+  private btnEmptyFocusTc = document.getElementById('btn-empty-focus-tc');
+  private btnEmptyIdleVillager = document.getElementById('btn-empty-idle-villager');
+  private emptyIdleCount = document.getElementById('empty-idle-count');
 
   // Brush bar elements
   private brushBtns = new Map<BrushPowerId, HTMLButtonElement>();
@@ -510,19 +680,33 @@ export class HudController {
   private multiGrid = this.reqEl('multi-grid');
 
   // Command Grid center panel
+  private cmdPanelEl = this.reqEl('hud-command-panel');
   private cmdContextTitle = this.reqEl('cmd-context-title');
+  private btnCmdStop = document.getElementById('btn-cmd-stop');
   private cmdBuildBanner = this.reqEl('cmd-build-banner');
   private commandGridEl = this.reqEl('command-grid');
+  private cmdEmptyStateEl = this.reqEl('cmd-empty-state');
+  private cmdGroupPrimaryEl = this.reqEl('cmd-group-primary');
+  private cmdGroupPrimaryTitleEl = this.reqEl('cmd-group-primary-title');
+  private cmdGroupPrimarySlotsEl = this.reqEl('cmd-group-primary-slots');
+  private cmdSplitDividerEl = this.reqEl('cmd-split-divider');
+  private cmdGroupSecondaryEl = this.reqEl('cmd-group-secondary');
+  private cmdGroupSecondaryTitleEl = this.reqEl('cmd-group-secondary-title');
+  private cmdGroupSecondarySlotsEl = this.reqEl('cmd-group-secondary-slots');
   private cmdButtons: HTMLButtonElement[] = [];
   private cmdImgEls: HTMLImageElement[] = [];
   private cmdGlyphWrapEls: HTMLElement[] = [];
   private cmdGlyphIconEls: HTMLElement[] = [];
   private cmdGlyphTextEls: HTMLElement[] = [];
+  private cmdShortCaptionEls: HTMLElement[] = [];
+  private cmdCostMiniEls: HTMLElement[] = [];
+  private cmdCdCenterEls: HTMLElement[] = [];
+  private cmdAimBadgeEls: HTMLElement[] = [];
   private cmdSweepEls: HTMLElement[] = [];
   private cmdQueueBadgeEls: HTMLElement[] = [];
   private cmdHotkeyEls: HTMLElement[] = [];
-  private lastSweepPcts: number[] = new Array(12).fill(-1);
-  private currentSlots: (CommandSlot | null)[] = new Array(12).fill(null);
+  private lastSweepPcts: number[] = new Array(20).fill(-1);
+  private currentSlots: (CommandSlot | null)[] = new Array(20).fill(null);
 
   // Tooltip
   private tooltipEl = this.reqEl('hud-tooltip');
@@ -538,9 +722,22 @@ export class HudController {
 
   // Title setup elements
   private setupPlayerCivsEl = this.reqEl('setup-player-civs');
+  private setupCivDetail = this.reqEl('setup-civ-detail');
+  private setupCivWatermark = this.reqEl('setup-civ-watermark');
+  private setupCivKamon = this.reqEl('setup-civ-kamon');
   private setupCivName = this.reqEl('setup-civ-name');
-  private setupCivSub = this.reqEl('setup-civ-sub');
-  private setupCivDesc = this.reqEl('setup-civ-desc');
+  private setupCivPlaystyle = this.reqEl('setup-civ-playstyle');
+  private setupCivMotto = this.reqEl('setup-civ-motto');
+  private civBarEcon = this.reqEl('civ-bar-econ');
+  private civValEcon = this.reqEl('civ-val-econ');
+  private civBarArmy = this.reqEl('civ-bar-army');
+  private civValArmy = this.reqEl('civ-val-army');
+  private civBarSpirit = this.reqEl('civ-bar-spirit');
+  private civValSpirit = this.reqEl('civ-val-spirit');
+  private setupCivUnitImg = this.reqEl('setup-civ-unit-img') as HTMLImageElement;
+  private setupCivUnitFb = this.reqEl('setup-civ-unit-fb');
+  private setupCivUnitName = this.reqEl('setup-civ-unit-name');
+  private setupCivUnitRole = this.reqEl('setup-civ-unit-role');
   private setupCivBonuses = this.reqEl('setup-civ-bonuses');
   private cfgPlayerCount = document.getElementById('cfg-player-count') as HTMLSelectElement | null;
   private cfgAiCiv = this.reqEl('cfg-ai-civ') as HTMLSelectElement;
@@ -583,7 +780,6 @@ export class HudController {
   private lastTimeAutoCycle: boolean | null = null;
   private lastSandboxSyncSig = '';
   private selectedPlayerCiv: CivId = 'oda';
-  private buildPage: 'econ' | 'mil' = 'econ';
   private currentQuality: QualityPreset = 'high';
   private lastAppliedAge: Age | null = null;
   private failedIcons = new Set<string>();
@@ -607,6 +803,11 @@ export class HudController {
   private introCleanupListeners: (() => void) | null = null;
   private lastMpLobbyView: MpLobbyView | null = null;
   private switchMpTab: ((mode: 'host' | 'join') => void) | null = null;
+  private hasActiveMatch = false;
+  private pausedByMenu = false;
+  private armedHeroSkill: { heroUnitId: number; slot: 0 | 1 | 2 | 3 } | null = null;
+  private lastHoverPillSig = '';
+  private hudScale = 1;
 
   constructor(callbacks: HudCallbacks, sound?: SoundEngine) {
     this.callbacks = callbacks;
@@ -630,6 +831,9 @@ export class HudController {
     this.initBrushBar();
     this.initTopBarActions();
     this.initMainMenu();
+    this.initSettingsModal();
+    this.initHudResize();
+    this.initEmptyStateActions();
     this.initTrainingPanel();
     this.initTitleScreen();
     this.initQuestUi();
@@ -662,9 +866,8 @@ export class HudController {
     this.hudPingEl.classList.toggle('fps-high', isGood);
     this.hudPingEl.classList.toggle('fps-mid', isMid);
     this.hudPingEl.classList.toggle('fps-low', isHigh);
-    const icon = isGood ? '🟢' : isMid ? '🟡' : '🔴';
     const suffix = isHigh ? ' · Авто' : '';
-    this.hudPingEl.textContent = `${icon} ${rounded} мс${suffix}`;
+    this.hudPingEl.textContent = `${rounded} мс${suffix}`;
     this.hudPingEl.title = syncHz
       ? `Пинг сети: ${rounded} мс · Синхронизация: ${syncHz} Гц`
       : `Пинг сети: ${rounded} мс`;
@@ -847,38 +1050,84 @@ export class HudController {
     }
   }
 
-  public showMainMenu(): void {
+  public showMainMenu(preserveMatch = false): void {
+    if (!preserveMatch) {
+      this.hasActiveMatch = false;
+      this.pausedByMenu = false;
+    }
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
     this.titleOverlay.hidden = true;
     if (this.mpOverlay) this.mpOverlay.hidden = true;
+    if (this.settingsModalOverlay) this.settingsModalOverlay.hidden = true;
     this.topBar.hidden = true;
     this.brushBar.hidden = true;
     if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
     if (this.questTracker) this.questTracker.hidden = true;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
     if (this.karmaModalOverlay) this.karmaModalOverlay.hidden = true;
+    if (this.hudHoverPill) this.hudHoverPill.hidden = true;
     this.bottomHud.hidden = true;
     this.trainingPanel.hidden = true;
     this.activeBrushPower = null;
     this.hideTimeBanner();
     document.body.classList.add('is-menu-open');
     this.hideTooltip();
+    if (this.btnMenuResume) {
+      this.btnMenuResume.hidden = !this.hasActiveMatch;
+    }
     this.mainMenuOverlay.hidden = false;
+  }
+
+  private openInGameMenu(): void {
+    if (!this.hasActiveMatch) {
+      this.callbacks.onReturnToMainMenu();
+      return;
+    }
+    const isMp = this.lastMpLobbyView !== null && this.lastMpLobbyView.role !== 'idle';
+    if (this.lastSnapshot && !this.lastSnapshot.paused && !isMp) {
+      this.callbacks.onTogglePause();
+      this.pausedByMenu = true;
+    }
+    this.showMainMenu(true);
+  }
+
+  private resumeFromMenu(): void {
+    if (!this.hasActiveMatch) return;
+    this.mainMenuOverlay.hidden = true;
+    if (this.settingsModalOverlay) this.settingsModalOverlay.hidden = true;
+    document.body.classList.remove('is-menu-open');
+    this.topBar.hidden = false;
+    this.brushBar.hidden = false;
+    if (this.questTracker) this.questTracker.hidden = false;
+    this.bottomHud.hidden = false;
+    this.trainingPanel.hidden = this.currentMode !== 'training';
+    this.minimap.invalidateTerrain();
+    if (this.pausedByMenu && this.lastSnapshot?.paused) {
+      this.callbacks.onTogglePause();
+    }
+    this.pausedByMenu = false;
+    this.callbacks.onResumeFromMenu?.();
+    this.markDirty();
   }
 
   public showTitleScreen(): void {
     this.hideIntroSplash();
+    this.hasActiveMatch = false;
+    this.pausedByMenu = false;
+    if (this.btnMenuResume) this.btnMenuResume.hidden = true;
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
     this.mainMenuOverlay.hidden = true;
     if (this.mpOverlay) this.mpOverlay.hidden = true;
+    if (this.settingsModalOverlay) this.settingsModalOverlay.hidden = true;
     this.topBar.hidden = true;
     this.brushBar.hidden = true;
     if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
     if (this.questTracker) this.questTracker.hidden = true;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
     if (this.karmaModalOverlay) this.karmaModalOverlay.hidden = true;
+    if (this.hudHoverPill) this.hudHoverPill.hidden = true;
     this.bottomHud.hidden = true;
     this.trainingPanel.hidden = true;
     this.activeBrushPower = null;
@@ -890,16 +1139,21 @@ export class HudController {
 
   public showMultiplayerModal(): void {
     this.hideIntroSplash();
+    this.hasActiveMatch = false;
+    this.pausedByMenu = false;
+    if (this.btnMenuResume) this.btnMenuResume.hidden = true;
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
     this.mainMenuOverlay.hidden = true;
     this.titleOverlay.hidden = true;
+    if (this.settingsModalOverlay) this.settingsModalOverlay.hidden = true;
     this.topBar.hidden = true;
     this.brushBar.hidden = true;
     if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
     if (this.questTracker) this.questTracker.hidden = true;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
     if (this.karmaModalOverlay) this.karmaModalOverlay.hidden = true;
+    if (this.hudHoverPill) this.hudHoverPill.hidden = true;
     this.bottomHud.hidden = true;
     this.trainingPanel.hidden = true;
     this.activeBrushPower = null;
@@ -952,11 +1206,15 @@ export class HudController {
   public hideTitleScreen(mode: GameMode = 'skirmish'): void {
     this.hideIntroSplash();
     this.currentMode = mode;
+    this.hasActiveMatch = true;
+    this.pausedByMenu = false;
+    if (this.btnMenuResume) this.btnMenuResume.hidden = false;
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
     this.mainMenuOverlay.hidden = true;
     this.titleOverlay.hidden = true;
     if (this.mpOverlay) this.mpOverlay.hidden = true;
+    if (this.settingsModalOverlay) this.settingsModalOverlay.hidden = true;
     document.body.classList.remove('is-menu-open');
     this.topBar.hidden = false;
     this.brushBar.hidden = false;
@@ -974,6 +1232,47 @@ export class HudController {
     this.lastCommandGridSig = '';
     this.lastTooltipSig = '';
     this.lastSandboxSyncSig = '';
+    this.markDirty();
+  }
+
+  public setHoverTargetInfo(
+    info: {
+      icon: string;
+      title: string;
+      hint: string;
+      tone?: 'neutral' | 'ally' | 'enemy' | 'resource';
+    } | null
+  ): void {
+    if (!this.hudHoverPill) return;
+    if (!info) {
+      if (this.lastHoverPillSig !== '') {
+        this.lastHoverPillSig = '';
+        this.hudHoverPill.hidden = true;
+      }
+      return;
+    }
+    const cleanIcon = info.icon.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, '').trim();
+    const tone = info.tone ?? 'neutral';
+    const sig = `${cleanIcon}|${info.title}|${info.hint}|${tone}`;
+    if (sig === this.lastHoverPillSig) return;
+    this.lastHoverPillSig = sig;
+    if (this.hudHoverIcon) {
+      this.hudHoverIcon.textContent = cleanIcon || '◆';
+    }
+    if (this.hudHoverTitle) this.hudHoverTitle.textContent = info.title;
+    if (this.hudHoverHint) {
+      this.hudHoverHint.textContent = info.hint;
+      this.hudHoverHint.hidden = !info.hint;
+    }
+    this.hudHoverPill.dataset['tone'] = tone;
+    this.hudHoverPill.hidden = false;
+  }
+
+  public setArmedHeroSkill(armed: { heroUnitId: number; slot: 0 | 1 | 2 | 3 } | null): void {
+    const prevKey = this.armedHeroSkill ? `${this.armedHeroSkill.heroUnitId}:${this.armedHeroSkill.slot}` : '';
+    const nextKey = armed ? `${armed.heroUnitId}:${armed.slot}` : '';
+    if (prevKey === nextKey) return;
+    this.armedHeroSkill = armed ? { heroUnitId: armed.heroUnitId, slot: armed.slot } : null;
     this.markDirty();
   }
 
@@ -1035,6 +1334,9 @@ export class HudController {
       this.sandboxTimeBtns.forEach((btn, p) => {
         btn.classList.toggle('is-active', p === phase);
       });
+      this.settingsTimeRow?.querySelectorAll<HTMLButtonElement>('[data-phase]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset['phase'] === phase);
+      });
     }
 
     if (phaseChanged || intensityChanged) {
@@ -1046,6 +1348,10 @@ export class HudController {
       this.lastTimeAutoCycle = autoCycle;
       this.btnSandboxTimeAuto.textContent = autoCycle ? 'Авто: Вкл' : 'Авто: Выкл';
       this.btnSandboxTimeAuto.classList.toggle('is-active', autoCycle);
+      if (this.btnSettingsAutoTime) {
+        this.btnSettingsAutoTime.textContent = autoCycle ? 'Авто-цикл: Вкл' : 'Авто-цикл: Выкл';
+        this.btnSettingsAutoTime.classList.toggle('is-active', autoCycle);
+      }
     }
 
     const inActiveMatch = !document.body.classList.contains('is-menu-open') && !this.topBar.hidden;
@@ -1322,14 +1628,14 @@ export class HudController {
     sIcon.style.borderColor = '#47f0d6';
     const sGlyph = document.createElement('span');
     sGlyph.className = 'brush-icon-fallback';
-    sGlyph.textContent = '🕊';
+    sGlyph.textContent = '孫';
     sIcon.appendChild(sGlyph);
 
     const sMeta = document.createElement('div');
     sMeta.className = 'brush-meta';
     const sName = document.createElement('span');
     sName.className = 'brush-name';
-    sName.textContent = '🕊 Дар Суньмо 孫母';
+    sName.textContent = 'Дар Суньмо 孫母';
     const sSub = document.createElement('span');
     sSub.className = 'brush-sub';
     sSub.innerHTML = '<span class="brush-hotkey-pill">[P]</span><span>Квест Эдуя</span>';
@@ -1420,7 +1726,7 @@ export class HudController {
       this.sunmoBtn.classList.toggle('is-sunmo-active', sunmoActive > 0);
       this.sunmoBtn.classList.toggle('is-disabled', !sunmoUnlocked || sunmoCd > 0);
       if (!sunmoUnlocked) {
-        this.sunmoSubEl.innerHTML = '<span class="brush-hotkey-pill">[P]</span><span>🔒 Квест Эдуя</span>';
+        this.sunmoSubEl.innerHTML = '<span class="brush-hotkey-pill">[P]</span><span>Квест Эдуя</span>';
         this.sunmoCdEl.hidden = true;
       } else if (sunmoActive > 0) {
         this.sunmoSubEl.innerHTML = `<span class="brush-hotkey-pill">[P]</span><span>Мир: ${sunmoActive}с</span>`;
@@ -1526,13 +1832,7 @@ export class HudController {
       this.sound?.playUiClick();
       const idx = QUALITY_CYCLE.indexOf(this.currentQuality);
       const next = QUALITY_CYCLE[(idx + 1) % QUALITY_CYCLE.length] ?? 'high';
-      this.currentQuality = next;
-      const meta = QUALITY_LABELS[next];
-      this.btnQuality.textContent = meta.short;
-      this.btnQuality.title = meta.title;
-      this.btnQuality.classList.toggle('is-active', next !== 'high');
-      this.markDirty();
-      this.callbacks.onCycleQuality?.(next);
+      this.applyQualityPreset(next);
     });
 
     this.btnSpeed.addEventListener('click', () => {
@@ -1545,29 +1845,37 @@ export class HudController {
     this.btnMute.addEventListener('click', () => {
       this.sound?.unlock();
       this.callbacks.onToggleMute();
-      if (this.sound) {
-        this.btnMute.textContent = this.sound.isMuted() ? '🔇' : '🔊';
-        this.btnMute.classList.toggle('is-active', this.sound.isMuted());
-      }
+      this.syncMuteButtons();
       this.markDirty();
     });
 
-    const syncFullscreenState = (): void => {
-      this.btnFullscreen.classList.toggle('is-active', Boolean(document.fullscreenElement));
+    this.btnHudSettings?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.openSettingsModal();
+    });
+
+    const syncFs = (): void => {
+      this.syncFullscreenState();
     };
-    document.addEventListener('fullscreenchange', syncFullscreenState);
-    syncFullscreenState();
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    document.addEventListener('mozfullscreenchange', syncFs);
+    document.addEventListener('MSFullscreenChange', syncFs);
+    document.addEventListener('fullscreenerror', syncFs);
+    document.addEventListener('webkitfullscreenerror', syncFs);
+    this.syncFullscreenState();
 
     this.btnMainMenu.addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
-      this.callbacks.onReturnToMainMenu();
+      this.openInGameMenu();
     });
 
     this.btnFullscreen.addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
-      this.toggleFullscreen();
+      void this.toggleFullscreen();
     });
 
     this.btnExitGame.addEventListener('click', () => {
@@ -1577,26 +1885,212 @@ export class HudController {
     });
   }
 
-  private toggleFullscreen(): void {
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {});
-    } else {
-      void document.documentElement.requestFullscreen().catch(() => {});
+  private getFullscreenElement(): Element | null {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      mozFullScreenElement?: Element | null;
+      msFullscreenElement?: Element | null;
+    };
+    return (
+      doc.fullscreenElement ||
+      doc.webkitFullscreenElement ||
+      doc.mozFullScreenElement ||
+      doc.msFullscreenElement ||
+      null
+    );
+  }
+
+  private isFullscreenActive(): boolean {
+    return Boolean(this.getFullscreenElement()) || document.body.classList.contains('is-pseudo-fullscreen');
+  }
+
+  private syncFullscreenState(): void {
+    const active = this.isFullscreenActive();
+    this.btnFullscreen.classList.toggle('is-active', active);
+    this.btnFullscreen.textContent = active ? 'Окно' : 'Экран';
+    this.btnFullscreen.title = active
+      ? 'Выйти из полноэкранного режима [F11]'
+      : 'Полноэкранный режим [F11]';
+
+    if (this.btnMenuFullscreen) {
+      this.btnMenuFullscreen.classList.toggle('is-active', active);
+      this.btnMenuFullscreen.textContent = active ? 'Оконный режим' : 'Полный экран';
     }
+    if (this.btnSettingsFullscreen) {
+      this.btnSettingsFullscreen.classList.toggle('is-active', active);
+      this.btnSettingsFullscreen.textContent = active ? 'Оконный режим' : 'Полный экран';
+    }
+  }
+
+  private async requestFullscreenOn(el: Element | null): Promise<boolean> {
+    if (!el) return false;
+    const anyEl = el as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+      mozRequestFullScreen?: () => Promise<void> | void;
+      msRequestFullscreen?: () => Promise<void> | void;
+    };
+    const req =
+      anyEl.requestFullscreen ||
+      anyEl.webkitRequestFullscreen ||
+      anyEl.mozRequestFullScreen ||
+      anyEl.msRequestFullscreen;
+    if (typeof req !== 'function') return false;
+    try {
+      const result = req.call(anyEl);
+      if (result && typeof (result as Promise<void>).then === 'function') {
+        await result;
+      } else {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 60));
+      }
+      return Boolean(this.getFullscreenElement());
+    } catch {
+      return false;
+    }
+  }
+
+  private async exitFullscreenCrossBrowser(): Promise<void> {
+    const doc = document as Document & {
+      webkitExitFullscreen?: () => Promise<void> | void;
+      mozCancelFullScreen?: () => Promise<void> | void;
+      msExitFullscreen?: () => Promise<void> | void;
+    };
+    const exitFn =
+      doc.exitFullscreen ||
+      doc.webkitExitFullscreen ||
+      doc.mozCancelFullScreen ||
+      doc.msExitFullscreen;
+    if (typeof exitFn !== 'function') return;
+    try {
+      const result = exitFn.call(doc);
+      if (result && typeof (result as Promise<void>).then === 'function') {
+        await result;
+      }
+    } catch {
+      // Ignore browser exit rejections
+    }
+  }
+
+  private async tryEnterFullscreen(): Promise<boolean> {
+    const targets: Array<Element | null> = [
+      document.documentElement,
+      document.body,
+      document.getElementById('game-canvas'),
+    ];
+    for (const target of targets) {
+      if (await this.requestFullscreenOn(target)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private tryAutoFullscreenSilent(): void {
+    if (!this.getFullscreenElement() && window.outerHeight < screen.height - 20) {
+      void this.tryEnterFullscreen();
+    }
+  }
+
+  private async toggleFullscreen(): Promise<void> {
+    if (this.isFullscreenActive()) {
+      document.body.classList.remove('is-pseudo-fullscreen');
+      if (this.getFullscreenElement()) {
+        await this.exitFullscreenCrossBrowser();
+      }
+      this.syncFullscreenState();
+      return;
+    }
+
+    const entered = await this.tryEnterFullscreen();
+    if (!entered) {
+      document.body.classList.add('is-pseudo-fullscreen');
+      this.showToast(
+        'Полноэкранный режим',
+        'Если браузер ограничил окно, нажмите F11 на клавиатуре',
+        'info'
+      );
+    }
+    this.syncFullscreenState();
   }
 
   private exitApp(): void {
     const closeWindow = (): void => {
       window.close();
     };
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {}).finally(closeWindow);
+    document.body.classList.remove('is-pseudo-fullscreen');
+    if (this.getFullscreenElement()) {
+      void this.exitFullscreenCrossBrowser().finally(closeWindow);
     } else {
       closeWindow();
     }
   }
 
+  private applyQualityPreset(quality: QualityPreset): void {
+    this.currentQuality = quality;
+    const meta = QUALITY_LABELS[quality];
+    this.btnQuality.textContent = meta.short;
+    this.btnQuality.title = meta.title;
+    this.btnQuality.classList.toggle('is-active', quality !== 'high');
+    this.settingsQualityRow?.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset['quality'] === quality);
+    });
+    this.markDirty();
+    this.callbacks.onQualityChange?.(quality);
+    this.callbacks.onCycleQuality?.(quality);
+  }
+
+  private syncMuteButtons(): void {
+    const muted = this.sound ? this.sound.isMuted() : false;
+    if (this.sound) {
+      this.btnMute.textContent = muted ? 'Без звука' : 'Звук';
+      this.btnMute.classList.toggle('is-active', muted);
+    }
+    if (this.btnSettingsMute) {
+      this.btnSettingsMute.textContent = muted ? 'Звук: Выкл' : 'Звук: Вкл';
+      this.btnSettingsMute.classList.toggle('is-active', !muted);
+    }
+  }
+
+  private syncSpeedButtons(speedVal: number = this.currentGameSpeed): void {
+    this.settingsSpeedRow?.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
+      const target = Number(btn.dataset['speed'] ?? 1);
+      btn.classList.toggle('is-active', Math.abs(target - speedVal) < 0.05);
+    });
+  }
+
+  private openSettingsModal(): void {
+    if (!this.settingsModalOverlay) return;
+    this.syncMuteButtons();
+    this.syncFullscreenState();
+    this.syncSpeedButtons();
+    this.settingsQualityRow?.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset['quality'] === this.currentQuality);
+    });
+    if (this.lastTimePhase) {
+      this.settingsTimeRow?.querySelectorAll<HTMLButtonElement>('[data-phase]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset['phase'] === this.lastTimePhase);
+      });
+    }
+    if (this.btnSettingsAutoTime && this.lastTimeAutoCycle !== null) {
+      this.btnSettingsAutoTime.textContent = this.lastTimeAutoCycle ? 'Авто-цикл: Вкл' : 'Авто-цикл: Выкл';
+      this.btnSettingsAutoTime.classList.toggle('is-active', this.lastTimeAutoCycle);
+    }
+    this.applyHudScale(this.hudScale, false);
+    this.settingsModalOverlay.hidden = false;
+  }
+
+  private closeSettingsModal(): void {
+    if (this.settingsModalOverlay) {
+      this.settingsModalOverlay.hidden = true;
+    }
+  }
+
   private initMainMenu(): void {
+    this.btnMenuResume?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.resumeFromMenu();
+    });
+
     this.reqEl('btn-menu-play').addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
@@ -1612,22 +2106,234 @@ export class HudController {
     this.reqEl('btn-menu-training').addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
-      if (!document.fullscreenElement && window.outerHeight < screen.height - 20) {
-        void document.documentElement.requestFullscreen().catch(() => {});
-      }
+      this.tryAutoFullscreenSilent();
       this.callbacks.onStartTraining();
+    });
+
+    this.btnMainSettings?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.openSettingsModal();
     });
 
     this.reqEl('btn-menu-fullscreen').addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
-      this.toggleFullscreen();
+      void this.toggleFullscreen();
     });
 
     this.reqEl('btn-menu-exit').addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
       this.exitApp();
+    });
+  }
+
+  private initSettingsModal(): void {
+    this.btnSettingsClose?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      this.closeSettingsModal();
+    });
+
+    this.settingsModalOverlay?.addEventListener('click', (e) => {
+      if (this.settingsModalOverlay && e.target === this.settingsModalOverlay) {
+        this.sound?.playUiClick();
+        this.closeSettingsModal();
+      }
+    });
+
+    this.settingsQualityRow?.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        const q = btn.dataset['quality'] as QualityPreset | undefined;
+        if (q === 'low' || q === 'medium' || q === 'high') {
+          this.applyQualityPreset(q);
+        }
+      });
+    });
+
+    this.btnSettingsMute?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.callbacks.onToggleMute();
+      this.syncMuteButtons();
+      this.markDirty();
+    });
+
+    this.btnSettingsFullscreen?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      void this.toggleFullscreen();
+    });
+
+    this.settingsSpeedRow?.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        const target = Number(btn.dataset['speed'] ?? 1);
+        const curIdx = SPEED_OPTIONS.findIndex((s) => Math.abs(s - this.currentGameSpeed) < 0.05);
+        const targetIdx = SPEED_OPTIONS.findIndex((s) => Math.abs(s - target) < 0.05);
+        if (targetIdx >= 0) {
+          const from = curIdx >= 0 ? curIdx : 0;
+          const steps = (targetIdx - from + SPEED_OPTIONS.length) % SPEED_OPTIONS.length;
+          for (let s = 0; s < steps; s++) {
+            this.callbacks.onCycleSpeed();
+          }
+          this.currentGameSpeed = target;
+          this.syncSpeedButtons(target);
+          this.markDirty();
+        }
+      });
+    });
+
+    this.settingsTimeRow?.querySelectorAll<HTMLButtonElement>('[data-phase]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        const phase = btn.dataset['phase'] as TimeOfDayPhase | undefined;
+        if (phase === 'dawn' || phase === 'day' || phase === 'sunset' || phase === 'night') {
+          if (this.callbacks.onSetTimeOfDay) {
+            this.callbacks.onSetTimeOfDay(phase);
+          } else {
+            this.callbacks.onCycleTimeOfDay?.();
+          }
+          this.markDirty();
+        }
+      });
+    });
+
+    this.btnSettingsAutoTime?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      if (this.callbacks.onToggleAutoTime) {
+        this.callbacks.onToggleAutoTime();
+      } else {
+        this.callbacks.onToggleDayCycleAuto?.();
+      }
+      this.markDirty();
+    });
+
+    this.settingsHudScaleInput?.addEventListener('input', () => {
+      const pct = Number(this.settingsHudScaleInput?.value ?? 100);
+      this.applyHudScale(pct / 100, true);
+    });
+
+    this.btnSettingsHudReset?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.applyHudScale(1, true);
+    });
+  }
+
+  private applyHudScale(rawScale: number, persist: boolean): void {
+    const clamped = Math.max(HUD_SCALE_MIN, Math.min(HUD_SCALE_MAX, Number.isFinite(rawScale) ? rawScale : 1));
+    this.hudScale = Math.round(clamped * 100) / 100;
+    document.documentElement.style.setProperty('--hud-scale', this.hudScale.toFixed(3));
+    const pct = Math.round(this.hudScale * 100);
+    if (this.settingsHudScaleInput) {
+      this.settingsHudScaleInput.value = `${Math.max(72, Math.min(138, pct))}`;
+    }
+    if (this.settingsHudScaleVal) {
+      this.settingsHudScaleVal.textContent = `${pct}%`;
+    }
+    if (this.hudResizeHandle) {
+      this.hudResizeHandle.setAttribute('aria-valuenow', `${pct}`);
+    }
+    if (persist) {
+      try {
+        window.localStorage.setItem(HUD_SCALE_STORAGE_KEY, this.hudScale.toFixed(3));
+      } catch {
+        // Ignore storage errors in private contexts
+      }
+    }
+  }
+
+  private initHudResize(): void {
+    let saved = 1;
+    try {
+      const raw = window.localStorage.getItem(HUD_SCALE_STORAGE_KEY);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) saved = parsed;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    this.applyHudScale(saved, false);
+
+    const handle = this.hudResizeHandle;
+    if (!handle) return;
+
+    let dragging = false;
+    let startY = 0;
+    let startScale = this.hudScale;
+
+    const onPointerMove = (e: PointerEvent): void => {
+      if (!dragging) return;
+      const dy = startY - e.clientY;
+      const nextScale = startScale + dy / 174;
+      this.applyHudScale(nextScale, false);
+    };
+
+    const stopDrag = (): void => {
+      if (!dragging) return;
+      dragging = false;
+      handle.classList.remove('is-dragging');
+      document.body.classList.remove('is-hud-resizing');
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', stopDrag);
+      window.removeEventListener('pointercancel', stopDrag);
+      this.applyHudScale(this.hudScale, true);
+      this.minimap.invalidateTerrain();
+    };
+
+    handle.addEventListener('pointerdown', (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragging = true;
+      startY = e.clientY;
+      startScale = this.hudScale;
+      handle.classList.add('is-dragging');
+      document.body.classList.add('is-hud-resizing');
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', stopDrag);
+      window.addEventListener('pointercancel', stopDrag);
+    });
+
+    handle.addEventListener('dblclick', (e) => {
+      e.preventDefault();
+      this.sound?.playUiClick();
+      this.applyHudScale(1, true);
+      this.minimap.invalidateTerrain();
+    });
+
+    handle.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        this.applyHudScale(this.hudScale + 0.05, true);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        this.applyHudScale(this.hudScale - 0.05, true);
+      } else if (e.key === 'Home' || e.key === '0') {
+        e.preventDefault();
+        this.applyHudScale(1, true);
+      }
+    });
+  }
+
+  private initEmptyStateActions(): void {
+    this.btnEmptyFocusTc?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.callbacks.onFocusTownCenter();
+      this.markDirty();
+    });
+
+    this.btnEmptyIdleVillager?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.callbacks.onSelectIdleVillager();
+      this.markDirty();
     });
   }
 
@@ -1945,34 +2651,206 @@ export class HudController {
     this.btnSandboxReveal.classList.toggle('is-active', revealMap);
   }
 
+  private getClanKamonSvg(civId: CivId): string {
+    switch (civId) {
+      case 'oda':
+        return `
+          <svg viewBox="0 0 100 100" class="kamon-svg" aria-hidden="true">
+            <defs>
+              <radialGradient id="kamon-oda-bg" cx="38%" cy="32%" r="72%">
+                <stop offset="0%" stop-color="#3c1113"/>
+                <stop offset="100%" stop-color="#170709"/>
+              </radialGradient>
+            </defs>
+            <circle cx="50" cy="50" r="46" fill="url(#kamon-oda-bg)" stroke="#f0be4a" stroke-width="3.5"/>
+            <circle cx="50" cy="50" r="40" fill="none" stroke="#c93126" stroke-width="2" opacity="0.85"/>
+            <g transform="translate(50 50)">
+              <g stroke="#f6cf6b" stroke-width="2" fill="#c93126">
+                <path d="M0,-33 C11,-33 17,-22 10,-12 L0,-6 L-10,-12 C-17,-22 -11,-33 0,-33 Z"/>
+                <path d="M0,-33 C11,-33 17,-22 10,-12 L0,-6 L-10,-12 C-17,-22 -11,-33 0,-33 Z" transform="rotate(72)"/>
+                <path d="M0,-33 C11,-33 17,-22 10,-12 L0,-6 L-10,-12 C-17,-22 -11,-33 0,-33 Z" transform="rotate(144)"/>
+                <path d="M0,-33 C11,-33 17,-22 10,-12 L0,-6 L-10,-12 C-17,-22 -11,-33 0,-33 Z" transform="rotate(216)"/>
+                <path d="M0,-33 C11,-33 17,-22 10,-12 L0,-6 L-10,-12 C-17,-22 -11,-33 0,-33 Z" transform="rotate(288)"/>
+              </g>
+              <circle cx="0" cy="0" r="11" fill="#1b0a0c" stroke="#f6cf6b" stroke-width="2.4"/>
+              <circle cx="0" cy="0" r="4.5" fill="#f6cf6b"/>
+            </g>
+          </svg>
+        `.trim();
+      case 'takeda':
+        return `
+          <svg viewBox="0 0 100 100" class="kamon-svg" aria-hidden="true">
+            <defs>
+              <radialGradient id="kamon-takeda-bg" cx="38%" cy="32%" r="72%">
+                <stop offset="0%" stop-color="#3b1d0b"/>
+                <stop offset="100%" stop-color="#170b05"/>
+              </radialGradient>
+            </defs>
+            <circle cx="50" cy="50" r="46" fill="url(#kamon-takeda-bg)" stroke="#f0be4a" stroke-width="3.5"/>
+            <path d="M16,50 A34,34 0 0,1 50,16" fill="none" stroke="#d97724" stroke-width="2.6" stroke-linecap="round"/>
+            <path d="M84,50 A34,34 0 0,1 50,84" fill="none" stroke="#d97724" stroke-width="2.6" stroke-linecap="round"/>
+            <g fill="#e0671e" stroke="#f7d372" stroke-width="2">
+              <polygon points="50,14 63,29 50,44 37,29"/>
+              <polygon points="50,56 63,71 50,86 37,71"/>
+              <polygon points="29,35 42,50 29,65 16,50"/>
+              <polygon points="71,35 84,50 71,65 58,50"/>
+            </g>
+            <polygon points="50,41 58,50 50,59 42,50" fill="#f7d372"/>
+          </svg>
+        `.trim();
+      case 'tokugawa':
+        return `
+          <svg viewBox="0 0 100 100" class="kamon-svg" aria-hidden="true">
+            <defs>
+              <radialGradient id="kamon-tokugawa-bg" cx="38%" cy="32%" r="72%">
+                <stop offset="0%" stop-color="#112749"/>
+                <stop offset="100%" stop-color="#081224"/>
+              </radialGradient>
+            </defs>
+            <circle cx="50" cy="50" r="46" fill="url(#kamon-tokugawa-bg)" stroke="#f0be4a" stroke-width="3.5"/>
+            <circle cx="50" cy="50" r="39" fill="none" stroke="#4f8ce6" stroke-width="2" opacity="0.85"/>
+            <g transform="translate(50 50)" stroke="#f3cf70" stroke-width="2" fill="#2e70cc">
+              <path d="M0,-6 C-16,-14 -20,-33 0,-36 C20,-33 16,-14 0,-6 Z"/>
+              <path d="M0,-6 C-16,-14 -20,-33 0,-36 C20,-33 16,-14 0,-6 Z" transform="rotate(120)"/>
+              <path d="M0,-6 C-16,-14 -20,-33 0,-36 C20,-33 16,-14 0,-6 Z" transform="rotate(240)"/>
+            </g>
+            <g transform="translate(50 50)" stroke="#f6da84" stroke-width="1.8" fill="none">
+              <line x1="0" y1="-8" x2="0" y2="-28"/>
+              <line x1="0" y1="-8" x2="0" y2="-28" transform="rotate(120)"/>
+              <line x1="0" y1="-8" x2="0" y2="-28" transform="rotate(240)"/>
+            </g>
+            <circle cx="50" cy="50" r="6" fill="#f6da84" stroke="#081224" stroke-width="2"/>
+          </svg>
+        `.trim();
+      case 'iga':
+        return `
+          <svg viewBox="0 0 100 100" class="kamon-svg" aria-hidden="true">
+            <defs>
+              <radialGradient id="kamon-iga-bg" cx="38%" cy="32%" r="72%">
+                <stop offset="0%" stop-color="#291746"/>
+                <stop offset="100%" stop-color="#10091e"/>
+              </radialGradient>
+            </defs>
+            <circle cx="50" cy="50" r="46" fill="url(#kamon-iga-bg)" stroke="#c79cf8" stroke-width="3.2"/>
+            <path d="M62,22 A28,28 0 1,0 78,66 A22,22 0 1,1 62,22 Z" fill="#6ee7b7" opacity="0.28"/>
+            <g transform="translate(50 50)" fill="#8b5cf6" stroke="#e9d8fd" stroke-width="2">
+              <polygon points="0,-36 9,-11 36,0 11,9 0,36 -9,11 -36,0 -11,-9"/>
+            </g>
+            <circle cx="50" cy="50" r="9.5" fill="#10091e" stroke="#6ee7b7" stroke-width="2.4"/>
+            <circle cx="50" cy="50" r="3.5" fill="#6ee7b7"/>
+          </svg>
+        `.trim();
+      case 'uesugi':
+        return `
+          <svg viewBox="0 0 100 100" class="kamon-svg" aria-hidden="true">
+            <defs>
+              <radialGradient id="kamon-uesugi-bg" cx="38%" cy="32%" r="72%">
+                <stop offset="0%" stop-color="#0f3d3b"/>
+                <stop offset="100%" stop-color="#071a1c"/>
+              </radialGradient>
+            </defs>
+            <circle cx="50" cy="50" r="46" fill="url(#kamon-uesugi-bg)" stroke="#f0be4a" stroke-width="3.5"/>
+            <circle cx="50" cy="50" r="37" fill="none" stroke="#38b2ac" stroke-width="3" stroke-dasharray="18 5"/>
+            <g transform="translate(50 50)" fill="#2a9d8f" stroke="#f6cf6b" stroke-width="2">
+              <polygon points="0,-30 7,-9 28,-16 12,2 28,20 7,12 0,32 -7,12 -28,20 -12,2 -28,-16 -7,-9"/>
+            </g>
+            <circle cx="50" cy="50" r="9" fill="#071a1c" stroke="#f6cf6b" stroke-width="2.4"/>
+            <path d="M50,43 L54,50 L50,57 L46,50 Z" fill="#f6cf6b"/>
+          </svg>
+        `.trim();
+    }
+  }
+
+  private getClanShowcaseMeta(civId: CivId): {
+    shortTag: string;
+    playstyle: string;
+    motto: string;
+    ratings: { econ: number; army: number; spirit: number };
+    unitRole: string;
+    accentRgb: string;
+  } {
+    switch (civId) {
+      case 'oda':
+        return {
+          shortTag: 'Порох и Натиск',
+          playstyle: 'Агрессия · Залповый огонь',
+          motto: '«Стальной град мушкетов ломает строй прежде, чем враг поднимет клинок.»',
+          ratings: { econ: 4, army: 5, spirit: 2 },
+          unitRole: 'Дальнобойный залп · ломает броню',
+          accentRgb: '201, 49, 38',
+        };
+      case 'takeda':
+        return {
+          shortTag: 'Конница',
+          playstyle: 'Блицкриг · Фланговые удары',
+          motto: '«Быстры как ветер, яростны как лесной пожар — конница решает битву за секунды.»',
+          ratings: { econ: 3, army: 5, spirit: 3 },
+          unitRole: 'Ударная кавалерия · сокрушительный натиск',
+          accentRgb: '217, 119, 36',
+        };
+      case 'tokugawa':
+        return {
+          shortTag: 'Крепость',
+          playstyle: 'Оборона · Железная экономика',
+          motto: '«Терпение, прочные стены и стальная дисциплина превращают долину в бастион.»',
+          ratings: { econ: 5, army: 3, spirit: 4 },
+          unitRole: 'Элитный гвардеец · держит линию',
+          accentRgb: '36, 88, 168',
+        };
+      case 'iga':
+        return {
+          shortTag: 'Тени',
+          playstyle: 'Скрытность · Диверсии и рейды',
+          motto: '«Незримые клинки в тумане бьют в сердце лагеря, пока охрана спит.»',
+          ratings: { econ: 3, army: 4, spirit: 4 },
+          unitRole: 'Мастер теней · засады и скорость',
+          accentRgb: '139, 92, 246',
+        };
+      case 'uesugi':
+        return {
+          shortTag: 'Дух и Монахи',
+          playstyle: 'Магия кисти · Стойкие монахи',
+          motto: '«Чистая вера и небесная кисть исцеляют армию и карат врага светом.»',
+          ratings: { econ: 3, army: 3, spirit: 5 },
+          unitRole: 'Боевой монах · аура и выносливость',
+          accentRgb: '31, 122, 115',
+        };
+    }
+  }
+
+  private getBonusBadgeIcon(bonusText: string): string {
+    const lower = bonusText.toLowerCase();
+    if (/крестьян|рис|золот|дерев|камн|эконом|здан|добыч|строител|стоимост|дешев/.test(lower)) return '田';
+    if (/стен|башн|здоров|брон|защит|леч|храм|замок/.test(lower)) return '守';
+    if (/быстр|скорост|конн|марш|кавалер|перезаряд|кист|карма|маги|тень|скрыт/.test(lower)) return '迅';
+    return '武';
+  }
+
   private initTitleScreen(): void {
     this.setupPlayerCivsEl.innerHTML = '';
     this.cfgAiCiv.innerHTML = '';
 
     for (const civ of CIV_LIST) {
+      const meta = this.getClanShowcaseMeta(civ.id);
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'civ-card';
       card.dataset['civ'] = civ.id;
       card.style.setProperty('--civ-accent', civ.accentColor);
+      card.style.setProperty('--civ-accent-rgb', meta.accentRgb);
+
+      const themeBar = document.createElement('span');
+      themeBar.className = 'civ-card-bar';
+      themeBar.setAttribute('aria-hidden', 'true');
 
       const watermark = document.createElement('span');
       watermark.className = 'civ-card-watermark';
       watermark.setAttribute('aria-hidden', 'true');
       watermark.textContent = civ.kanji;
 
-      const kanjiBadge = document.createElement('span');
-      kanjiBadge.className = 'civ-card-kanji';
-      kanjiBadge.textContent = civ.kanji;
-
-      const emblem = document.createElement('div');
-      emblem.className = 'civ-card-emblem';
-      emblem.style.borderColor = civ.accentColor;
-      const img = document.createElement('img');
-      img.alt = civ.name;
-      const fb = document.createElement('span');
-      this.setImgWithFallback(img, fb, civ.bannerIcon, civ.kanji.slice(0, 1));
-      emblem.append(img, fb);
+      const kamon = document.createElement('div');
+      kamon.className = 'civ-card-kamon';
+      kamon.innerHTML = this.getClanKamonSvg(civ.id);
 
       const name = document.createElement('div');
       name.className = 'civ-card-name';
@@ -1980,9 +2858,9 @@ export class HudController {
 
       const tag = document.createElement('div');
       tag.className = 'civ-card-tag';
-      tag.textContent = civ.uniqueStrength;
+      tag.textContent = meta.shortTag;
 
-      card.append(watermark, kanjiBadge, emblem, name, tag);
+      card.append(themeBar, watermark, kamon, name, tag);
       card.addEventListener('click', () => {
         this.sound?.unlock();
         this.sound?.playUiClick();
@@ -2008,9 +2886,7 @@ export class HudController {
     this.reqEl('btn-start-skirmish').addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
-      if (!document.fullscreenElement && window.outerHeight < screen.height - 20) {
-        void document.documentElement.requestFullscreen().catch(() => {});
-      }
+      this.tryAutoFullscreenSilent();
       const config = this.readSetupConfig();
       this.hideTitleScreen('skirmish');
       this.callbacks.onStartMatch(config);
@@ -2025,14 +2901,46 @@ export class HudController {
     });
 
     const civ = CIVS[civId];
+    const meta = this.getClanShowcaseMeta(civId);
+    const kamonSvg = this.getClanKamonSvg(civId);
+
+    this.setupCivDetail.style.setProperty('--civ-accent', civ.accentColor);
+    this.setupCivDetail.style.setProperty('--civ-accent-rgb', meta.accentRgb);
+    this.setupCivWatermark.innerHTML = kamonSvg;
+    this.setupCivKamon.innerHTML = kamonSvg;
     this.setupCivName.textContent = `${civ.name} · ${civ.kanji}`;
-    this.setupCivSub.textContent = civ.subtitle;
-    this.setupCivDesc.textContent = civ.description;
+    this.setupCivPlaystyle.textContent = meta.playstyle;
+    this.setupCivMotto.textContent = meta.motto;
+
+    this.civBarEcon.style.width = `${meta.ratings.econ * 20}%`;
+    this.civValEcon.textContent = `${meta.ratings.econ}/5`;
+    this.civBarArmy.style.width = `${meta.ratings.army * 20}%`;
+    this.civValArmy.textContent = `${meta.ratings.army}/5`;
+    this.civBarSpirit.style.width = `${meta.ratings.spirit * 20}%`;
+    this.civValSpirit.textContent = `${meta.ratings.spirit}/5`;
+
+    const uniqueUnit = UNITS[civ.uniqueUnit];
+    this.setImgWithFallback(
+      this.setupCivUnitImg,
+      this.setupCivUnitFb,
+      uniqueUnit?.iconPath,
+      civ.kanji.slice(0, 1)
+    );
+    this.setupCivUnitName.textContent = uniqueUnit ? uniqueUnit.name : civ.uniqueStrength;
+    this.setupCivUnitRole.textContent = meta.unitRole;
+
     this.setupCivBonuses.innerHTML = '';
     for (const bonus of civ.bonuses) {
-      const li = document.createElement('li');
-      li.textContent = bonus;
-      this.setupCivBonuses.appendChild(li);
+      const chip = document.createElement('div');
+      chip.className = 'civ-bonus-chip';
+      const icon = document.createElement('span');
+      icon.className = 'civ-bonus-icon';
+      icon.textContent = this.getBonusBadgeIcon(bonus);
+      const text = document.createElement('span');
+      text.className = 'civ-bonus-text';
+      text.textContent = bonus;
+      chip.append(icon, text);
+      this.setupCivBonuses.appendChild(chip);
     }
   }
 
@@ -2091,7 +2999,7 @@ export class HudController {
     const winnerPlayer = snapshot.winner !== null ? snapshot.players[snapshot.winner] : snapshot.players[1];
     const rivalName = winnerPlayer && winnerPlayer.team !== player.team ? CIVS[winnerPlayer.civ].name : 'соперников';
 
-    this.endgameCrest.textContent = isVictory ? '☀' : '🌑';
+    this.endgameCrest.textContent = isVictory ? '陽' : '闇';
     this.endgameTitle.textContent = isVictory ? 'ПОБЕДА · 勝利' : 'ПОРАЖЕНИЕ · 敗北';
     this.endgameSubtitle.textContent = isVictory
       ? `${CIVS[player.civ].name} (${CIVS[player.civ].kanji}) объединил земли под знаменем восходящего солнца!`
@@ -2127,21 +3035,34 @@ export class HudController {
   }
 
   private initCommandGrid(): void {
-    this.commandGridEl.innerHTML = '';
+    this.btnCmdStop?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.callbacks.onStopUnits();
+      this.markDirty();
+    });
+
+    this.cmdGroupPrimarySlotsEl.innerHTML = '';
+    this.cmdGroupSecondarySlotsEl.innerHTML = '';
     this.cmdButtons = [];
     this.cmdImgEls = [];
     this.cmdGlyphWrapEls = [];
     this.cmdGlyphIconEls = [];
     this.cmdGlyphTextEls = [];
+    this.cmdShortCaptionEls = [];
+    this.cmdCostMiniEls = [];
+    this.cmdCdCenterEls = [];
+    this.cmdAimBadgeEls = [];
     this.cmdSweepEls = [];
     this.cmdQueueBadgeEls = [];
     this.cmdHotkeyEls = [];
-    this.lastSweepPcts = new Array(12).fill(-1);
+    this.lastSweepPcts = new Array(20).fill(-1);
 
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 20; i++) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cmd-btn cmd-empty';
+      btn.hidden = true;
 
       const img = document.createElement('img');
       img.className = 'cmd-btn-img';
@@ -2157,8 +3078,25 @@ export class HudController {
       glyphText.className = 'cmd-glyph-text';
       glyphWrap.append(glyphIcon, glyphText);
 
+      const costMini = document.createElement('span');
+      costMini.className = 'cmd-cost-mini';
+      costMini.hidden = true;
+
+      const shortCaption = document.createElement('span');
+      shortCaption.className = 'cmd-short-caption';
+      shortCaption.hidden = true;
+
       const sweep = document.createElement('div');
       sweep.className = 'cmd-progress-sweep';
+
+      const cdCenter = document.createElement('span');
+      cdCenter.className = 'cmd-cd-center';
+      cdCenter.hidden = true;
+
+      const aimBadge = document.createElement('span');
+      aimBadge.className = 'cmd-aim-badge';
+      aimBadge.textContent = '◎';
+      aimBadge.hidden = true;
 
       const qBadge = document.createElement('span');
       qBadge.className = 'cmd-queue-count';
@@ -2168,7 +3106,7 @@ export class HudController {
       hotkey.className = 'cmd-hotkey';
       hotkey.textContent = HOTKEYS[i] ?? '';
 
-      btn.append(img, glyphWrap, sweep, qBadge, hotkey);
+      btn.append(img, glyphWrap, costMini, shortCaption, sweep, cdCenter, aimBadge, qBadge, hotkey);
 
       btn.addEventListener('click', () => {
         this.sound?.unlock();
@@ -2198,12 +3136,16 @@ export class HudController {
         }
       });
 
-      this.commandGridEl.appendChild(btn);
+      this.cmdGroupPrimarySlotsEl.appendChild(btn);
       this.cmdButtons.push(btn);
       this.cmdImgEls.push(img);
       this.cmdGlyphWrapEls.push(glyphWrap);
       this.cmdGlyphIconEls.push(glyphIcon);
       this.cmdGlyphTextEls.push(glyphText);
+      this.cmdShortCaptionEls.push(shortCaption);
+      this.cmdCostMiniEls.push(costMini);
+      this.cmdCdCenterEls.push(cdCenter);
+      this.cmdAimBadgeEls.push(aimBadge);
       this.cmdSweepEls.push(sweep);
       this.cmdQueueBadgeEls.push(qBadge);
       this.cmdHotkeyEls.push(hotkey);
@@ -2212,10 +3154,27 @@ export class HudController {
 
   private initHotkeys(): void {
     window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.settingsModalOverlay && !this.settingsModalOverlay.hidden) {
+          e.preventDefault();
+          this.sound?.playUiClick();
+          this.closeSettingsModal();
+          return;
+        }
+        if (!this.mainMenuOverlay.hidden && this.hasActiveMatch) {
+          e.preventDefault();
+          this.sound?.playUiClick();
+          this.resumeFromMenu();
+          return;
+        }
+      }
+
       if (
         (this.introSplash && !this.introSplash.hidden) ||
+        (this.settingsModalOverlay && !this.settingsModalOverlay.hidden) ||
         !this.mainMenuOverlay.hidden ||
         !this.titleOverlay.hidden ||
+        (this.mpOverlay && !this.mpOverlay.hidden) ||
         !this.loadingScreen.hidden ||
         !this.endgameOverlay.hidden
       ) {
@@ -2251,6 +3210,35 @@ export class HudController {
           this.markDirty();
           return;
         }
+        if (
+          this.hasActiveMatch &&
+          this.armedHeroSkill === null &&
+          this.selectionEmpty.hidden === false &&
+          (!this.questDialogOverlay || this.questDialogOverlay.hidden)
+        ) {
+          e.preventDefault();
+          this.sound?.playUiClick();
+          this.openInGameMenu();
+          return;
+        }
+      }
+
+      // Hero skill arming keys 1..4 when onArmHeroSkill is wired
+      if (this.callbacks.onArmHeroSkill && (e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4')) {
+        const heroSlot = this.currentSlots.find((s) => s !== null && s.isHeroSkill && s.hotkey === e.key);
+        if (heroSlot) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          this.sound?.unlock();
+          if (heroSlot.disabled || heroSlot.locked) {
+            this.sound?.playError();
+            return;
+          }
+          this.sound?.playUiClick();
+          heroSlot.onTrigger();
+          this.markDirty();
+          return;
+        }
       }
 
       // Celestial Brush Power Hotkeys: B (Bloom), T (Thunder), G (Gale)
@@ -2281,11 +3269,15 @@ export class HudController {
       }
 
       const upper = e.key.toUpperCase();
-      const idx = HOTKEYS.indexOf(upper as (typeof HOTKEYS)[number]);
+      if (!HOTKEYS.includes(upper as (typeof HOTKEYS)[number])) return;
+
+      const idx = this.currentSlots.findIndex(
+        (s) => s !== null && s.hotkey.toUpperCase() === upper && s.hotkey !== 'Del'
+      );
       if (idx === -1) return;
 
       const slot = this.currentSlots[idx];
-      if (!slot || slot.hotkey === 'Del') return;
+      if (!slot) return;
 
       e.preventDefault();
       this.sound?.unlock();
@@ -2349,7 +3341,7 @@ export class HudController {
 
     const ageInfo = AGE_INFO[player.age];
     this.hudAgeKanji.textContent = ageInfo.kanji;
-    this.hudAgeName.textContent = `${ageInfo.roman} ${ageInfo.name}`;
+    this.hudAgeName.textContent = `${ageInfo.roman} · ${ageInfo.name.replace('Эпоха ', '')}`;
     const civDef = CIVS[player.civ];
     this.hudCivName.textContent = `${civDef.name.replace('Клан ', '')} ${civDef.kanji}`;
 
@@ -2368,13 +3360,20 @@ export class HudController {
 
     this.idleVillagerCount.textContent = `${idleCount}`;
     this.btnIdleVillager.classList.toggle('has-idle', idleCount > 0);
+    if (this.emptyIdleCount) {
+      this.emptyIdleCount.textContent = `${idleCount}`;
+      this.emptyIdleCount.hidden = idleCount <= 0;
+    }
+    this.btnEmptyIdleVillager?.classList.toggle('has-idle', idleCount > 0);
     this.hudTimer.textContent = timeStr;
+    this.currentGameSpeed = speedVal;
     this.btnSpeed.textContent = `${speedVal}×`;
-    this.btnPause.textContent = snapshot.paused ? '▶' : '⏸';
+    this.syncSpeedButtons(speedVal);
+    this.btnPause.textContent = snapshot.paused ? '▶' : '‖';
     this.btnPause.classList.toggle('is-active', snapshot.paused);
 
     if (this.sound) {
-      this.btnMute.textContent = muted ? '🔇' : '🔊';
+      this.btnMute.textContent = muted ? 'Без звука' : 'Звук';
       this.btnMute.classList.toggle('is-active', muted);
     }
   }
@@ -2632,7 +3631,7 @@ export class HudController {
           ? 'Широ и Кансай'
           : stats.name
       : unit.isDemonCopy
-        ? `🔥 Демонический ${stats.name}`
+        ? `Демонический ${stats.name}`
         : stats.name;
     const isSpiritHero = stats.heroPrimaryAttr === 'spirit';
     const isSteelHero = stats.heroPrimaryAttr === 'steel';
@@ -2640,7 +3639,7 @@ export class HudController {
       unit.possessedByTeam !== undefined
         ? `Одержим духом Акрё (${Math.ceil(unit.possessedTimer ?? 15)}с)!`
         : stats.isAltarHero
-          ? `Ур. ${unit.heroLevel ?? 1} · ${isSpiritHero ? 'Посланник Солнца ☀' : isSteelHero ? 'Всадник Дракона 🐉' : 'Герой Огня 🔥'}`
+          ? `Ур. ${unit.heroLevel ?? 1} · ${isSpiritHero ? 'Посланник Солнца' : isSteelHero ? 'Всадник Дракона' : 'Герой Огня'}`
           : unit.kind === 'kansai_dragon'
             ? `Свободный полёт · Сплеш-огонь (${Math.ceil(unit.summonTimer ?? 0)}с)`
             : unit.isDemonCopy
@@ -2678,13 +3677,13 @@ export class HudController {
       const badges: string[] = [];
       if (stats.isAltarHero) {
         badges.push(
-          `<span class="stat-badge" style="${!isSpiritHero && !isSteelHero ? 'border-color:#c93214;color:#a82008' : ''}">🔥 Огонь: <strong>${(unit.heroAttrFire ?? 24).toFixed(0)}</strong></span>`
+          `<span class="stat-badge" style="${!isSpiritHero && !isSteelHero ? 'border-color:#c93214;color:#a82008' : ''}">火 Огонь: <strong>${(unit.heroAttrFire ?? 24).toFixed(0)}</strong></span>`
         );
         badges.push(
-          `<span class="stat-badge" style="${isSteelHero ? 'border-color:#158f6a;color:#0b6147' : ''}">⚔ Сталь: <strong>${(unit.heroAttrSteel ?? 18).toFixed(0)}</strong></span>`
+          `<span class="stat-badge" style="${isSteelHero ? 'border-color:#158f6a;color:#0b6147' : ''}">剣 Сталь: <strong>${(unit.heroAttrSteel ?? 18).toFixed(0)}</strong></span>`
         );
         badges.push(
-          `<span class="stat-badge" style="${isSpiritHero ? 'border-color:#c88a12;color:#8a5600' : ''}">☀ Дух: <strong>${(unit.heroAttrSpirit ?? 16).toFixed(0)}</strong></span>`
+          `<span class="stat-badge" style="${isSpiritHero ? 'border-color:#c88a12;color:#8a5600' : ''}">霊 Дух: <strong>${(unit.heroAttrSpirit ?? 16).toFixed(0)}</strong></span>`
         );
         badges.push(
           `<span class="stat-badge" style="border-color:#2669bd;color:#124a94">Мана: <strong>${Math.floor(unit.heroMana ?? 140)}/${unit.heroMaxMana ?? 140}</strong></span>`
@@ -2694,34 +3693,34 @@ export class HudController {
         );
       }
       if ((unit.flyingTimer ?? 0) > 0 || unit.kind === 'kansai_dragon') {
-        badges.push(`<span class="stat-badge" style="border-color:#158f6a;color:#0b6147">🐉 Полёт над преградами</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#158f6a;color:#0b6147">竜 Полёт над преградами</span>`);
       }
       if ((unit.shiroDismountedTimer ?? 0) > 0) {
-        badges.push(`<span class="stat-badge" style="border-color:#d47812;color:#994400">🏹 Пеший (${Math.ceil(unit.shiroDismountedTimer ?? 0)}с)</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#d47812;color:#994400">弓 Пеший (${Math.ceil(unit.shiroDismountedTimer ?? 0)}с)</span>`);
       }
       if ((unit.invulnerableTimer ?? 0) > 0) {
-        badges.push(`<span class="stat-badge" style="border-color:#d49a12;color:#8a5a00">☀ Неуязвим</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#d49a12;color:#8a5a00">光 Неуязвим</span>`);
       }
       if ((unit.solarBuffTimer ?? 0) > 0) {
-        badges.push(`<span class="stat-badge" style="border-color:#d47812;color:#994400">☀ +40% Солнце</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#d47812;color:#994400">日 +40% Солнце</span>`);
       }
       if ((unit.regenOrbTimer ?? 0) > 0) {
-        badges.push(`<span class="stat-badge" style="border-color:#269960;color:#14663c">✨ Регенерация</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#269960;color:#14663c">癒 Регенерация</span>`);
       }
       if ((unit.curseTimer ?? 0) > 0) {
-        badges.push(`<span class="stat-badge" style="border-color:#7a2cc9;color:#521494">🌑 Проклятие -38%</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#7a2cc9;color:#521494">闇 Проклятие -38%</span>`);
       }
       if (unit.isDemonCopy) {
-        badges.push(`<span class="stat-badge" style="border-color:#c92414;color:#9e1006">🔥 Аура огня · Иммунитет</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#c92414;color:#9e1006">火 Аура огня · Иммунитет</span>`);
       }
       if (unit.possessedByTeam !== undefined) {
-        badges.push(`<span class="stat-badge" style="border-color:#8a1cff;color:#5a0bb8">👻 Одержим духом Акрё!</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#8a1cff;color:#5a0bb8">霊 Одержим духом Акрё!</span>`);
       }
       if ((unit.poisonTimer ?? 0) > 0) {
-        badges.push(`<span class="stat-badge" style="border-color:#26a65b;color:#116b36">☠ Яд Дзёрогумо</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#26a65b;color:#116b36">毒 Яд Дзёрогумо</span>`);
       }
       if ((unit.danceTranceTimer ?? 0) > 0) {
-        badges.push(`<span class="stat-badge" style="border-color:#d9264e;color:#910f2d">💃 Проклятый танец</span>`);
+        badges.push(`<span class="stat-badge" style="border-color:#d9264e;color:#910f2d">舞 Проклятый танец</span>`);
       }
       badges.push(`<span class="stat-badge">Атака: <strong>${attackTotal}</strong></span>`);
       badges.push(
@@ -2767,10 +3766,10 @@ export class HudController {
       extras.push(`Замедлен (${Math.ceil(unit.slowTimer ?? 0)}с)`);
     }
     if ((unit.stealthTimer ?? 0) > 0) {
-      extras.push(`👤 Невидим (${Math.ceil(unit.stealthTimer ?? 0)}с)`);
+      extras.push(`影 Невидим (${Math.ceil(unit.stealthTimer ?? 0)}с)`);
     }
     if (unit.summonTimer !== undefined && unit.summonTimer > 0) {
-      extras.push(`🏺 Призван (${Math.ceil(unit.summonTimer)}с)`);
+      extras.push(`霊 Призван (${Math.ceil(unit.summonTimer)}с)`);
     }
     const bonusEntries = Object.entries(stats.bonusVs).filter(([, v]) => (v ?? 0) > 0);
     const bonusHtml =
@@ -3015,36 +4014,51 @@ export class HudController {
       }
     }
 
-    const slots: (CommandSlot | null)[] = new Array(12).fill(null);
-    let contextTitle = 'Приказы · 号令';
+    const slots: (CommandSlot | null)[] = new Array(20).fill(null);
+    let meta: CommandDeckMeta = {
+      contextTitle: 'ПРИКАЗЫ · 号令',
+      leftTitle: '',
+      rightTitle: '',
+    };
+
+    const isVillagerBuild =
+      selectedPlayerUnits.length > 0 && selectedPlayerUnits.every((u) => u.kind === 'villager');
+    const isHeroPanel =
+      selectedPlayerUnits.length === 1 &&
+      Boolean(selectedPlayerUnits[0] && UNITS[selectedPlayerUnits[0].kind].isAltarHero);
+    this.cmdPanelEl.classList.toggle('is-villager-build', isVillagerBuild);
+    this.cmdPanelEl.classList.toggle('is-hero-panel', isHeroPanel);
+    if (this.btnCmdStop) {
+      this.btnCmdStop.hidden = selectedPlayerUnits.length === 0;
+    }
 
     if (selectedPlayerUnits.length > 0) {
-      const allVillagers = selectedPlayerUnits.every((u) => u.kind === 'villager');
-      if (allVillagers) {
-        contextTitle = this.fillVillagerCommandSlots(slots, player, activeBuildKind);
+      if (isVillagerBuild) {
+        meta = this.fillVillagerCommandSlots(slots, player, activeBuildKind);
       } else {
-        contextTitle = this.fillMilitaryCommandSlots(slots, selectedPlayerUnits);
+        meta = this.fillMilitaryCommandSlots(slots, selectedPlayerUnits);
       }
     } else if (selectedPlayerBuildings.length > 0 && selectedPlayerBuildings[0]) {
-      contextTitle = this.fillBuildingCommandSlots(slots, selectedPlayerBuildings[0], player);
+      meta = this.fillBuildingCommandSlots(slots, selectedPlayerBuildings[0], player);
     }
 
-    if (contextTitle !== this.lastCmdHeaderSig) {
-      this.lastCmdHeaderSig = contextTitle;
-      this.cmdContextTitle.textContent = contextTitle;
+    if (meta.contextTitle !== this.lastCmdHeaderSig) {
+      this.lastCmdHeaderSig = meta.contextTitle;
+      this.cmdContextTitle.textContent = meta.contextTitle;
     }
 
-    this.applyCommandSlots(slots);
+    this.applyCommandSlots(slots, meta.leftTitle, meta.rightTitle);
   }
 
   private fillVillagerCommandSlots(
     slots: (CommandSlot | null)[],
     player: PlayerState,
     activeBuildKind: BuildingKind | null
-  ): string {
-    const title = this.buildPage === 'econ' ? 'Постройки — Экономика' : 'Постройки — Военные и Дух';
+  ): CommandDeckMeta {
+    const title = 'Постройки клана · 建築';
+    const leftTitle = 'ЭКОНОМИКА И ДОБЫЧА · 経済';
+    const rightTitle = 'АРМИЯ И ХРАМЫ · 軍事';
 
-    const list = this.buildPage === 'econ' ? ECON_BUILDINGS : MIL_BUILDINGS;
     const isTraining = this.currentMode === 'training';
     const oniScore = Math.max(0, -(player.alignment ?? 0));
     const hasDemonBarracks =
@@ -3052,9 +4066,8 @@ export class HudController {
       this.lastSnapshot.buildings.some(
         (bld) => bld.team === player.team && bld.hp > 0 && bld.kind === 'demon_barracks'
       );
-    for (let i = 0; i < list.length && i < 10; i++) {
-      const kind = list[i];
-      if (!kind) continue;
+
+    const addBuildSlot = (slotIndex: number, kind: BuildingKind, group: 'primary' | 'secondary'): void => {
       const bStats = BUILDINGS[kind];
       const effCost = this.getEffectiveBuildingCost(kind, player);
       const ageOk = isTraining || player.age >= bStats.ageReq;
@@ -3064,9 +4077,9 @@ export class HudController {
       const covenantBlocked = kind === 'shrine' && hasDemonBarracks;
 
       const reqText = covenantBlocked
-        ? '🔒 Недоступно при Казармах Демонов'
+        ? 'Недоступно при Казармах Демонов'
         : !oniOk
-          ? `🔒 Они ≥ ${reqOni}`
+          ? `Требуется: Они ≥ ${reqOni}`
           : !ageOk
             ? `Требуется: ${AGE_INFO[bStats.ageReq].roman} ${AGE_INFO[bStats.ageReq].name}`
             : undefined;
@@ -3074,78 +4087,45 @@ export class HudController {
         ? `Открывается при карме Демона Они ${reqOni} на второй шкале (сейчас ${Math.round(oniScore)}/${reqOni}). ${bStats.description}`
         : bStats.description;
 
-      slots[i] = {
+      slots[slotIndex] = {
         key: `build:${kind}:${player.age}:${resOk}:${oniOk ? 'ok' : Math.floor(oniScore)}:${covenantBlocked}:${isTraining}:${activeBuildKind === kind}`,
         title: bStats.name,
         desc,
-        hotkey: HOTKEYS[i] ?? '',
+        hotkey: HOTKEYS[slotIndex] ?? '',
         iconPath: bStats.iconPath,
-        glyph: kind === 'demon_barracks' ? '👹' : kind === 'gate' ? '🏯' : '⛩',
-        shortLabel:
-          kind === 'demon_barracks'
-            ? 'Демоны'
-            : kind === 'gate'
-              ? 'Ворота'
-              : bStats.name.split(' ')[0] ?? bStats.name,
+        glyph: kind === 'demon_barracks' ? '鬼' : kind === 'gate' ? '門' : '社',
+        shortLabel: SHORT_BUILDING_LABELS[kind] ?? bStats.name,
+        group,
         costs: effCost,
         reqText,
         statsText: `Прочность: ${bStats.hp} · Время: ${bStats.buildTime}с`,
         disabled: covenantBlocked || !ageOk || !oniOk || !resOk,
         locked: covenantBlocked || !ageOk || !oniOk,
+        unaffordable: !covenantBlocked && ageOk && oniOk && !resOk,
         active: activeBuildKind === kind,
         onTrigger: () => this.callbacks.onBuildSelect(kind),
       };
-    }
-
-    if (activeBuildKind !== null) {
-      const cancelIdx = list.length > 9 ? 10 : 9;
-      slots[cancelIdx] = {
-        key: 'cancel_build',
-        title: 'Отменить строительство',
-        desc: 'Снять чертёж постройки (также Esc или правый клик).',
-        hotkey: HOTKEYS[cancelIdx],
-        glyph: '✖',
-        shortLabel: 'Отмена',
-        onTrigger: () => this.callbacks.onCancelBuild(),
-      };
-    }
-
-    if (!slots[10]) {
-      slots[10] = {
-        key: 'stop_units',
-        title: 'Остановить',
-        desc: 'Отменить текущий приказ выбранных крестьян.',
-        hotkey: HOTKEYS[10],
-        glyph: '✋',
-        shortLabel: 'Стоп',
-        onTrigger: () => this.callbacks.onStopUnits(),
-      };
-    }
-
-    const nextPage = this.buildPage === 'econ' ? 'mil' : 'econ';
-    slots[11] = {
-      key: `page:${nextPage}`,
-      title: nextPage === 'mil' ? 'Военные и Дух' : 'Экономика',
-      desc:
-        nextPage === 'mil'
-          ? 'Додзё, стрельбище Кюдзё, конюшня Умая, башня Ягура, стена Исигаки, Замок Сёгуна, Святилище Дзиндзя, Алтарь Героев и Казармы Демонов.'
-          : 'Вернуться к дому минка, рисовому амбару, лесопилке, руднику, рисовому полю, рынку, кузнице и усадьбе Ясики.',
-      hotkey: HOTKEYS[11],
-      glyph: nextPage === 'mil' ? '⚔' : '🌾',
-      shortLabel: nextPage === 'mil' ? 'Военные' : 'Экономика',
-      onTrigger: () => {
-        this.buildPage = nextPage;
-      },
     };
-    return title;
+
+    for (let i = 0; i < ECON_BUILDINGS.length; i++) {
+      const kind = ECON_BUILDINGS[i];
+      if (kind) addBuildSlot(i, kind, 'primary');
+    }
+
+    for (let i = 0; i < MIL_BUILDINGS.length; i++) {
+      const kind = MIL_BUILDINGS[i];
+      if (kind) addBuildSlot(ECON_BUILDINGS.length + i, kind, 'secondary');
+    }
+
+    return { contextTitle: title, leftTitle, rightTitle };
   }
 
-  private fillMilitaryCommandSlots(slots: (CommandSlot | null)[], units: UnitEntity[]): string {
+  private fillMilitaryCommandSlots(slots: (CommandSlot | null)[], units: UnitEntity[]): CommandDeckMeta {
     const first = units[0];
     const currentStance = first?.stance;
     const currentFormation = first?.formation;
 
-    // Dota 2-style Hero Ability Deck when selecting an Altar Hero (Demon Onijutsu & Dzumamoto)!
+    // Dota 2-style Hero Ability Deck when selecting an Altar Hero (Demon Onijutsu, Dzumamoto, Shiro)!
     if (units.length === 1 && first && UNITS[first.kind].isAltarHero) {
       const mana = Math.floor(first.heroMana ?? 0);
       const cds = first.heroSkillCooldowns ?? [0, 0, 0, 0];
@@ -3156,25 +4136,34 @@ export class HudController {
         const cdRem = Math.ceil(cds[sk.slot] ?? 0);
         const onCd = cdRem > 0;
         const lowMana = sk.manaCost > 0 && mana < sk.manaCost;
+        const isTargeting =
+          this.armedHeroSkill !== null &&
+          this.armedHeroSkill.heroUnitId === first.id &&
+          this.armedHeroSkill.slot === sk.slot;
         const manaDesc = sk.manaCost > 0 ? `Мана: ${sk.manaCost}` : 'Без затрат маны';
         slots[sk.slot] = {
-          key: `hero_sk:${first.id}:${first.kind}:${sk.slot}:${cdRem}:${lowMana ? 1 : 0}`,
+          key: `hero_sk:${first.id}:${first.kind}:${sk.slot}:${cdRem}:${lowMana ? 1 : 0}:${isTargeting ? 1 : 0}`,
           title: `${sk.name} [${sk.hotkey}]`,
           desc: `${sk.desc} · ${manaDesc} · Перезарядка: ${sk.cooldown}с.`,
           hotkey: sk.hotkey,
           iconPath: sk.iconPath,
           glyph: sk.isUltimate
             ? isSunHero
-              ? '☀'
+              ? '日'
               : isDragonHero
-                ? '🐉'
-                : '👹'
+                ? '竜'
+                : '鬼'
             : isSunHero
-              ? '✨'
+              ? '光'
               : isDragonHero
-                ? '🏹'
-                : '🔥',
-          shortLabel: onCd ? `${cdRem}с` : sk.shortLabel,
+                ? '弓'
+                : '火',
+          shortLabel: sk.shortLabel,
+          group: 'primary',
+          manaCost: sk.manaCost > 0 ? sk.manaCost : undefined,
+          badgeText: sk.manaCost > 0 ? undefined : 'Беспл.',
+          centerCdText: onCd ? `${cdRem}с` : undefined,
+          progress: onCd && sk.cooldown > 0 ? Math.min(1, cdRem / sk.cooldown) : 0,
           statsText: `${sk.isUltimate ? 'УЛЬТИМЕЙТ · ' : ''}${manaDesc} · Перезарядка: ${sk.cooldown}с`,
           bannerText: onCd
             ? `${cdRem}с`
@@ -3184,14 +4173,21 @@ export class HudController {
                 ? `КД ${sk.cooldown}с`
                 : `${sk.manaCost}МП`,
           isHeroFrame: Boolean(sk.isUltimate),
+          isHeroSkill: true,
+          isTargeting,
           disabled: onCd || lowMana,
+          unaffordable: !onCd && lowMana,
           reqText: onCd
             ? `Перезарядка: ${cdRem}с`
             : lowMana
               ? `Недостаточно маны (нужно ${sk.manaCost}, есть ${mana})`
               : undefined,
           onTrigger: () => {
-            this.callbacks.onCastHeroSkill?.(first.id, sk.slot);
+            if (this.callbacks.onArmHeroSkill) {
+              this.callbacks.onArmHeroSkill(first.id, sk.slot);
+            } else {
+              this.callbacks.onCastHeroSkill?.(first.id, sk.slot);
+            }
           },
         };
       }
@@ -3200,8 +4196,9 @@ export class HudController {
         title: 'Атака в движении',
         desc: 'Двигаться к указанной точке и сжигать любых врагов на пути.',
         hotkey: HOTKEYS[4],
-        glyph: '⚔',
-        shortLabel: 'Атака-ход',
+        glyph: '武',
+        shortLabel: 'Атака',
+        group: 'secondary',
         onTrigger: () => this.callbacks.onAttackMoveMode(),
       };
       slots[5] = {
@@ -3209,8 +4206,9 @@ export class HudController {
         title: 'Стоп',
         desc: 'Немедленно остановить Героя.',
         hotkey: HOTKEYS[5],
-        glyph: '✋',
+        glyph: '停',
         shortLabel: 'Стоп',
+        group: 'secondary',
         onTrigger: () => this.callbacks.onStopUnits(),
       };
       slots[6] = {
@@ -3218,22 +4216,39 @@ export class HudController {
         title: 'Агрессивная стойка',
         desc: 'Герой преследует врагов в радиусе обзора.',
         hotkey: HOTKEYS[6],
-        glyph: '🔥',
-        shortLabel: 'Агресс.',
+        glyph: '攻',
+        shortLabel: 'Агрессия',
+        group: 'secondary',
         active: currentStance === 'aggressive',
         onTrigger: () => this.callbacks.onSetStance('aggressive'),
       };
       slots[7] = {
+        key: `stance:defensive:${currentStance === 'defensive'}`,
+        title: 'Оборонительная стойка',
+        desc: 'Герой защищает область рядом с позицией.',
+        hotkey: HOTKEYS[7],
+        glyph: '守',
+        shortLabel: 'Оборона',
+        group: 'secondary',
+        active: currentStance === 'defensive',
+        onTrigger: () => this.callbacks.onSetStance('defensive'),
+      };
+      slots[8] = {
         key: `stance:stand_ground:${currentStance === 'stand_ground'}`,
         title: 'Удерживать позицию',
         desc: 'Герой стоит на месте и бьёт только в радиусе атаки.',
-        hotkey: HOTKEYS[7],
-        glyph: '⚓',
-        shortLabel: 'Удерж.',
+        hotkey: HOTKEYS[8],
+        glyph: '陣',
+        shortLabel: 'Стоять',
+        group: 'secondary',
         active: currentStance === 'stand_ground',
         onTrigger: () => this.callbacks.onSetStance('stand_ground'),
       };
-      return `Герой · ${UNITS[first.kind].name} (Ур. ${first.heroLevel ?? 1})`;
+      return {
+        contextTitle: `Герой · ${UNITS[first.kind].name} (Ур. ${first.heroLevel ?? 1})`,
+        leftTitle: 'СПОСОБНОСТИ ГЕРОЯ · 秘技',
+        rightTitle: 'ТАКТИКА · 陣形',
+      };
     }
 
     // Shinobi & Iga Jonin Shadow Stealth Invisibility active skill [1]!
@@ -3250,8 +4265,9 @@ export class HudController {
         desc: 'Растворяет Синоби в тенях (10с, у Дзёнина Ига 12с): враги, башни и ёкаи не видят его, скорость +22%. Атака из невидимости наносит +65% критического урона!',
         hotkey: '1',
         iconPath: 'icons/skill_stealth.png',
-        glyph: '👤',
-        shortLabel: anyActive ? `Тень ${maxStealthRem}с` : !anyReady ? `КД ${minCdRem}с` : 'Невидим.',
+        glyph: '影',
+        shortLabel: anyActive ? `Тень ${maxStealthRem}с` : !anyReady ? `КД ${minCdRem}с` : 'Тень',
+        group: 'primary',
         bannerText: anyActive ? `${maxStealthRem}с` : !anyReady ? `${minCdRem}с` : undefined,
         active: anyActive,
         disabled: !anyReady,
@@ -3267,8 +4283,9 @@ export class HudController {
       title: 'Атака в движении',
       desc: 'Двигаться к указанной точке и атаковать любых врагов на пути.',
       hotkey: HOTKEYS[0],
-      glyph: '⚔',
-      shortLabel: 'Атака-ход',
+      glyph: '武',
+      shortLabel: 'Атака',
+      group: 'primary',
       onTrigger: () => this.callbacks.onAttackMoveMode(),
     };
 
@@ -3277,29 +4294,33 @@ export class HudController {
       title: 'Стоп',
       desc: 'Немедленно остановить отряд.',
       hotkey: HOTKEYS[1],
-      glyph: '✋',
+      glyph: '停',
       shortLabel: 'Стоп',
+      group: 'primary',
       onTrigger: () => this.callbacks.onStopUnits(),
     };
 
-    const stances: Array<{ id: UnitStance; name: string; desc: string; glyph: string }> = [
+    const stances: Array<{ id: UnitStance; name: string; short: string; desc: string; glyph: string }> = [
       {
         id: 'aggressive',
         name: 'Агрессивная стойка',
+        short: 'Агрессия',
         desc: 'Воины преследуют врагов, попавших в поле зрения.',
-        glyph: '🔥',
+        glyph: '攻',
       },
       {
         id: 'defensive',
         name: 'Оборонительная стойка',
+        short: 'Оборона',
         desc: 'Атакуют врагов поблизости, но не уходят далеко от позиции.',
-        glyph: '🛡',
+        glyph: '守',
       },
       {
         id: 'stand_ground',
         name: 'Удерживать позицию',
+        short: 'Стоять',
         desc: 'Стоят на месте и бьют только врагов в радиусе атаки.',
-        glyph: '⚓',
+        glyph: '陣',
       },
     ];
 
@@ -3313,7 +4334,8 @@ export class HudController {
         desc: st.desc,
         hotkey: HOTKEYS[slotIdx] ?? '',
         glyph: st.glyph,
-        shortLabel: st.name.split(' ')[0] ?? st.name,
+        shortLabel: st.short,
+        group: 'secondary',
         active: currentStance === st.id,
         onTrigger: () => this.callbacks.onSetStance(st.id),
       };
@@ -3341,11 +4363,16 @@ export class HudController {
         hotkey: HOTKEYS[slotIdx] ?? '',
         glyph: fm.glyph,
         shortLabel: fm.name.replace('Строй: ', ''),
+        group: 'secondary',
         active: currentFormation === fm.id,
         onTrigger: () => this.callbacks.onSetFormation(fm.id),
       };
     }
-    return 'Боевые приказы';
+    return {
+      contextTitle: 'Боевые приказы',
+      leftTitle: 'БОЕВЫЕ ПРИКАЗЫ · 戦闘',
+      rightTitle: 'СТОЙКА И СТРОЙ · 陣形',
+    };
   }
 
   private buildDemolishSlot(b: BuildingEntity, player: PlayerState): CommandSlot {
@@ -3374,8 +4401,9 @@ export class HudController {
       title: 'Снести постройку [Del]',
       desc: `Снести выбранную постройку со штрафом 50% (возврат: ${refundLine}${b.queue.length > 0 ? ' + 100% очереди' : ''}).`,
       hotkey: 'Del',
-      glyph: '🏚',
+      glyph: '壊',
       shortLabel: 'Снести',
+      group: 'secondary',
       reqText: isLastTc ? 'Нельзя снести последнюю Главную усадьбу!' : undefined,
       statsText: `Возврат (50%): ${refundLine}${b.queue.length > 0 ? ' · Очередь: 100%' : ''}`,
       disabled: isLastTc,
@@ -3388,20 +4416,24 @@ export class HudController {
     slots: (CommandSlot | null)[],
     b: BuildingEntity,
     player: PlayerState
-  ): string {
+  ): CommandDeckMeta {
     const bStats = BUILDINGS[b.kind];
 
     if (!b.isConstructed) {
       slots[11] = this.buildDemolishSlot(b, player);
-      return `${bStats.name} (строится)`;
+      return {
+        contextTitle: `${bStats.name} (строится)`,
+        leftTitle: '',
+        rightTitle: 'УПРАВЛЕНИЕ ПОСТРОЙКОЙ · 操作',
+      };
     }
 
-    // Market trading deck (rows 1-2: Sell & Buy) + Market Era II-IV upgrades (row 3!)
+    // Market trading deck (Sell -> secondary, Buy -> primary) + Market Era II-IV upgrades (secondary)
     if (b.kind === 'market') {
       const goods: Array<{ kind: 'wood' | 'food' | 'stone'; name: string; glyph: string; iconPath: string }> = [
-        { kind: 'wood', name: 'Дерево', glyph: '🎋', iconPath: 'icons/tech_bamboo_forestry.png' },
-        { kind: 'food', name: 'Рис', glyph: '🍚', iconPath: 'icons/tech_rice_harvest.png' },
-        { kind: 'stone', name: 'Камень', glyph: '🪨', iconPath: 'icons/tech_stone_base.png' },
+        { kind: 'wood', name: 'Дерево', glyph: '木', iconPath: 'icons/tech_bamboo_forestry.png' },
+        { kind: 'food', name: 'Рис', glyph: '米', iconPath: 'icons/tech_rice_harvest.png' },
+        { kind: 'stone', name: 'Камень', glyph: '石', iconPath: 'icons/tech_stone_base.png' },
       ];
       for (let i = 0; i < goods.length; i++) {
         const g = goods[i];
@@ -3413,9 +4445,11 @@ export class HudController {
           desc: `Продать 100 ед. ресурса «${RESOURCE_LABELS[g.kind]}» за золото по курсу рынка Итиба.`,
           hotkey: HOTKEYS[i] ?? '',
           iconPath: g.iconPath,
-          glyph: `💰${g.glyph}`,
-          shortLabel: `−${RESOURCE_LABELS[g.kind].slice(0, 4)}`,
+          glyph: `売${g.glyph}`,
+          shortLabel: `−${RESOURCE_LABELS[g.kind]}`,
+          group: 'secondary',
           disabled: !canSell,
+          unaffordable: !canSell,
           onTrigger: () => this.callbacks.onMarketTrade('sell', g.kind),
         };
 
@@ -3426,9 +4460,11 @@ export class HudController {
           desc: `Купить 100 ед. ресурса «${RESOURCE_LABELS[g.kind]}» за золото по курсу рынка Итиба.`,
           hotkey: HOTKEYS[4 + i] ?? '',
           iconPath: 'icons/tech_market_koban.png',
-          glyph: `${g.glyph}⬆`,
-          shortLabel: `+${RESOURCE_LABELS[g.kind].slice(0, 4)}`,
+          glyph: `買${g.glyph}`,
+          shortLabel: `+${RESOURCE_LABELS[g.kind]}`,
+          group: 'primary',
           disabled: !canBuy,
+          unaffordable: !canBuy,
           onTrigger: () => this.callbacks.onMarketTrade('buy', g.kind),
         };
       }
@@ -3526,7 +4562,7 @@ export class HudController {
       const titleText = isRevive
         ? `Воскресить: ${uStats.name} (Ур. ${player.heroSavedLevel})`
         : uStats.civOnly
-          ? `★ ${uStats.name} (${CIVS[uStats.civOnly].name})`
+          ? `◆ ${uStats.name} (${CIVS[uStats.civOnly].name})`
           : uStats.name;
 
       slots[cursor] = {
@@ -3537,25 +4573,24 @@ export class HudController {
         iconPath: uStats.iconPath,
         glyph:
           uStats.kind === 'hero_dzumamoto'
-            ? '☀'
+            ? '日'
             : uStats.kind === 'hero_shiro'
-              ? '🐉'
+              ? '竜'
               : uStats.isAltarHero || uStats.armorClasses.includes('demon')
-                ? '👹'
-                : '⛩',
+                ? '鬼'
+                : '武',
         shortLabel:
           unitKind === 'daimyo'
             ? `Даймё ${daimyoCount}/3`
-            : uStats.maxCount !== undefined
-              ? `${uStats.name.split(' ').pop() ?? uStats.name} ${curUnitCount}/${uStats.maxCount}`
-              : uStats.name,
+            : SHORT_UNIT_LABELS[unitKind] ?? uStats.name,
+        group: 'primary',
         costs: effCost,
         reqText: oniSealed
-          ? `🔒 Запечатано: требуется карма Демона Они ≥ ${bReqOni}`
+          ? `Запечатано: требуется карма Демона Они ≥ ${bReqOni}`
           : isCovenantHeroLock
-            ? '🔒 Казарма Демонов: доступен только Онидзюцу'
+            ? 'Казарма Демонов: доступен только Онидзюцу'
             : isCovenantMonkLock
-              ? '🔒 Недоступно при Казармах Демонов'
+              ? 'Недоступно при Казармах Демонов'
               : heroBlocked
                 ? 'Герой уже призван (макс. 1 на клан)'
                 : daimyoBlocked
@@ -3578,6 +4613,9 @@ export class HudController {
           !resOk ||
           !popOk,
         locked: oniSealed || covenantUnitBlocked || heroBlocked || daimyoBlocked || maxCountBlocked || !ageOk,
+        unaffordable:
+          !(oniSealed || covenantUnitBlocked || heroBlocked || daimyoBlocked || maxCountBlocked || !ageOk) &&
+          (!resOk || !popOk),
         isHeroFrame: Boolean(uStats.isAltarHero),
         queueCount: queueCount > 0 ? queueCount : undefined,
         progress: activeProgress,
@@ -3616,20 +4654,22 @@ export class HudController {
         desc: tech.description,
         hotkey: HOTKEYS[cursor] ?? '',
         iconPath: tech.iconPath,
-        glyph: '📜',
-        shortLabel: tech.name,
+        glyph: '書',
+        shortLabel: SHORT_TECH_LABELS[techId] ?? tech.name,
+        group: 'secondary',
         costs: tech.cost,
         reqText,
         statsText: `Время изучения: ${tech.researchTime}с`,
         disabled: !ageOk || !prereqOk || !resOk || inProgress,
         locked: !ageOk || !prereqOk,
+        unaffordable: ageOk && prereqOk && !inProgress && !resOk,
         progress: activeProgress,
         onTrigger: () => this.callbacks.onResearchTech(b.id, techId),
       };
       cursor++;
     }
 
-    // 3. Era advancement in Town Center (Ясики)
+    // 3. Era advancement & Emergency Town Guards in Town Center (Ясики)
     if (b.kind === 'town_center') {
       const nextAgeTech = AGE_TECH_BY_CURRENT_AGE[player.age];
       if (nextAgeTech) {
@@ -3656,18 +4696,41 @@ export class HudController {
           desc: nextAgeTech.description,
           hotkey: HOTKEYS[ageSlot] ?? '',
           iconPath: nextAgeTech.iconPath,
-          glyph: '☀',
-          shortLabel: nextAgeTech.name.replace('Эпоха ', ''),
+          glyph: '日',
+          shortLabel: SHORT_AGE_LABELS[nextAgeTech.id] ?? nextAgeTech.name,
+          group: 'secondary',
           costs: effCost,
           bannerText: `ПЕРЕХОД В НОВУЮ ЭПОХУ (${nextAgeTech.kanji})`,
           popReq: { current: player.population, required: nextAgeTech.minPopulation },
           reqText: ageBusy ? 'Переход в эпоху уже выполняется' : undefined,
           statsText: `Время перехода: ${effTime}с`,
           disabled: !resOk || !popOk || ageBusy,
+          unaffordable: !ageBusy && (!resOk || !popOk),
           progress: activeProgress,
           onTrigger: () => this.callbacks.onAgeUp(b.id, nextAgeTech.id),
         };
       }
+
+      const guardCd = Math.ceil((player as { townGuardCooldown?: number }).townGuardCooldown ?? 0);
+      const guardCdLabel = `${Math.floor(guardCd / 60)}:${String(guardCd % 60).padStart(2, '0')}`;
+      slots[9] = {
+        key: `town_guards:${b.id}:${guardCd}`,
+        title: 'Экстренный призыв стражи (緊急招集)',
+        desc: 'Мгновенно вызывает 6 стражников (4 пехотинца + 2 лучника) у Ратуши для защиты жителей. Стражники погибают через 60 сек. Бесплатно, не тратит население. Перезарядка: 5 мин.',
+        hotkey: HOTKEYS[9],
+        iconPath: 'icons/unit_samurai.png',
+        glyph: '守',
+        shortLabel: 'Стража',
+        group: 'secondary',
+        badgeText: guardCd > 0 ? guardCdLabel : 'Беспл.',
+        centerCdText: guardCd > 0 ? guardCdLabel : undefined,
+        reqText: guardCd > 0 ? `Перезарядка: ${guardCdLabel}` : undefined,
+        statsText: '4 пехотинца + 2 лучника · Время жизни: 60с · Перезарядка: 5 мин',
+        disabled: guardCd > 0,
+        isUrgent: guardCd <= 0,
+        progress: guardCd > 0 ? Math.min(1, guardCd / 300) : 0,
+        onTrigger: () => this.callbacks.onCallTownGuards?.(b.id),
+      };
     }
 
     // 4. Castle Gate manual Lock / Unlock & Wall -> Gate conversion
@@ -3680,8 +4743,9 @@ export class HudController {
           ? 'Снять засов: свои войска снова смогут свободно проходить через ворота, а враги будут остановлены.'
           : 'Намертво запереть ворота: никто не сможет пройти, включая союзные войска.',
         hotkey: HOTKEYS[0],
-        glyph: locked ? '🔓' : '🔒',
+        glyph: locked ? '開' : '閉',
         shortLabel: locked ? 'Открыть' : 'Запереть',
+        group: 'secondary',
         active: locked,
         onTrigger: () => this.callbacks.onToggleGateLock?.(b.id),
       };
@@ -3694,8 +4758,9 @@ export class HudController {
         desc: 'Превратить этот участок стены в Крепостные ворота, сохранив положение и поворот. Ворота автоматически открываются для своих войск.',
         hotkey: HOTKEYS[0],
         iconPath: BUILDINGS.gate.iconPath,
-        glyph: '🏯',
+        glyph: '門',
         shortLabel: 'Ворота',
+        group: 'secondary',
         costs: upgradeCost,
         statsText: `Прочность: ${BUILDINGS.gate.hp} · Броня: ${BUILDINGS.gate.meleeArmor}/${BUILDINGS.gate.pierceArmor}`,
         disabled: !resOk,
@@ -3715,11 +4780,12 @@ export class HudController {
         desc: 'Вознести молитву Богине Кицунэ у Алтаря Героев (+24 Кицунэ; +30 Кицунэ, если рядом в 8.5м стоит Сохэй или Ямабуси). Недоступно при наличии Казарм Демонов.',
         hotkey: HOTKEYS[8],
         iconPath: 'icons/yokai_kitsune.png',
-        glyph: '🙏',
+        glyph: '霊',
         shortLabel: prayerCd > 0 ? `Молитва (${prayerCd}с)` : 'Молитва',
+        group: 'secondary',
         costs: prayerCost,
         reqText: prayerBlockedDemon
-          ? '🔒 Осквернено: Казарма Демонов блокирует молитвы Кицунэ'
+          ? 'Осквернено: Казарма Демонов блокирует молитвы Кицунэ'
           : prayerCd > 0
             ? `Перезарядка: ${prayerCd}с`
             : undefined,
@@ -3738,8 +4804,9 @@ export class HudController {
         title: `Вывести гарнизон (${b.garrisonedUnitIds.length})`,
         desc: 'Выпустить всех укрытых крестьян и самураев наружу.',
         hotkey: HOTKEYS[10],
-        glyph: '🚪',
+        glyph: '出',
         shortLabel: `Вывод (${b.garrisonedUnitIds.length})`,
+        group: 'secondary',
         onTrigger: () => this.callbacks.onUngarrison(b.id),
       };
     }
@@ -3747,19 +4814,65 @@ export class HudController {
     // 6. Demolish building (always slot 11, with 50% refund penalty)
     slots[11] = this.buildDemolishSlot(b, player);
 
-    return bStats.name;
+    let leftTitle = '';
+    let rightTitle = 'УЛУЧШЕНИЯ И ДЕЙСТВИЯ · 研究';
+    if (b.kind === 'hero_altar') {
+      leftTitle = 'ГЕРОИ · 英雄';
+      rightTitle = 'УЛУЧШЕНИЯ И МОЛИТВА · 研究';
+    } else if (b.kind === 'demon_barracks') {
+      leftTitle = 'ДЕМОНЫ (МАКС. 5) · 鬼';
+      rightTitle = 'УПРАВЛЕНИЕ · 操作';
+    } else if (b.kind === 'market') {
+      leftTitle = 'КУПИТЬ · 買';
+      rightTitle = 'ПРОДАТЬ · 売';
+    } else if (bStats.trainableUnits.length > 0) {
+      leftTitle = 'НАЙМ ОТРЯДОВ · 徴兵';
+      rightTitle = 'УЛУЧШЕНИЯ И ДЕЙСТВИЯ · 研究';
+    } else {
+      leftTitle = '';
+      rightTitle =
+        bStats.researchableTechs.length > 0
+          ? 'УЛУЧШЕНИЯ И ДЕЙСТВИЯ · 研究'
+          : 'УПРАВЛЕНИЕ ПОСТРОЙКОЙ · 操作';
+    }
+
+    return { contextTitle: bStats.name, leftTitle, rightTitle };
   }
 
-  private applyCommandSlots(slots: (CommandSlot | null)[]): void {
+  private formatSlotMicroBadge(slot: CommandSlot): string {
+    if (slot.badgeText) return slot.badgeText;
+    if (slot.manaCost && slot.manaCost > 0) {
+      return `<span class="cost-entry"><span class="cost-dot cost-mana"></span>${slot.manaCost}</span>`;
+    }
+    if (slot.spiritCost && slot.spiritCost > 0) {
+      return `<span class="cost-entry"><span class="cost-dot cost-spirit"></span>${slot.spiritCost}</span>`;
+    }
+    if (!slot.costs) return '';
+    const entries: Array<{ kind: ResourceKind; amount: number }> = [];
+    for (const rk of RES_MINI_ORDER) {
+      const amount = slot.costs[rk];
+      if (amount > 0) entries.push({ kind: rk, amount });
+    }
+    if (entries.length === 0) return '';
+    if (entries.length > 2) {
+      entries.sort((a, b) => b.amount - a.amount);
+    }
+    return entries
+      .slice(0, 2)
+      .map((e) => `<span class="cost-entry"><span class="cost-dot ${RES_MINI_CLASSES[e.kind]}"></span>${e.amount}</span>`)
+      .join('');
+  }
+
+  private applyCommandSlots(slots: (CommandSlot | null)[], leftTitle: string, rightTitle: string): void {
     this.currentSlots = slots;
 
-    const sig = slots.map((s) => (s ? s.key : '_')).join('|');
+    const sig = `${leftTitle}::${rightTitle}::` + slots.map((s) => (s ? s.key : '_')).join('|');
     const structureChanged = sig !== this.lastCommandGridSig;
     if (structureChanged) {
       this.lastCommandGridSig = sig;
     }
 
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 20; i++) {
       const btn = this.cmdButtons[i];
       if (!btn) continue;
       const slot = slots[i] ?? null;
@@ -3779,33 +4892,78 @@ export class HudController {
       const glyphWrap = this.cmdGlyphWrapEls[i];
       const glyphIcon = this.cmdGlyphIconEls[i];
       const glyphText = this.cmdGlyphTextEls[i];
+      const shortCaption = this.cmdShortCaptionEls[i];
+      const costMini = this.cmdCostMiniEls[i];
+      const cdCenter = this.cmdCdCenterEls[i];
+      const aimBadge = this.cmdAimBadgeEls[i];
       const qBadge = this.cmdQueueBadgeEls[i];
       const hotkeyEl = this.cmdHotkeyEls[i];
 
       if (!slot) {
+        btn.hidden = true;
         btn.className = 'cmd-btn cmd-empty';
         btn.style.borderColor = '';
         btn.style.background = '';
         if (img) img.hidden = true;
         if (glyphWrap) glyphWrap.hidden = true;
+        if (shortCaption) shortCaption.hidden = true;
+        if (costMini) costMini.hidden = true;
+        if (cdCenter) cdCenter.hidden = true;
+        if (aimBadge) aimBadge.hidden = true;
         if (qBadge) qBadge.hidden = true;
         if (hotkeyEl) hotkeyEl.hidden = true;
         continue;
       }
 
+      btn.hidden = false;
+      const targetContainer =
+        slot.group === 'secondary' ? this.cmdGroupSecondarySlotsEl : this.cmdGroupPrimarySlotsEl;
+      targetContainer.appendChild(btn);
+
       btn.className = 'cmd-btn';
       btn.classList.toggle('is-disabled', Boolean(slot.disabled));
       btn.classList.toggle('is-locked', Boolean(slot.locked));
+      btn.classList.toggle('is-unaffordable', Boolean(slot.unaffordable));
       btn.classList.toggle('is-active', Boolean(slot.active));
       btn.classList.toggle('is-hero', Boolean(slot.isHeroFrame));
+      btn.classList.toggle('is-hero-skill', Boolean(slot.isHeroSkill));
+      btn.classList.toggle('is-targeting', Boolean(slot.isTargeting));
+      btn.classList.toggle('is-urgent', Boolean(slot.isUrgent));
       btn.style.borderColor = slot.isDanger ? 'rgba(218, 68, 56, 0.88)' : '';
       btn.style.background = slot.isDanger
         ? 'linear-gradient(180deg, rgba(145, 32, 28, 0.36), rgba(62, 16, 16, 0.54))'
         : '';
 
       if (hotkeyEl) {
-        hotkeyEl.hidden = false;
+        hotkeyEl.hidden = !slot.hotkey;
         hotkeyEl.textContent = slot.hotkey;
+      }
+
+      if (costMini) {
+        const badgeHtml = this.formatSlotMicroBadge(slot);
+        if (badgeHtml) {
+          costMini.hidden = false;
+          if (badgeHtml.startsWith('<')) {
+            costMini.innerHTML = badgeHtml;
+          } else {
+            costMini.textContent = badgeHtml;
+          }
+        } else {
+          costMini.hidden = true;
+        }
+      }
+
+      if (cdCenter) {
+        if (slot.centerCdText) {
+          cdCenter.hidden = false;
+          cdCenter.textContent = slot.centerCdText;
+        } else {
+          cdCenter.hidden = true;
+        }
+      }
+
+      if (aimBadge) {
+        aimBadge.hidden = !slot.isTargeting;
       }
 
       if (qBadge) {
@@ -3823,8 +4981,13 @@ export class HudController {
           glyphWrap.hidden = false;
           glyphIcon.textContent = slot.glyph;
           glyphText.textContent = slot.shortLabel;
+          if (shortCaption) shortCaption.hidden = true;
         } else {
           const path = slot.iconPath;
+          if (shortCaption) {
+            shortCaption.textContent = slot.shortLabel;
+            shortCaption.hidden = !slot.shortLabel;
+          }
           if (img.dataset['iconPath'] !== path) {
             img.dataset['iconPath'] = path;
             img.hidden = false;
@@ -3835,11 +4998,13 @@ export class HudController {
               glyphWrap.hidden = false;
               glyphIcon.textContent = slot.glyph;
               glyphText.textContent = slot.shortLabel;
+              if (shortCaption) shortCaption.hidden = true;
             };
             img.onload = () => {
               if (!this.failedIcons.has(path)) {
                 img.hidden = false;
                 glyphWrap.hidden = true;
+                if (shortCaption) shortCaption.hidden = !slot.shortLabel;
               }
             };
             img.src = this.assetUrl(path);
@@ -3849,6 +5014,36 @@ export class HudController {
           }
         }
       }
+    }
+
+    if (structureChanged) {
+      let primaryCount = 0;
+      let secondaryCount = 0;
+      for (const s of slots) {
+        if (!s) continue;
+        if (s.group === 'secondary') secondaryCount++;
+        else primaryCount++;
+      }
+      const hasPrimary = primaryCount > 0;
+      const hasSecondary = secondaryCount > 0;
+
+      this.cmdEmptyStateEl.hidden = hasPrimary || hasSecondary;
+      this.cmdGroupPrimaryEl.hidden = !hasPrimary;
+      this.cmdGroupSecondaryEl.hidden = !hasSecondary;
+      this.cmdSplitDividerEl.hidden = !(hasPrimary && hasSecondary);
+      this.cmdGroupPrimaryEl.dataset['count'] = String(primaryCount);
+      this.cmdGroupSecondaryEl.dataset['count'] = String(secondaryCount);
+      if (hasPrimary && hasSecondary) {
+        this.cmdGroupPrimaryEl.style.flexGrow = String(Math.max(1.2, Math.min(primaryCount, 5) * 0.65));
+        this.cmdGroupSecondaryEl.style.flexGrow = String(Math.max(1.2, Math.min(secondaryCount, 5) * 0.65));
+      } else {
+        this.cmdGroupPrimaryEl.style.flexGrow = '';
+        this.cmdGroupSecondaryEl.style.flexGrow = '';
+      }
+      this.commandGridEl.classList.toggle('is-single-group', hasPrimary !== hasSecondary);
+      this.commandGridEl.classList.toggle('is-primary-dense', primaryCount > 6 && hasSecondary && secondaryCount <= 6);
+      this.cmdGroupPrimaryTitleEl.textContent = leftTitle || 'ОТРЯДЫ · 徴兵';
+      this.cmdGroupSecondaryTitleEl.textContent = rightTitle || 'УЛУЧШЕНИЯ · 研究';
     }
   }
 
@@ -4236,10 +5431,12 @@ export class HudController {
         status = `Бандиты: ${sq.banditsAlive}`;
         desc = 'Уничтожьте лагерь бандитов и освободите связанную жену самурая.';
         focusPos = sq.campPos;
+        cls += ' is-active';
       } else if (sq.phase === 'rescued') {
         status = 'Сопроводить';
         desc = 'Сопроводите освобождённую жену к дому самурая — берегите её!';
         focusPos = sq.housePos;
+        cls += ' is-active';
       } else if (sq.phase === 'completed') {
         status = 'Выполнено ✓';
         desc = 'Семья воссоединилась и уехала на белом коне за пределы долины!';
@@ -4258,7 +5455,7 @@ export class HudController {
       const item = document.createElement('button');
       item.type = 'button';
       item.className = cls;
-      item.innerHTML = `<div class="quest-item-head"><span>⚔ Пленница Ронина</span><span class="quest-item-status">${status}</span></div><div class="quest-item-desc">${desc}</div>`;
+      item.innerHTML = `<div class="quest-item-head"><span>◆ Пленница Ронина</span><span class="quest-item-status">${status}</span></div><div class="quest-item-desc">${desc}</div>`;
       item.addEventListener('click', () => {
         this.sound?.unlock();
         this.sound?.playUiClick();
@@ -4277,10 +5474,12 @@ export class HudController {
         status = `Шумоны: ${eq.shumonRemaining}`;
         desc = 'Разгромите деревню кочевников-Шумонов (осторожно: бонус по коннице!).';
         focusPos = eq.shumonCenter;
+        cls += ' is-active';
       } else if (eq.phase === 'ready_turnin') {
         status = 'За наградой ?';
         desc = 'Шумоны повержены! Вернитесь к городу Эдуя за Даром Суньмо.';
         focusPos = eq.edoiaCenter;
+        cls += ' is-active';
       } else if (eq.phase === 'completed') {
         status = 'Дар Суньмо ✓';
         desc = 'Способность «Дар Суньмо» [P] открыта (30с мира, раз в 3 мин).';
@@ -4290,7 +5489,7 @@ export class HudController {
       const item = document.createElement('button');
       item.type = 'button';
       item.className = cls;
-      item.innerHTML = `<div class="quest-item-head"><span>🛡 Эдуя и Шумоны</span><span class="quest-item-status">${status}</span></div><div class="quest-item-desc">${desc}</div>`;
+      item.innerHTML = `<div class="quest-item-head"><span>◆ Эдуя и Шумоны</span><span class="quest-item-status">${status}</span></div><div class="quest-item-desc">${desc}</div>`;
       item.addEventListener('click', () => {
         this.sound?.unlock();
         this.sound?.playUiClick();
@@ -4305,8 +5504,8 @@ export class HudController {
       ).length;
       const item = document.createElement('button');
       item.type = 'button';
-      item.className = 'quest-item';
-      item.innerHTML = `<div class="quest-item-head"><span>🐾 ${pq.settlementName}</span><span class="quest-item-status">Хищники: ${alivePreds}</span></div><div class="quest-item-desc">${pq.title} · ${pq.rewardLabel}</div>`;
+      item.className = 'quest-item is-active';
+      item.innerHTML = `<div class="quest-item-head"><span>◆ ${pq.settlementName}</span><span class="quest-item-status">Хищники: ${alivePreds}</span></div><div class="quest-item-desc">${pq.title} · ${pq.rewardLabel}</div>`;
       item.addEventListener('click', () => {
         this.sound?.unlock();
         this.sound?.playUiClick();
@@ -4599,7 +5798,7 @@ export class HudController {
     if (btnStartHost) {
       btnStartHost.hidden = isHost;
       btnStartHost.textContent = isCloud
-        ? '🌐 Создать комнату и получить ссылку'
+        ? '▸ Создать комнату и получить ссылку'
         : '▶ Создать сервер на этом ПК';
     }
     if (btnStopHost) {
@@ -4638,7 +5837,7 @@ export class HudController {
     if (btnDisconnect) btnDisconnect.hidden = !isClient;
     if (btnLaunch) {
       btnLaunch.disabled = !view.canLaunch;
-      btnLaunch.textContent = isClient ? '⏳ Ожидание старта от хоста...' : '⚔ Начать сетевую битву! · 出陣';
+      btnLaunch.textContent = isClient ? 'Ожидание старта от хоста...' : '▸ Начать сетевую битву! · 出陣';
     }
 
     if (!slotsEl) return;

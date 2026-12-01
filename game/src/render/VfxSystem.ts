@@ -539,9 +539,9 @@ function createOnomatopoeiaTexture(
     ctx.stroke();
   }
 
-  // Subtle radial comic speed-lines inside the banner
-  ctx.strokeStyle = 'rgba(20, 12, 18, 0.14)';
-  ctx.lineWidth = 2;
+  // Bold radial comic speed-lines inside the banner
+  ctx.strokeStyle = 'rgba(14, 8, 22, 0.20)';
+  ctx.lineWidth = 2.4;
   for (let r = 0; r < 24; r++) {
     const a = (r / 24) * Math.PI * 2 + 0.13;
     ctx.beginPath();
@@ -551,7 +551,7 @@ function createOnomatopoeiaTexture(
   }
 
   // Scattered fude ink splatter dots on the parchment
-  ctx.fillStyle = 'rgba(18, 12, 16, 0.26)';
+  ctx.fillStyle = 'rgba(14, 8, 20, 0.30)';
   for (let d = 0; d < 10; d++) {
     const a = d * 1.9 + text.length * 0.7;
     const dist = 68 + (d % 4) * 16;
@@ -564,20 +564,20 @@ function createOnomatopoeiaTexture(
   // Thick hand-brushed black sumi-ink outer border + crisp inner hairline
   ctx.save();
   buildBannerPath(0, 0);
-  ctx.lineWidth = 7;
+  ctx.lineWidth = 8.5;
   ctx.lineJoin = 'round';
   ctx.strokeStyle = outlineInk;
   ctx.stroke();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(255, 248, 228, 0.55)';
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = 'rgba(255, 250, 232, 0.72)';
   ctx.stroke();
   ctx.restore();
 
-  // Crimson hanko seal stamp in the lower-right corner
+  // Vivid crimson hanko seal stamp in the lower-right corner
   ctx.save();
   ctx.translate(cx + 96, cy + 32);
   ctx.rotate(0.08);
-  ctx.fillStyle = '#cf241c';
+  ctx.fillStyle = '#ef241c';
   ctx.fillRect(-13, -13, 26, 26);
   ctx.strokeStyle = '#fff5e0';
   ctx.lineWidth = 2;
@@ -2316,14 +2316,14 @@ export class VfxSystem {
 
     // Pre-baked Floating Japanese Manga Onomatopoeia Stamps (効果音)
     this.onomatopoeiaTextures = {
-      slash: createOnomatopoeiaTexture('ザン!!', '#ff4d5a', '#c91224', 'rgba(255, 245, 224, 0.96)', '#0e0b10'),
-      boom: createOnomatopoeiaTexture('ドゴォン!!', '#ffdf4d', '#f2431d', 'rgba(255, 242, 200, 0.97)', '#0e0b10'),
-      don: createOnomatopoeiaTexture('ドーン!!', '#ffe868', '#e83b14', 'rgba(255, 244, 210, 0.97)', '#0e0b10'),
-      dokan: createOnomatopoeiaTexture('ドカン!!', '#ffdf4d', '#d92814', 'rgba(255, 240, 198, 0.97)', '#0e0b10'),
-      bang: createOnomatopoeiaTexture('バン!!', '#fff88f', '#ffb82e', 'rgba(255, 250, 232, 0.96)', '#0e0b10'),
-      bloom: createOnomatopoeiaTexture('パァァッ✿', '#ff9ec8', '#ff4f94', 'rgba(255, 248, 228, 0.96)', '#2a1024'),
-      gale: createOnomatopoeiaTexture('ゴォォッ!!', '#6ef5e3', '#1ca89e', 'rgba(240, 255, 250, 0.96)', '#0d2028'),
-      iaido: createOnomatopoeiaTexture('斬!!', '#fff099', '#ff1e14', 'rgba(255, 62, 42, 0.96)', '#0e0b10'),
+      slash: createOnomatopoeiaTexture('ザン!!', '#ff3b52', '#e00e26', 'rgba(255, 246, 214, 0.98)', '#0d0814'),
+      boom: createOnomatopoeiaTexture('ドゴォン!!', '#ffea38', '#ff3414', 'rgba(255, 244, 194, 0.98)', '#0d0814'),
+      don: createOnomatopoeiaTexture('ドーン!!', '#ffef4d', '#f22c12', 'rgba(255, 245, 204, 0.98)', '#0d0814'),
+      dokan: createOnomatopoeiaTexture('ドカン!!', '#ffe638', '#e61c10', 'rgba(255, 242, 192, 0.98)', '#0d0814'),
+      bang: createOnomatopoeiaTexture('バン!!', '#fff86e', '#ff9f1a', 'rgba(255, 252, 228, 0.98)', '#0d0814'),
+      bloom: createOnomatopoeiaTexture('パァァッ✿', '#ff82ba', '#ff2e82', 'rgba(255, 248, 232, 0.98)', '#220a1e'),
+      gale: createOnomatopoeiaTexture('ゴォォッ!!', '#4effeb', '#0da89e', 'rgba(232, 255, 248, 0.98)', '#0a1e28'),
+      iaido: createOnomatopoeiaTexture('斬!!', '#fff275', '#ff1212', 'rgba(255, 48, 36, 0.98)', '#0d0814'),
       charge: createOnomatopoeiaTexture('突撃!!', '#ffe680', '#e84214', 'rgba(255, 218, 92, 0.97)', '#0e0b10'),
       clang: createOnomatopoeiaTexture('カキン!!', '#ffffff', '#ffd24a', 'rgba(255, 248, 224, 0.96)', '#0e0b10'),
       poof: createOnomatopoeiaTexture('シュッ!!', '#e8f4ff', '#4a6499', 'rgba(252, 245, 228, 0.96)', '#121828'),
@@ -2356,8 +2356,8 @@ export class VfxSystem {
       sunmo_peace: createOnomatopoeiaTexture('孫母!!', '#72ffec', '#22b8a8', 'rgba(232, 255, 250, 0.96)', '#0a2422'),
       quest_done: createOnomatopoeiaTexture('達成!!', '#ffe678', '#d98a18', 'rgba(255, 248, 220, 0.96)', '#1c1206'),
       shumon_raid: createOnomatopoeiaTexture('襲来!!', '#ff6444', '#a81414', 'rgba(255, 224, 200, 0.97)', '#180606'),
-      demon_possess: createOnomatopoeiaTexture('憑依!!', '#e49eff', '#7e12d4', 'rgba(32, 10, 48, 0.96)', '#12041c'),
-      demon_possess_emerge: createOnomatopoeiaTexture('悪霊!!', '#ff5468', '#6b0a24', 'rgba(26, 8, 16, 0.96)', '#0f040a'),
+      demon_possess: createOnomatopoeiaTexture('憑依!!', '#ff4888', '#8c10ff', 'rgba(28, 6, 36, 0.98)', '#0d0414'),
+      demon_possess_emerge: createOnomatopoeiaTexture('悪霊!!', '#ff2e4c', '#7a0628', 'rgba(24, 4, 14, 0.98)', '#0d030a'),
       demon_jorogumo_morph: createOnomatopoeiaTexture('変身!!', '#ff4058', '#8a0818', 'rgba(28, 8, 12, 0.96)', '#0e0406'),
       demon_jorogumo_impale: createOnomatopoeiaTexture('貫!!', '#ff2e44', '#940814', 'rgba(255, 232, 224, 0.96)', '#120408'),
       demon_jorogumo_eat: createOnomatopoeiaTexture('ガブリ!!', '#ff3442', '#7a0612', 'rgba(255, 228, 220, 0.96)', '#140406'),
@@ -3004,6 +3004,204 @@ export class VfxSystem {
 
   public spawnSolarBeam(sx: number, sy: number, sz: number, tx: number, ty: number, tz: number): void {
     this.spawnBeamCylinder(sx, sy, sz, tx, ty, tz, 0xffffff, 0xffb824, 0.92, 0.16, 0.42);
+  }
+
+  /**
+   * Shadow Fiend dark-crimson & violet soul tether beam from caster to victim during possession cast.
+   */
+  public spawnShadowFiendPossessBeam(
+    fromX: number,
+    fromY: number,
+    fromZ: number,
+    toX: number,
+    toY: number,
+    toZ: number,
+  ): void {
+    const startGy = this.getGroundHeight(fromX, fromZ);
+    const endGy = this.getGroundHeight(toX, toZ);
+    this.spawnBeamCylinder(
+      fromX,
+      fromY + 1.0,
+      fromZ,
+      toX,
+      toY + 0.95,
+      toZ,
+      0xff2654,
+      0x7408d4,
+      0.58,
+      0.16,
+      0.44,
+    );
+    this.spawnRing(fromX, startGy + 0.12, fromZ, 0x0d0610, 0.4, 3.2, 0.52, false);
+    this.spawnEnsoRing(fromX, startGy + 0.15, fromZ, 0xa224ff, 0.4, 2.8, 0.56, -3.4);
+    this.spawnRing(toX, endGy + 0.12, toZ, 0xff183c, 0.35, 3.6, 0.60, false);
+    this.spawnStarburst(toX, toY + 0.95, toZ, 0xff2864, 0.35, 2.1, 0.28);
+
+    // Helical dark-crimson & violet soul wisps streaking along the cast tether
+    const steps = 18;
+    const dx = toX - fromX;
+    const dy = toY - fromY;
+    const dz = toZ - fromZ;
+    for (let i = 0; i < steps; i++) {
+      const t = i / (steps - 1);
+      const ang = t * Math.PI * 4.0;
+      const rad = 0.28 * Math.sin(t * Math.PI);
+      const px = fromX + dx * t + Math.cos(ang) * rad;
+      const py = fromY + 0.95 + dy * t + Math.sin(ang) * rad;
+      const pz = fromZ + dz * t + Math.sin(ang) * rad;
+      const slot = this.spawnParticle(
+        px,
+        py,
+        pz,
+        dx * 0.55 + (Math.random() - 0.5) * 0.8,
+        0.55 + Math.random() * 0.7,
+        dz * 0.55 + (Math.random() - 0.5) * 0.8,
+        0.42 + Math.random() * 0.18,
+        0.22,
+        0.02,
+        -0.2,
+        0.9,
+        i % 3 === 0 ? 0xff1e44 : i % 3 === 1 ? 0xb832ff : 0x16061c,
+      );
+      slot.swirlCenterX = toX;
+      slot.swirlCenterZ = toZ;
+      slot.swirlOmega = (i % 2 === 0 ? 1 : -1) * 3.8;
+    }
+
+    for (let c = 0; c < 4; c++) {
+      const targetPos = c < 2;
+      const cx = targetPos ? toX : fromX;
+      const cy = targetPos ? toY : fromY;
+      const cz = targetPos ? toZ : fromZ;
+      this.spawnPaperCloud(
+        cx + (Math.random() - 0.5) * 0.5,
+        cy + 0.5 + Math.random() * 0.4,
+        cz + (Math.random() - 0.5) * 0.5,
+        (Math.random() - 0.5) * 1.4,
+        0.9 + Math.random() * 0.6,
+        (Math.random() - 0.5) * 1.4,
+        0.65,
+        1.45,
+        0.58,
+        c % 2 === 0 ? 0x160618 : 0x3c081c,
+      );
+    }
+  }
+
+  /**
+   * Periodic pulsing Shadow Fiend possession aura tick around a possessed host unit.
+   */
+  public spawnPossessedAuraTick(x: number, y: number, z: number): void {
+    const gy = this.getGroundHeight(x, z);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.random() * 0.6;
+      const r = 0.45 + Math.random() * 0.25;
+      const slot = this.spawnParticle(
+        x + Math.cos(a) * r,
+        y + 0.35 + Math.random() * 0.7,
+        z + Math.sin(a) * r,
+        -Math.sin(a) * 0.85,
+        1.25 + Math.random() * 0.65,
+        Math.cos(a) * 0.85,
+        0.52,
+        0.21,
+        0.02,
+        -0.25,
+        0.8,
+        i % 3 === 0 ? 0xff1e44 : i % 3 === 1 ? 0x9e24ff : 0x160618,
+      );
+      slot.swirlCenterX = x;
+      slot.swirlCenterZ = z;
+      slot.swirlOmega = 4.2;
+    }
+    if (Math.random() < 0.38) {
+      this.spawnRing(x, gy + 0.11, z, 0x9e1238, 0.35, 1.55, 0.42, false);
+    }
+    if (Math.random() < 0.28) {
+      this.spawnPaperCloud(
+        x + (Math.random() - 0.5) * 0.4,
+        y + 0.55,
+        z + (Math.random() - 0.5) * 0.4,
+        (Math.random() - 0.5) * 0.6,
+        0.95,
+        (Math.random() - 0.5) * 0.6,
+        0.55,
+        0.9,
+        0.42,
+        0x1d061a,
+      );
+    }
+  }
+
+  private spawnRequiemPossessBurst(
+    x: number,
+    y: number,
+    z: number,
+    kind: 'demon_possess' | 'demon_possess_emerge',
+  ): void {
+    const gy = this.getGroundHeight(x, z);
+    const isEmerge = kind === 'demon_possess_emerge';
+
+    // 1. Expanding triple concentric black-ink + blazing crimson + violet shockwave rings
+    this.spawnRing(x, gy + 0.10, z, 0x0d0610, 0.65, 7.6, 0.94, false);
+    this.spawnRing(x, gy + 0.14, z, 0xff183c, 0.50, 6.6, 0.82, false);
+    this.spawnEnsoRing(x, gy + 0.18, z, 0xa228ff, 0.55, 5.8, 0.90, isEmerge ? 3.6 : -3.6);
+
+    // 2. Vertical swirling dark-crimson soul pillar + inner violet spirit vortex burst
+    this.spawnBeamCylinder(x, gy, z, x, gy + 11.5, z, 0xff1e44, 0x620624, 0.72, 0.36, 1.15);
+    this.spawnBeamCylinder(x, gy, z, x, gy + 8.8, z, 0xc428ff, 0x240434, 0.62, 0.22, 0.72);
+
+    // 3. Comic starburst + crimson paper-cutout explosion core
+    this.spawnStarburst(x, y + 0.85, z, 0xff2858, 0.6, 3.4, 0.36);
+    this.spawnEdoExplosion(x, y + 0.75, z, 1.25, 0xff2848, 0x160612, 3);
+
+    // 4. 36 blazing crimson / magenta / violet embers swirling inward/outward
+    for (let i = 0; i < 36; i++) {
+      const ang = (i / 36) * Math.PI * 2 + Math.random() * 0.25;
+      const radialDir = isEmerge || i % 2 === 0 ? 1 : -1;
+      const startR = radialDir > 0 ? 0.35 + Math.random() * 0.55 : 2.1 + Math.random() * 1.1;
+      const spd = radialDir > 0 ? 3.2 + Math.random() * 3.4 : -(2.4 + Math.random() * 2.0);
+      const hex =
+        i % 3 === 0 ? 0xff1e3c : i % 3 === 1 ? 0xff38b8 : 0x9c28ff;
+      const slot = this.spawnParticle(
+        x + Math.cos(ang) * startR,
+        gy + 0.35 + Math.random() * 1.4,
+        z + Math.sin(ang) * startR,
+        Math.cos(ang) * spd,
+        1.6 + Math.random() * 2.6,
+        Math.sin(ang) * spd,
+        0.58 + Math.random() * 0.32,
+        0.24,
+        0.02,
+        -0.45,
+        0.85,
+        hex,
+      );
+      slot.swirlCenterX = x;
+      slot.swirlCenterZ = z;
+      slot.swirlOmega = (i % 2 === 0 ? 1 : -1) * (4.8 + Math.random() * 2.8);
+    }
+
+    // 5. Swirling black ink & dark-crimson smoke clouds
+    for (let c = 0; c < 8; c++) {
+      const ang = (c / 8) * Math.PI * 2 + Math.random() * 0.35;
+      const spd = 1.6 + Math.random() * 1.8;
+      this.spawnPaperCloud(
+        x + Math.cos(ang) * 0.65,
+        gy + 0.45 + Math.random() * 0.65,
+        z + Math.sin(ang) * 0.65,
+        Math.cos(ang) * spd,
+        1.3 + Math.random() * 0.9,
+        Math.sin(ang) * spd,
+        0.82,
+        1.95,
+        0.82,
+        c % 2 === 0 ? 0x120614 : 0x380616,
+      );
+    }
+
+    this.trySpawnOnomatopoeia(kind, x, y + 2.6, z, 0.2, 1.38);
+    this.onCameraShake?.(0.32);
   }
 
   private spawnBeamCylinder(
@@ -3903,13 +4101,14 @@ export class VfxSystem {
 
       switch (ev.type) {
         case 'melee_hit': {
-          // Curved tapered sumi-e ink slash arc (斬) + directional chanbara ink/blood spray + steel sparks
-          this.spawnSlashArc(x, y + 0.95, z, Math.random() > 0.3 ? 0xff3838 : 0xffe066);
-          this.burstSparks(x, y + 0.92, z, 7, 0xffe99e, 5.2, 0.26);
-          this.burstSparks(x, y + 0.92, z, 5, 0x0e0b10, 4.6, 0.24);
+          // Curved tapered sumi-e ink slash arc (斬) + vivid comic starburst + directional chanbara ink/blood spray + sparks
+          this.spawnSlashArc(x, y + 0.95, z, Math.random() > 0.3 ? 0xff2638 : 0xffe838, 1.08);
+          this.spawnStarburst(x, y + 0.95, z, 0xffe84a, 0.24, 0.95, 0.15);
+          this.burstSparks(x, y + 0.92, z, 8, 0xfff058, 5.6, 0.28);
+          this.burstSparks(x, y + 0.92, z, 5, 0x0d0814, 4.8, 0.25);
           if (this.meleeBloodCooldown <= 0) {
             this.meleeBloodCooldown = 0.055;
-            this.spawnEdoBloodSplash(x, y + 0.92, z, 0.68, false);
+            this.spawnEdoBloodSplash(x, y + 0.92, z, 0.76, false);
           }
           if (this.battleCryCooldown <= 0 && Math.random() < 0.22) {
             this.battleCryCooldown = 2.6;
@@ -3922,14 +4121,14 @@ export class VfxSystem {
         }
         case 'iaido_crit': {
           // Massive double crimson-gold & sumi-e Slash Arc + chanbara blood splash & ground blotch + 斬!! / ザシュッ!
-          this.spawnSlashArc(x, y + 1.0, z, 0xff2218, 2.1);
-          this.spawnSlashArc(x, y + 1.08, z, 0xffdf66, 2.1);
-          this.spawnStarburst(x, y + 1.0, z, 0xffe46b, 0.65, 2.7, 0.28);
-          this.spawnEdoBloodSplash(x, y + 0.95, z, 1.45, true);
-          this.burstSparks(x, y + 0.95, z, 8, 0xffdf66, 6.4, 0.34);
-          this.burstSparks(x, y + 0.95, z, 6, 0xff2e24, 5.8, 0.30);
-          this.burstSparks(x, y + 0.95, z, 7, 0x0e0b10, 5.2, 0.28);
-          this.trySpawnOnomatopoeia(Math.random() > 0.35 ? 'iaido' : 'zashu', x, y + 2.5, z, 0.35, 1.25);
+          this.spawnSlashArc(x, y + 1.0, z, 0xff1e24, 2.2);
+          this.spawnSlashArc(x, y + 1.08, z, 0xffe844, 2.2);
+          this.spawnStarburst(x, y + 1.0, z, 0xffe84a, 0.7, 2.9, 0.28);
+          this.spawnEdoBloodSplash(x, y + 0.95, z, 1.5, true);
+          this.burstSparks(x, y + 0.95, z, 9, 0xffe844, 6.6, 0.35);
+          this.burstSparks(x, y + 0.95, z, 7, 0xff2228, 6.0, 0.32);
+          this.burstSparks(x, y + 0.95, z, 7, 0x0d0814, 5.4, 0.28);
+          this.trySpawnOnomatopoeia(Math.random() > 0.35 ? 'iaido' : 'zashu', x, y + 2.5, z, 0.35, 1.28);
           this.onCameraShake?.(0.28);
           break;
         }
@@ -4754,49 +4953,11 @@ export class VfxSystem {
           break;
         }
         case 'demon_possess': {
-          const gy = this.getGroundHeight(x, z);
-          this.spawnEnsoRing(x, gy + 0.14, z, 0x9b1dff, 0.6, 4.8, 0.9, -2.8);
-          this.spawnRing(x, gy + 0.12, z, 0xe01838, 0.4, 4.0, 0.75, false);
-          this.burstSparks(x, y + 0.6, z, 20, 0xb84aff, 5.4, 0.62);
-          this.burstSparks(x, y + 0.6, z, 12, 0xff2244, 4.6, 0.55);
-          for (let c = 0; c < 4; c++) {
-            this.spawnPaperCloud(
-              x + (Math.random() - 0.5) * 0.8,
-              y + 0.4 + Math.random() * 0.6,
-              z + (Math.random() - 0.5) * 0.8,
-              (Math.random() - 0.5) * 1.4,
-              1.1 + Math.random() * 0.7,
-              (Math.random() - 0.5) * 1.4,
-              0.7,
-              1.65,
-              0.75,
-              0x1e0b2a,
-            );
-          }
-          this.trySpawnOnomatopoeia('demon_possess', x, y + 2.5, z, 0.2, 1.3);
-          this.onCameraShake?.(0.22);
+          this.spawnRequiemPossessBurst(x, y, z, 'demon_possess');
           break;
         }
         case 'demon_possess_emerge': {
-          const gy = this.getGroundHeight(x, z);
-          this.spawnEnsoRing(x, gy + 0.15, z, 0xd91438, 0.5, 4.4, 0.85, 2.6);
-          this.spawnStarburst(x, y + 0.4, z, 0xb438ff, 0.5, 2.6, 0.34);
-          this.burstSparks(x, y + 0.4, z, 18, 0xff3048, 5.8, 0.6);
-          for (let c = 0; c < 4; c++) {
-            this.spawnPaperCloud(
-              x + (Math.random() - 0.5) * 0.7,
-              y + 0.35 + Math.random() * 0.5,
-              z + (Math.random() - 0.5) * 0.7,
-              (Math.random() - 0.5) * 1.8,
-              1.3 + Math.random() * 0.8,
-              (Math.random() - 0.5) * 1.8,
-              0.75,
-              1.8,
-              0.78,
-              0x180814,
-            );
-          }
-          this.trySpawnOnomatopoeia('demon_possess_emerge', x, y + 2.4, z, 0.2, 1.25);
+          this.spawnRequiemPossessBurst(x, y, z, 'demon_possess_emerge');
           break;
         }
         case 'demon_jorogumo_morph': {
@@ -4915,8 +5076,17 @@ export class VfxSystem {
           this.onCameraShake?.(0.24);
           break;
         }
-        default:
+        default: {
+          if ((ev.type as string) === 'demon_possess_cast') {
+            const [tx, ty, tz] = (ev.detail ?? '').split(',').map(Number);
+            if (Number.isFinite(tx) && Number.isFinite(ty) && Number.isFinite(tz)) {
+              this.spawnShadowFiendPossessBeam(x, y, z, tx!, ty!, tz!);
+            } else {
+              this.spawnShadowFiendPossessBeam(x, y, z, x, y + 1.2, z);
+            }
+          }
           break;
+        }
       }
     }
   }

@@ -22,6 +22,7 @@ import type {
   SimSnapshot,
   TeamId,
   TechId,
+  UnitEntity,
   UnitKind,
   UnitStance,
 } from './data/types';
@@ -31,7 +32,7 @@ import { AssetManager } from './render/AssetManager';
 import { InputController, type InputCommandSink, type SelectionTarget } from './render/InputController';
 import { WorldRenderer } from './render/WorldRenderer';
 import type { FogOfWar } from './sim/fog';
-import { GameSimulation } from './sim/simulation';
+import { GameSimulation, getHeroSkills } from './sim/simulation';
 import { HudController, type HudCallbacks, type QualityPreset, type TimeOfDayPhase } from './ui/HudController';
 
 const FIXED_DT = 0.05;
@@ -202,6 +203,17 @@ function getDefaultAiCiv(playerCiv: CivId): CivId {
   return playerCiv === 'takeda' ? 'oda' : 'takeda';
 }
 
+function pickFreshMapSeed(): number {
+  const rawSeed = new URLSearchParams(window.location.search).get('seed')?.trim();
+  if (rawSeed) {
+    const parsed = Number(rawSeed);
+    if (Number.isSafeInteger(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return Math.floor(Math.random() * 900000) + 100000;
+}
+
 function getSelectedPlayerUnitIds(snap: SimSnapshot, localTeam: TeamId, selection: SelectionTarget): number[] {
   if (selection.kind !== 'units') return [];
   const valid = new Set(
@@ -230,7 +242,7 @@ async function bootstrap(): Promise<void> {
   let sim: GameSimulation = new GameSimulation({
     playerCiv: 'oda',
     aiCiv: 'takeda',
-    seed: 1337,
+    seed: pickFreshMapSeed(),
   });
   let isMatchActive = false;
   let simAccumulator = 0;
@@ -460,6 +472,36 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    let nextUnits: UnitEntity[];
+    if (state.isDelta && remoteSnapshot) {
+      const removedSet =
+        state.removedUnitIds && state.removedUnitIds.length > 0
+          ? new Set(state.removedUnitIds)
+          : null;
+      const updatedById = new Map<number, UnitEntity>();
+      for (let i = 0; i < state.units.length; i++) {
+        const u = state.units[i]!;
+        updatedById.set(u.id, u);
+      }
+      nextUnits = [];
+      for (let i = 0; i < remoteSnapshot.units.length; i++) {
+        const prevU = remoteSnapshot.units[i]!;
+        if (removedSet?.has(prevU.id)) continue;
+        const upd = updatedById.get(prevU.id);
+        if (upd) {
+          nextUnits.push(upd);
+          updatedById.delete(prevU.id);
+        } else {
+          nextUnits.push(prevU);
+        }
+      }
+      for (const addedU of updatedById.values()) {
+        nextUnits.push(addedU);
+      }
+    } else {
+      nextUnits = state.units;
+    }
+
     let nextBuildings: BuildingEntity[];
     if (state.isDelta && remoteSnapshot) {
       const removedSet =
@@ -534,7 +576,7 @@ async function bootstrap(): Promise<void> {
       winner: state.winner,
       playerCount: state.playerCount,
       players: state.players,
-      units: state.units,
+      units: nextUnits,
       buildings: nextBuildings,
       animals: nextAnimals,
       projectiles: state.projectiles,
@@ -638,6 +680,49 @@ async function bootstrap(): Promise<void> {
   const syncTimeOfDayHud = (announce = false): void => {
     const tod = worldRenderer.getTimeOfDayState();
     hud.updateTimeOfDay(tod.phase, tod.comicIntensity, tod.autoCycle, announce);
+  };
+
+  const armHeroSkillWithChecks = (heroUnitId: number, slot: 0 | 1 | 2 | 3): void => {
+    const snap = getActiveSnapshot();
+    const hero = snap.units.find(
+      (u) =>
+        u.id === heroUnitId &&
+        u.team === localTeam &&
+        u.hp > 0 &&
+        u.garrisonedInId === null &&
+        UNITS[u.kind].isAltarHero
+    );
+    if (!hero) {
+      sound.playError();
+      return;
+    }
+    if ((hero.stunTimer ?? 0) > 0 || hero.grappledByAnimalId != null) {
+      sound.playError();
+      hud.showToast('Способность Героя', 'Герой оглушён', 'danger');
+      return;
+    }
+    const skills = getHeroSkills(hero.kind);
+    const meta = skills[slot];
+    if (!meta) return;
+    const cd = hero.heroSkillCooldowns?.[slot] ?? 0;
+    if (cd > 0.05) {
+      sound.playError();
+      hud.showToast('Способность Героя', `Перезарядка: ${Math.ceil(cd)}с`, 'danger');
+      return;
+    }
+    const mana = hero.heroMana ?? 0;
+    if (mana < meta.manaCost) {
+      sound.playError();
+      hud.showToast('Способность Героя', `Недостаточно маны (нужно ${meta.manaCost})`, 'danger');
+      return;
+    }
+    if (hero.kind === 'hero_shiro' && slot === 0 && (hero.shiroDismountedTimer ?? 0) > 0.05) {
+      sound.playError();
+      hud.showToast('Способность Героя', 'Дракон Кансай сейчас летит отдельно от Широ!', 'danger');
+      return;
+    }
+    sound.playUiClick();
+    input.armHeroSkill(heroUnitId, hero.kind, slot);
   };
 
   const hudCallbacks: HudCallbacks = {
@@ -1051,6 +1136,32 @@ async function bootstrap(): Promise<void> {
         hud.markDirty();
       }
     },
+    onArmHeroSkill: (heroUnitId, slot) => {
+      armHeroSkillWithChecks(heroUnitId, slot);
+    },
+    onCallTownGuards: (buildingId) => {
+      if (isRemoteClient()) {
+        sound.playError();
+        hud.showToast('Стража усадьбы', 'Призыв ополчения доступен в одиночной игре и у хоста.', 'info');
+        return;
+      }
+      const res = sim.callTownGuards(localTeam, buildingId);
+      if (!res.ok) {
+        sound.playError();
+        if (res.reason) hud.showToast('Стража усадьбы', res.reason, 'danger');
+      } else {
+        sound.playUiClick();
+        hud.showToast('🛡 СТРАЖА СОЗВАНА!', `На защиту вышли ${res.count} ополченцев (60с, без лимита населения)!`, 'gold');
+        hud.markDirty();
+      }
+    },
+    onResumeFromMenu: () => {
+      if (!isRemoteClient() && sim.getSnapshot().paused) {
+        sim.setPaused(false);
+      }
+      input.setEnabled(true);
+      camera.edgeScrollEnabled = isMatchActive;
+    },
     onActivateShinobiStealth: (unitIds) => {
       if (isRemoteClient()) {
         mp.sendCommand({ type: 'shinobi_stealth', unitIds });
@@ -1280,6 +1391,15 @@ async function bootstrap(): Promise<void> {
         hud.markDirty();
       }
     },
+    onRequestArmHeroSkill: (heroUnitId, slot) => {
+      armHeroSkillWithChecks(heroUnitId, slot);
+    },
+    onHeroSkillArmChanged: (armed) => {
+      hud.setArmedHeroSkill(armed);
+    },
+    onHoverTargetChanged: (info) => {
+      hud.setHoverTargetInfo(info);
+    },
     onActivateShinobiStealth: (unitIds) => {
       if (isRemoteClient()) {
         mp.sendCommand({ type: 'shinobi_stealth', unitIds });
@@ -1452,8 +1572,10 @@ async function bootstrap(): Promise<void> {
 
     setLocalTeamEverywhere(myTeam);
 
+    input.cancelHeroSkillTargeting();
     input.cancelBuildPlacement();
     input.clearSelection();
+    hud.setHoverTargetInfo(null);
     input.setEnabled(activeMatch);
     camera.edgeScrollEnabled = activeMatch;
 
@@ -1499,7 +1621,7 @@ async function bootstrap(): Promise<void> {
     const playerCiv = overrides.playerCiv ?? 'oda';
     const aiCiv = overrides.aiCiv ?? getDefaultAiCiv(playerCiv);
     const config: Partial<GameConfig> = {
-      seed: Math.floor(Math.random() * 900000) + 100000,
+      seed: pickFreshMapSeed(),
       ...overrides,
       mode,
       playerCiv,
@@ -1738,6 +1860,19 @@ async function bootstrap(): Promise<void> {
             hud.markDirty();
           }
           break;
+        case 'demon_possess_start': {
+          const targetId = Number(ev.detail);
+          const victim = Number.isFinite(targetId)
+            ? snapshot.units.find((u) => u.id === targetId)
+            : undefined;
+          if (
+            victim &&
+            (fog.isVisible(localTeam, ev.pos.x, ev.pos.z) || fog.isVisible(localTeam, victim.x, victim.z))
+          ) {
+            vfx.spawnShadowFiendPossessBeam(ev.pos.x, ev.pos.y - 1.0, ev.pos.z, victim.x, victim.y, victim.z);
+          }
+          break;
+        }
         default:
           break;
       }
@@ -1943,7 +2078,7 @@ async function bootstrap(): Promise<void> {
       difficulty: difficultyParam ?? 'normal',
       startingAge: ageParam,
       revealMap: true,
-      seed: 1337,
+      seed: pickFreshMapSeed(),
     });
     await applySimulation(previewSim, false);
     hud.hideLoading();

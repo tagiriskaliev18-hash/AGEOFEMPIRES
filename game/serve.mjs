@@ -33,13 +33,30 @@ const MIME_TYPES = {
 let mpChild = null;
 let mpPort = null;
 
+function getIpPriority(ip) {
+  if (!ip || ip === '127.0.0.1' || ip.startsWith('127.')) return 4;
+  const parts = ip.split('.').map(Number);
+  const a = parts[0];
+  const b = parts[1];
+  const c = parts[2];
+  if (a === 26) return 0; // Radmin VPN
+  if ((a === 100 && b >= 64 && b <= 127) || a === 10) return 1; // Tailscale / ZeroTier / VPN
+  if (a === 192 && b === 168 && c !== 56 && c !== 137) return 2; // LAN (excluding VirtualBox & Windows ICS)
+  return 3; // VirtualBox / ICS / WSL / Hyper-V / other
+}
+
 function getLanIps() {
   const ips = [];
   const ifaces = os.networkInterfaces();
   for (const entries of Object.values(ifaces)) {
     if (!entries) continue;
     for (const info of entries) {
-      if (info.family === 'IPv4' && !info.internal && !ips.includes(info.address)) {
+      if (
+        info.family === 'IPv4' &&
+        !info.internal &&
+        !info.address.startsWith('169.254.') &&
+        !ips.includes(info.address)
+      ) {
         ips.push(info.address);
       }
     }
@@ -47,6 +64,7 @@ function getLanIps() {
   if (!ips.includes('127.0.0.1')) {
     ips.push('127.0.0.1');
   }
+  ips.sort((a, b) => getIpPriority(a) - getIpPriority(b));
   return ips;
 }
 

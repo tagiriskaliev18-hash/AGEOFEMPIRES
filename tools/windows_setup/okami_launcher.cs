@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -397,29 +398,104 @@ namespace OkamiLauncher
         public long Id;
         public TcpClient Client;
         public NetworkStream Stream;
-        public readonly object WriteLock = new object();
+        private readonly object _queueLock = new object();
+        private readonly Queue<KeyValuePair<bool, byte[]>> _sendQueue = new Queue<KeyValuePair<bool, byte[]>>();
+        private readonly AutoResetEvent _sendSignal = new AutoResetEvent(false);
+        private Thread _writerThread;
         public int Team = -1;
         public bool IsHost;
         public string Name = "Игрок";
-        public bool Closed;
+        public volatile bool Closed;
+
+        public void StartWriter()
+        {
+            if (_writerThread != null) return;
+            _writerThread = new Thread(WriterLoop);
+            _writerThread.IsBackground = true;
+            _writerThread.Start();
+        }
+
+        public void EnqueueFrameBytes(byte[] frame, bool isStateSync)
+        {
+            if (Closed || frame == null) return;
+            lock (_queueLock)
+            {
+                if (Closed) return;
+                if (isStateSync)
+                {
+                    int syncCount = 0;
+                    foreach (KeyValuePair<bool, byte[]> item in _sendQueue)
+                    {
+                        if (item.Key) syncCount++;
+                    }
+                    if (syncCount >= 2)
+                    {
+                        int count = _sendQueue.Count;
+                        for (int i = 0; i < count; i++)
+                        {
+                            KeyValuePair<bool, byte[]> item = _sendQueue.Dequeue();
+                            if (!item.Key)
+                            {
+                                _sendQueue.Enqueue(item);
+                            }
+                        }
+                    }
+                }
+                _sendQueue.Enqueue(new KeyValuePair<bool, byte[]>(isStateSync, frame));
+            }
+            try { _sendSignal.Set(); } catch { }
+        }
+
+        private void WriterLoop()
+        {
+            try
+            {
+                while (!Closed)
+                {
+                    byte[] frame = null;
+                    lock (_queueLock)
+                    {
+                        if (_sendQueue.Count > 0)
+                        {
+                            frame = _sendQueue.Dequeue().Value;
+                        }
+                    }
+                    if (frame == null)
+                    {
+                        _sendSignal.WaitOne(200);
+                        continue;
+                    }
+                    try
+                    {
+                        Stream.Write(frame, 0, frame.Length);
+                        bool queueEmpty;
+                        lock (_queueLock)
+                        {
+                            queueEmpty = _sendQueue.Count == 0;
+                        }
+                        if (queueEmpty)
+                        {
+                            Stream.Flush();
+                        }
+                    }
+                    catch
+                    {
+                        CloseQuiet();
+                        break;
+                    }
+                }
+            }
+            catch
+            {
+                CloseQuiet();
+            }
+        }
 
         public void SendFrame(byte opcode, byte[] payload)
         {
             if (Closed) return;
             byte[] frame = WsCodec.EncodeFrame(opcode, payload);
-            lock (WriteLock)
-            {
-                if (Closed) return;
-                try
-                {
-                    Stream.Write(frame, 0, frame.Length);
-                    Stream.Flush();
-                }
-                catch
-                {
-                    Closed = true;
-                }
-            }
+            EnqueueFrameBytes(frame, false);
         }
 
         public void SendText(string text)
@@ -430,6 +506,11 @@ namespace OkamiLauncher
         public void CloseQuiet()
         {
             Closed = true;
+            lock (_queueLock)
+            {
+                _sendQueue.Clear();
+            }
+            try { _sendSignal.Set(); } catch { }
             try { Client.Close(); } catch { }
         }
     }
@@ -628,25 +709,18 @@ namespace OkamiLauncher
 
         private void BroadcastLocked(string jsonText, long exceptPeerId)
         {
+            BroadcastLocked(jsonText, exceptPeerId, false);
+        }
+
+        private void BroadcastLocked(string jsonText, long exceptPeerId, bool isStateSync)
+        {
             byte[] frame = WsCodec.EncodeFrame(0x1, Encoding.UTF8.GetBytes(jsonText));
             foreach (KeyValuePair<long, MpPeer> kv in _peers)
             {
                 if (kv.Key == exceptPeerId) continue;
                 MpPeer peer = kv.Value;
                 if (peer.Closed) continue;
-                lock (peer.WriteLock)
-                {
-                    if (peer.Closed) continue;
-                    try
-                    {
-                        peer.Stream.Write(frame, 0, frame.Length);
-                        peer.Stream.Flush();
-                    }
-                    catch
-                    {
-                        peer.Closed = true;
-                    }
-                }
+                peer.EnqueueFrameBytes(frame, isStateSync);
             }
         }
 
@@ -664,6 +738,7 @@ namespace OkamiLauncher
                 peer.Id = id;
                 peer.Client = client;
                 peer.Stream = stream;
+                peer.StartWriter();
                 _peers[id] = peer;
                 return id;
             }
@@ -878,7 +953,7 @@ namespace OkamiLauncher
                     case "state_sync":
                     {
                         if (_hostId != peerId) return;
-                        BroadcastLocked(raw, peerId);
+                        BroadcastLocked(raw, peerId, true);
                         break;
                     }
 
@@ -1100,6 +1175,8 @@ namespace OkamiLauncher
         {
             try
             {
+                client.SendBufferSize = 262144;
+                client.ReceiveBufferSize = 262144;
                 client.NoDelay = true;
                 client.ReceiveTimeout = 10000;
                 client.SendTimeout = 30000;
@@ -1110,6 +1187,16 @@ namespace OkamiLauncher
                 Dictionary<string, string> headers;
                 if (!HttpHelper.ReadHttpRequest(stream, out method, out rawTarget, out headers))
                 {
+                    client.Close();
+                    return;
+                }
+
+                if (method == "OPTIONS")
+                {
+                    byte[] cors = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n");
+                    stream.Write(cors, 0, cors.Length);
+                    stream.Flush();
                     client.Close();
                     return;
                 }
@@ -1146,7 +1233,26 @@ namespace OkamiLauncher
                     }
                 }
 
-                HttpHelper.ServeStaticFile(stream, distDir, method, rawTarget);
+                if (pathOnly == "/api/mp/mode")
+                {
+                    HttpHelper.WriteJsonResponse(stream, "200 OK", "{\"ok\":true,\"mode\":\"local\",\"wsPath\":\"/ws\"}");
+                    client.Close();
+                    return;
+                }
+                if (pathOnly == "/api/rooms")
+                {
+                    HttpHelper.WriteJsonResponse(stream, "200 OK", "{\"ok\":true,\"rooms\":[]}");
+                    client.Close();
+                    return;
+                }
+                if (pathOnly == "/api/mp/status")
+                {
+                    HttpHelper.WriteJsonResponse(stream, "200 OK", BuildStatusJson());
+                    client.Close();
+                    return;
+                }
+
+                HttpHelper.ServeStaticFile(stream, distDir, method, rawTarget, headers);
                 client.Close();
             }
             catch
@@ -1220,6 +1326,23 @@ namespace OkamiLauncher
             if (fragmented != null) fragmented.Dispose();
         }
 
+        private static int GetIpPriority(string ip)
+        {
+            if (string.IsNullOrEmpty(ip) || ip == "127.0.0.1" || ip.StartsWith("127.")) return 4;
+            string[] parts = ip.Split('.');
+            int a, b, c;
+            if (parts.Length == 4 &&
+                int.TryParse(parts[0], out a) &&
+                int.TryParse(parts[1], out b) &&
+                int.TryParse(parts[2], out c))
+            {
+                if (a == 26) return 0; // Radmin VPN
+                if ((a == 100 && b >= 64 && b <= 127) || a == 10) return 1; // Tailscale / ZeroTier / VPN
+                if (a == 192 && b == 168 && c != 56 && c != 137) return 2; // LAN (excluding VirtualBox & Windows ICS)
+            }
+            return 3; // VirtualBox / ICS / WSL / Hyper-V / other
+        }
+
         public static List<string> DetectLanIps()
         {
             List<string> ips = new List<string>();
@@ -1251,6 +1374,10 @@ namespace OkamiLauncher
             {
                 ips.Add("127.0.0.1");
             }
+            ips.Sort(delegate(string left, string right)
+            {
+                return GetIpPriority(left).CompareTo(GetIpPriority(right));
+            });
             return ips;
         }
     }
@@ -1403,6 +1530,16 @@ namespace OkamiLauncher
 
         public static void ServeStaticFile(NetworkStream stream, string rootDir, string method, string rawTarget)
         {
+            ServeStaticFile(stream, rootDir, method, rawTarget, null);
+        }
+
+        public static void ServeStaticFile(
+            NetworkStream stream,
+            string rootDir,
+            string method,
+            string rawTarget,
+            Dictionary<string, string> headers)
+        {
             if (method != "GET" && method != "HEAD")
             {
                 byte[] mna = Encoding.ASCII.GetBytes("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -1429,12 +1566,68 @@ namespace OkamiLauncher
             string mime;
             if (!MimeTypes.TryGetValue(ext, out mime)) mime = "application/octet-stream";
 
+            string pathOnly = PathOnly(rawTarget);
             bool isHtml = ext.Equals(".html", StringComparison.OrdinalIgnoreCase) || ext.Equals(".htm", StringComparison.OrdinalIgnoreCase);
-            string cacheCtrl = isHtml ? "no-cache, no-store, must-revalidate" : "public, max-age=3600";
+            bool isAsset = pathOnly.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase);
+            string cacheCtrl = isHtml
+                ? "no-cache"
+                : isAsset
+                    ? "public, max-age=31536000, immutable"
+                    : "public, max-age=3600";
 
+            bool isCompressible =
+                ext.Equals(".html", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".htm", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".js", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".mjs", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".css", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".glb", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".json", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".svg", StringComparison.OrdinalIgnoreCase);
+
+            string acceptEnc = "";
+            if (headers != null) headers.TryGetValue("accept-encoding", out acceptEnc);
+            bool useGzip =
+                method == "GET" &&
+                isCompressible &&
+                fi.Length > 0 &&
+                !string.IsNullOrEmpty(acceptEnc) &&
+                acceptEnc.IndexOf("gzip", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (useGzip)
+            {
+                using (MemoryStream compressed = new MemoryStream())
+                {
+                    using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    using (GZipStream gz = new GZipStream(compressed, CompressionMode.Compress, true))
+                    {
+                        byte[] buffer = new byte[65536];
+                        int read;
+                        while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            gz.Write(buffer, 0, read);
+                        }
+                    }
+
+                    long gzLen = compressed.Length;
+                    string hdrGz = string.Format(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {0}\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\nContent-Length: {1}\r\nCache-Control: {2}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+                        mime,
+                        gzLen,
+                        cacheCtrl);
+                    byte[] hdrGzBytes = Encoding.ASCII.GetBytes(hdrGz);
+                    stream.Write(hdrGzBytes, 0, hdrGzBytes.Length);
+                    stream.Write(compressed.GetBuffer(), 0, (int)gzLen);
+                }
+                stream.Flush();
+                return;
+            }
+
+            string varyHdr = isCompressible ? "Vary: Accept-Encoding\r\n" : "";
             string hdr200 = string.Format(
-                "HTTP/1.1 200 OK\r\nContent-Type: {0}\r\nContent-Length: {1}\r\nCache-Control: {2}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: {0}\r\n{1}Content-Length: {2}\r\nCache-Control: {3}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
                 mime,
+                varyHdr,
                 fi.Length,
                 cacheCtrl);
             byte[] hdr200Bytes = Encoding.ASCII.GetBytes(hdr200);
@@ -1529,9 +1722,12 @@ namespace OkamiLauncher
             ContextMenuStrip menu = new ContextMenuStrip();
             ToolStripMenuItem openItem = new ToolStripMenuItem("Открыть игру");
             openItem.Click += delegate { OpenBrowserWindow(); };
+            ToolStripMenuItem fwItem = new ToolStripMenuItem("Открыть порт 7777 в Брандмауэре (Radmin VPN)");
+            fwItem.Click += delegate { OpenFirewallPort7777(); };
             ToolStripMenuItem exitItem = new ToolStripMenuItem("Выход");
             exitItem.Click += delegate { ShutdownAndExit(); };
             menu.Items.Add(openItem);
+            menu.Items.Add(fwItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(exitItem);
 
@@ -1548,6 +1744,59 @@ namespace OkamiLauncher
             _watchTimer.Start();
 
             OpenBrowserWindow();
+        }
+
+        private void OpenFirewallPort7777()
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "netsh";
+                psi.Arguments = "advfirewall firewall add rule name=\"OKAMI Multiplayer TCP 7777\" dir=in action=allow protocol=TCP localport=7777 profile=any";
+                psi.Verb = "runas";
+                psi.UseShellExecute = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+
+                using (Process proc = Process.Start(psi))
+                {
+                    if (proc != null)
+                    {
+                        proc.WaitForExit();
+                        if (proc.ExitCode == 0)
+                        {
+                            MessageBox.Show(
+                                "Порт TCP 7777 успешно открыт в Брандмауэре Windows для всех сетей (включая Radmin VPN)!",
+                                "OKAMI: Эпоха Сёгуната",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information);
+                        }
+                        else
+                        {
+                            MessageBox.Show(
+                                "Команда netsh завершилась с кодом " + proc.ExitCode + ". Попробуйте запустить лаунчер от имени администратора.",
+                                "OKAMI: Эпоха Сёгуната",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                        }
+                    }
+                }
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                MessageBox.Show(
+                    "Операция отменена пользователем (требуются права администратора для изменения Брандмауэра Windows).",
+                    "OKAMI: Эпоха Сёгуната",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    "Не удалось добавить правило брандмауэра: " + ex.Message,
+                    "OKAMI: Эпоха Сёгуната",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
         }
 
         private Icon LoadTrayIcon()
@@ -1734,6 +1983,18 @@ namespace OkamiLauncher
                 }
 
                 string pathOnly = HttpHelper.PathOnly(rawTarget);
+                if (pathOnly == "/api/mp/mode")
+                {
+                    HttpHelper.WriteJsonResponse(stream, "200 OK", "{\"ok\":true,\"mode\":\"local\",\"wsPath\":\"/ws\"}");
+                    client.Close();
+                    return;
+                }
+                if (pathOnly == "/api/rooms")
+                {
+                    HttpHelper.WriteJsonResponse(stream, "200 OK", "{\"ok\":true,\"rooms\":[]}");
+                    client.Close();
+                    return;
+                }
                 if (pathOnly == "/api/mp/status")
                 {
                     HttpHelper.WriteJsonResponse(stream, "200 OK", _mpManager.BuildStatusJson());
@@ -1764,7 +2025,7 @@ namespace OkamiLauncher
                     return;
                 }
 
-                HttpHelper.ServeStaticFile(stream, _distDir, method, rawTarget);
+                HttpHelper.ServeStaticFile(stream, _distDir, method, rawTarget, headers);
                 client.Close();
             }
             catch

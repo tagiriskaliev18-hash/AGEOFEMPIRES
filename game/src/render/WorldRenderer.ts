@@ -62,8 +62,21 @@ export interface PickResult {
 }
 
 export interface HoverTarget {
-  type: 'unit' | 'building' | 'resource';
+  type: PickEntityType;
   id: number;
+}
+
+export interface HeroSkillPreview {
+  heroX: number;
+  heroZ: number;
+  targetX: number;
+  targetZ: number;
+  shape: 'line' | 'circle' | 'unit' | 'self_aura';
+  castRange: number;
+  aoeRadius: number;
+  lineWidth?: number;
+  color: number;
+  inRange: boolean;
 }
 
 interface EntityOutlineEntry {
@@ -181,6 +194,10 @@ interface UnitVisual {
   ondekoSpinAngle?: number;
   /** Akuryo haunting crimson-ash spirit wisp trail timer */
   akuryoWispTimer?: number;
+  /** Akuryo continuous possession beam VFX timer */
+  possessBeamTimer?: number;
+  /** Floating dark-crimson Shadow Fiend phantom sigil hovering above possessed victims */
+  possessedAuraGroup?: THREE.Group;
 }
 
 interface BuildingVisual {
@@ -464,6 +481,118 @@ function intersectRaySphereT(
   if (t0 > 0) return t0;
   const t1 = -b + sqrtDisc;
   return t1 > 0 ? (c <= 0 ? 0.001 : t1) : -1;
+}
+
+/**
+ * Analytical ray-AABB intersection returning closest positive `t`, or `-1` on miss. Zero allocations.
+ */
+function intersectRayBoxT(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  minX: number,
+  minY: number,
+  minZ: number,
+  maxX: number,
+  maxY: number,
+  maxZ: number,
+): number {
+  let tmin = -Infinity;
+  let tmax = Infinity;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (ox < minX || ox > maxX) return -1;
+  } else {
+    const inv = 1 / dx;
+    let t1 = (minX - ox) * inv;
+    let t2 = (maxX - ox) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return -1;
+  }
+
+  if (Math.abs(dy) < 1e-8) {
+    if (oy < minY || oy > maxY) return -1;
+  } else {
+    const inv = 1 / dy;
+    let t1 = (minY - oy) * inv;
+    let t2 = (maxY - oy) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return -1;
+  }
+
+  if (Math.abs(dz) < 1e-8) {
+    if (oz < minZ || oz > maxZ) return -1;
+  } else {
+    const inv = 1 / dz;
+    let t1 = (minZ - oz) * inv;
+    let t2 = (maxZ - oz) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return -1;
+  }
+
+  if (tmax <= 0) return -1;
+  return tmin > 0 ? tmin : 0.001;
+}
+
+function createSkillRangeRingTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size * 0.5;
+
+  ctx.clearRect(0, 0, size, size);
+  const dashes = 36;
+  const arcSpan = (Math.PI * 2) / dashes;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < dashes; i++) {
+    const a0 = i * arcSpan + 0.025;
+    const a1 = a0 + arcSpan * 0.62;
+    ctx.strokeStyle = 'rgba(20, 12, 8, 0.55)';
+    ctx.lineWidth = 8.5;
+    ctx.beginPath();
+    ctx.arc(c, c, size * 0.468, a0, a1);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.lineWidth = 4.6;
+    ctx.beginPath();
+    ctx.arc(c, c, size * 0.468, a0, a1);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+  ctx.lineWidth = 2.0;
+  ctx.beginPath();
+  ctx.arc(c, c, size * 0.445, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function hashId(id: number, salt: number): number {
@@ -1058,7 +1187,7 @@ export class WorldRenderer {
     uSunDir: { value: new THREE.Vector3(0.52, 0.82, 0.40).normalize() },
     uKyokuDir: { value: new THREE.Vector3(-0.94, 0.078, -0.32).normalize() },
     uMoonDir: { value: new THREE.Vector3(-0.34, 0.145, -0.93).normalize() },
-    uHorizonFogColor: { value: new THREE.Color(0xe6dcc4) },
+    uHorizonFogColor: { value: new THREE.Color(0xffe9c7) },
   };
 
   private dayTime = 0.28;
@@ -1070,8 +1199,8 @@ export class WorldRenderer {
   private currentNightFactor = 0;
   private currentComicIntensity = 0;
   private readonly waterSkyColor = new THREE.Color(0x5292cc);
-  private readonly fogColorTarget = new THREE.Color(0xe6dcc4);
-  private fogDensityTarget = 0.0026;
+  private readonly fogColorTarget = new THREE.Color(0xffe9c7);
+  private fogDensityTarget = 0.0016;
 
   private shadowMapRes = 2048;
   private lastShadowCamX = 1e9;
@@ -1208,6 +1337,31 @@ export class WorldRenderer {
   private readonly brushTargetTex: THREE.CanvasTexture;
   private activeBrushTarget: BrushPowerId | null = null;
 
+  // Hero Skill 3D Range Ring + Ground AoE / Skillshot Projection Preview (zero GC per frame)
+  private readonly heroSkillPreviewGroup = new THREE.Group();
+  private readonly skillRangeGroup = new THREE.Group();
+  private readonly skillRangeRingMesh: THREE.Mesh;
+  private readonly skillRangeRingMat: THREE.MeshBasicMaterial;
+  private readonly skillRangeFillMesh: THREE.Mesh;
+  private readonly skillRangeFillMat: THREE.MeshBasicMaterial;
+  private readonly skillAoeGroup = new THREE.Group();
+  private readonly skillAoeRingMesh: THREE.Mesh;
+  private readonly skillAoeRingMat: THREE.MeshBasicMaterial;
+  private readonly skillAoeFillMesh: THREE.Mesh;
+  private readonly skillAoeFillMat: THREE.MeshBasicMaterial;
+  private readonly skillAoeInnerMesh: THREE.Mesh;
+  private readonly skillAoeInnerMat: THREE.MeshBasicMaterial;
+  private readonly skillLineGroup = new THREE.Group();
+  private readonly skillLineStripMesh: THREE.Mesh;
+  private readonly skillLineStripMat: THREE.MeshBasicMaterial;
+  private readonly skillLineEdgeL: THREE.Mesh;
+  private readonly skillLineEdgeR: THREE.Mesh;
+  private readonly skillLineEdgeMat: THREE.MeshBasicMaterial;
+  private readonly skillLineArrowMesh: THREE.Mesh;
+  private readonly skillLineArrowMat: THREE.MeshBasicMaterial;
+  private heroSkillPreviewActive = false;
+  private heroSkillPreviewBaseAoe = 1;
+
   // 8 gliding white Japanese red-crowned cranes (鶴)
   private readonly cranes: ValleyCrane[] = [];
   private readonly craneDisposables: Array<{ dispose: () => void }> = [];
@@ -1288,22 +1442,22 @@ export class WorldRenderer {
       false,
     );
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.15;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
 
     this.scene = new THREE.Scene();
-    // Warm golden washi atmospheric mist — zero gray fog!
-    this.scene.background = new THREE.Color(0xe6dcc4);
-    this.scene.fog = new THREE.FogExp2(0xe6dcc4, 0.0026);
+    // Warm sunlit golden-sky mist — keeps foreground & mid-ground 100% saturated and crisp!
+    this.scene.background = new THREE.Color(0xffe9c7);
+    this.scene.fog = new THREE.FogExp2(0xffe9c7, 0.0016);
 
     this.buildGoldenHourEnvironment();
     this.buildUkiyoESkyBackdrop();
 
-    // Realistic Sun Light (33-55 deg elevation, soft PCF penumbra, +-56m frustum)
-    this.sunLight = new THREE.DirectionalLight(0xffe7ba, 2.85);
+    // Vibrant sunlit DirectionalLight (comic-book warmth & crisp shadows)
+    this.sunLight = new THREE.DirectionalLight(0xffebb0, 3.15);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(this.shadowMapRes, this.shadowMapRes);
     this.sunLight.shadow.camera.left = -SHADOW_FRUSTUM_HALF;
@@ -1323,8 +1477,8 @@ export class WorldRenderer {
     this.fillLight.castShadow = false;
     this.scene.add(this.fillLight);
 
-    // Cool ukiyo-e sky / warm washi earth HemisphereLight for luminous indigo shadow contrast
-    this.hemiLight = new THREE.HemisphereLight(0x88bef2, 0x5c4f3a, 0.78);
+    // Vibrant cerulean sky / spring meadow HemisphereLight for juicy comic-book bounce
+    this.hemiLight = new THREE.HemisphereLight(0x78c6ff, 0x467838, 1.18);
     this.scene.add(this.hemiLight);
 
     // 3 lightweight pooled PointLights for warm Night Lantern pools (village + 2 Drum Bridges)
@@ -1413,6 +1567,144 @@ export class WorldRenderer {
     this.brushTargetGroup.add(this.brushTargetMesh);
     this.brushTargetGroup.visible = false;
     this.brushTargetGroup.renderOrder = 6;
+
+    // Hero Skill 3D Range Ring + Ground Projection Preview (zero GC per frame)
+    const skillRangeTex = createSkillRangeRingTexture();
+    const skillRangePlane = new THREE.PlaneGeometry(2, 2);
+    skillRangePlane.rotateX(-Math.PI / 2);
+    this.skillRangeRingMat = new THREE.MeshBasicMaterial({
+      map: skillRangeTex,
+      color: 0xffd848,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.skillRangeRingMesh = new THREE.Mesh(skillRangePlane, this.skillRangeRingMat);
+    this.skillRangeRingMesh.renderOrder = 7;
+    this.skillRangeRingMesh.raycast = NOOP_INDICATOR_RAYCAST;
+
+    const skillRangeFillGeo = new THREE.CircleGeometry(1, 56);
+    skillRangeFillGeo.rotateX(-Math.PI / 2);
+    this.skillRangeFillMat = new THREE.MeshBasicMaterial({
+      color: 0xffd848,
+      transparent: true,
+      opacity: 0.06,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.skillRangeFillMesh = new THREE.Mesh(skillRangeFillGeo, this.skillRangeFillMat);
+    this.skillRangeFillMesh.position.y = -0.01;
+    this.skillRangeFillMesh.renderOrder = 6;
+    this.skillRangeFillMesh.raycast = NOOP_INDICATOR_RAYCAST;
+    this.skillRangeGroup.add(this.skillRangeFillMesh, this.skillRangeRingMesh);
+
+    const skillAoeRingGeo = new THREE.RingGeometry(0.89, 1.0, 48);
+    skillAoeRingGeo.rotateX(-Math.PI / 2);
+    this.skillAoeRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffd848,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.skillAoeRingMesh = new THREE.Mesh(skillAoeRingGeo, this.skillAoeRingMat);
+    this.skillAoeRingMesh.renderOrder = 8;
+    this.skillAoeRingMesh.raycast = NOOP_INDICATOR_RAYCAST;
+
+    const skillAoeFillGeo = new THREE.CircleGeometry(0.95, 48);
+    skillAoeFillGeo.rotateX(-Math.PI / 2);
+    this.skillAoeFillMat = new THREE.MeshBasicMaterial({
+      color: 0xffd848,
+      transparent: true,
+      opacity: 0.22,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.skillAoeFillMesh = new THREE.Mesh(skillAoeFillGeo, this.skillAoeFillMat);
+    this.skillAoeFillMesh.position.y = -0.01;
+    this.skillAoeFillMesh.renderOrder = 7;
+    this.skillAoeFillMesh.raycast = NOOP_INDICATOR_RAYCAST;
+
+    const skillAoeInnerGeo = new THREE.RingGeometry(0.24, 0.34, 28);
+    skillAoeInnerGeo.rotateX(-Math.PI / 2);
+    this.skillAoeInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.skillAoeInnerMesh = new THREE.Mesh(skillAoeInnerGeo, this.skillAoeInnerMat);
+    this.skillAoeInnerMesh.position.y = 0.01;
+    this.skillAoeInnerMesh.renderOrder = 8;
+    this.skillAoeInnerMesh.raycast = NOOP_INDICATOR_RAYCAST;
+    this.skillAoeGroup.add(this.skillAoeFillMesh, this.skillAoeRingMesh, this.skillAoeInnerMesh);
+
+    const skillLineStripGeo = new THREE.PlaneGeometry(1, 1);
+    skillLineStripGeo.rotateX(-Math.PI / 2);
+    skillLineStripGeo.translate(0, 0, 0.5);
+    this.skillLineStripMat = new THREE.MeshBasicMaterial({
+      color: 0xff5218,
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.skillLineStripMesh = new THREE.Mesh(skillLineStripGeo, this.skillLineStripMat);
+    this.skillLineStripMesh.renderOrder = 7;
+    this.skillLineStripMesh.raycast = NOOP_INDICATOR_RAYCAST;
+
+    const skillLineEdgeGeo = new THREE.PlaneGeometry(0.12, 1);
+    skillLineEdgeGeo.rotateX(-Math.PI / 2);
+    skillLineEdgeGeo.translate(0, 0, 0.5);
+    this.skillLineEdgeMat = new THREE.MeshBasicMaterial({
+      color: 0xff8a3d,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.skillLineEdgeL = new THREE.Mesh(skillLineEdgeGeo, this.skillLineEdgeMat);
+    this.skillLineEdgeL.position.y = 0.01;
+    this.skillLineEdgeL.renderOrder = 8;
+    this.skillLineEdgeL.raycast = NOOP_INDICATOR_RAYCAST;
+    this.skillLineEdgeR = new THREE.Mesh(skillLineEdgeGeo, this.skillLineEdgeMat);
+    this.skillLineEdgeR.position.y = 0.01;
+    this.skillLineEdgeR.renderOrder = 8;
+    this.skillLineEdgeR.raycast = NOOP_INDICATOR_RAYCAST;
+
+    const arrowGeo = new THREE.BufferGeometry();
+    arrowGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([-0.68, 0.02, -0.55, 0.68, 0.02, -0.55, 0, 0.02, 0.45], 3),
+    );
+    this.skillLineArrowMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.skillLineArrowMesh = new THREE.Mesh(arrowGeo, this.skillLineArrowMat);
+    this.skillLineArrowMesh.renderOrder = 8;
+    this.skillLineArrowMesh.raycast = NOOP_INDICATOR_RAYCAST;
+
+    this.skillLineGroup.add(
+      this.skillLineStripMesh,
+      this.skillLineEdgeL,
+      this.skillLineEdgeR,
+      this.skillLineArrowMesh,
+    );
+    this.heroSkillPreviewGroup.add(this.skillRangeGroup, this.skillLineGroup, this.skillAoeGroup);
+    this.heroSkillPreviewGroup.visible = false;
+    this.heroSkillPreviewGroup.renderOrder = 7;
 
     this.buildJapaneseCranes();
 
@@ -1506,6 +1798,7 @@ export class WorldRenderer {
       this.sakuraPetalMesh,
       this.vfx.group,
       this.brushTargetGroup,
+      this.heroSkillPreviewGroup,
       this.ghostGroup,
       this.wallGhostGroup,
     );
@@ -1742,9 +2035,7 @@ export class WorldRenderer {
           const stdMat = rawMat instanceof THREE.MeshStandardMaterial ? rawMat : null;
           const isAlphaCardCanopy =
             sub.isCanopy &&
-            (stdMat
-              ? stdMat.alphaTest > 0 || stdMat.transparent || stdMat.side === THREE.DoubleSide
-              : false);
+            (stdMat ? stdMat.alphaTest > 0 || stdMat.transparent : false);
           if (!isAlphaCardCanopy) {
             const outlineMat = this.assetManager.createMangaOutlineMaterial(
               sub.isCanopy ? 0.62 : 0.84,
@@ -1950,12 +2241,12 @@ export class WorldRenderer {
       this.sunDirection.normalize();
     }
 
-    // Directional Sun / Moon light color & intensity
+    // Directional Sun / Moon light color & intensity (juicy sunlit comic warmth)
     const sunR = dawnW * 1.00 + dayW * 1.00 + sunsetW * 1.00 + nightW * (0x8f / 255);
-    const sunG = dawnW * (0x9c / 255) + dayW * (0xe7 / 255) + sunsetW * (0x68 / 255) + nightW * (0xb8 / 255);
-    const sunB = dawnW * (0x6e / 255) + dayW * (0xba / 255) + sunsetW * (0x30 / 255) + nightW * (0xf5 / 255);
+    const sunG = dawnW * (0xa4 / 255) + dayW * (0xeb / 255) + sunsetW * (0x72 / 255) + nightW * (0xb8 / 255);
+    const sunB = dawnW * (0x74 / 255) + dayW * (0xb0 / 255) + sunsetW * (0x36 / 255) + nightW * (0xf5 / 255);
     this.sunLight.color.setRGB(sunR, sunG, sunB);
-    this.sunLight.intensity = dawnW * 2.55 + dayW * 2.85 + sunsetW * 2.65 + nightW * 1.30;
+    this.sunLight.intensity = dawnW * 2.70 + dayW * 3.15 + sunsetW * 2.80 + nightW * 1.38;
 
     // Atmospheric sky-bounce fill light opposite the sun for balanced 3-point lighting
     this.fillLight.position.set(-this.sunDirection.x, 0.65, -this.sunDirection.z).normalize();
@@ -1963,26 +2254,26 @@ export class WorldRenderer {
     const fillG = dawnW * (0xb8 / 255) + dayW * (0xc4 / 255) + sunsetW * (0x90 / 255) + nightW * (0x6a / 255);
     const fillB = dawnW * (0x98 / 255) + dayW * (0xf0 / 255) + sunsetW * (0xa8 / 255) + nightW * (0xa0 / 255);
     this.fillLight.color.setRGB(fillR, fillG, fillB);
-    this.fillLight.intensity = dawnW * 0.42 + dayW * 0.48 + sunsetW * 0.40 + nightW * 0.36;
+    this.fillLight.intensity = dawnW * 0.45 + dayW * 0.54 + sunsetW * 0.44 + nightW * 0.38;
 
-    // Hemisphere ambient sky/ground colors
-    const hSkyR = dawnW * 1.00 + dayW * (0x88 / 255) + sunsetW * (0xd9 / 255) + nightW * (0x3c / 255);
-    const hSkyG = dawnW * (0xbe / 255) + dayW * (0xbe / 255) + sunsetW * (0x6b / 255) + nightW * (0x5a / 255);
-    const hSkyB = dawnW * (0x9e / 255) + dayW * (0xf2 / 255) + sunsetW * (0x52 / 255) + nightW * (0x99 / 255);
+    // Hemisphere ambient sky/ground colors (vibrant cerulean sky + lush meadow bounce)
+    const hSkyR = dawnW * 1.00 + dayW * (0x78 / 255) + sunsetW * (0xd9 / 255) + nightW * (0x3c / 255);
+    const hSkyG = dawnW * (0xbe / 255) + dayW * (0xc6 / 255) + sunsetW * (0x6b / 255) + nightW * (0x5a / 255);
+    const hSkyB = dawnW * (0x9e / 255) + dayW * 1.00 + sunsetW * (0x52 / 255) + nightW * (0x99 / 255);
     this.hemiLight.color.setRGB(hSkyR, hSkyG, hSkyB);
 
-    const hGndR = dawnW * (0x5c / 255) + dayW * (0x5c / 255) + sunsetW * (0x47 / 255) + nightW * (0x20 / 255);
-    const hGndG = dawnW * (0x3f / 255) + dayW * (0x4f / 255) + sunsetW * (0x2f / 255) + nightW * (0x2b / 255);
-    const hGndB = dawnW * (0x42 / 255) + dayW * (0x3a / 255) + sunsetW * (0x45 / 255) + nightW * (0x47 / 255);
+    const hGndR = dawnW * (0x5c / 255) + dayW * (0x46 / 255) + sunsetW * (0x47 / 255) + nightW * (0x20 / 255);
+    const hGndG = dawnW * (0x48 / 255) + dayW * (0x78 / 255) + sunsetW * (0x34 / 255) + nightW * (0x2b / 255);
+    const hGndB = dawnW * (0x42 / 255) + dayW * (0x38 / 255) + sunsetW * (0x45 / 255) + nightW * (0x47 / 255);
     this.hemiLight.groundColor.setRGB(hGndR, hGndG, hGndB);
-    this.hemiLight.intensity = dawnW * 0.76 + dayW * 0.78 + sunsetW * 0.74 + nightW * 0.72;
+    this.hemiLight.intensity = dawnW * 0.92 + dayW * 1.18 + sunsetW * 0.88 + nightW * 0.78;
 
-    // Fog & Background
-    const fogR = dawnW * (0xf0 / 255) + dayW * (0xe6 / 255) + sunsetW * (0xdf / 255) + nightW * (0x1b / 255);
-    const fogG = dawnW * (0xc4 / 255) + dayW * (0xdc / 255) + sunsetW * (0x8b / 255) + nightW * (0x29 / 255);
-    const fogB = dawnW * (0xa8 / 255) + dayW * (0xc4 / 255) + sunsetW * (0x62 / 255) + nightW * (0x4a / 255);
+    // Fog & Background (lighter sunlit golden mist so foreground/mid-ground stay 100% crisp!)
+    const fogR = dawnW * (0xf4 / 255) + dayW * 1.00 + sunsetW * (0xe4 / 255) + nightW * (0x1b / 255);
+    const fogG = dawnW * (0xc9 / 255) + dayW * (0xe9 / 255) + sunsetW * (0x92 / 255) + nightW * (0x29 / 255);
+    const fogB = dawnW * (0xae / 255) + dayW * (0xc7 / 255) + sunsetW * (0x68 / 255) + nightW * (0x4a / 255);
     this.fogColorTarget.setRGB(fogR, fogG, fogB);
-    this.fogDensityTarget = dawnW * 0.0028 + dayW * 0.0026 + sunsetW * 0.0029 + nightW * 0.0025;
+    this.fogDensityTarget = dawnW * 0.0019 + dayW * 0.0016 + sunsetW * 0.0020 + nightW * 0.0021;
 
     if (this.scene.background instanceof THREE.Color) {
       this.scene.background.copy(this.fogColorTarget);
@@ -1993,8 +2284,8 @@ export class WorldRenderer {
     }
 
     this.renderer.toneMappingExposure =
-      dawnW * 1.04 + dayW * 1.05 + sunsetW * 1.04 + nightW * 1.00;
-    this.scene.environmentIntensity = 1.08 - nightW * 0.44;
+      dawnW * 1.10 + dayW * 1.15 + sunsetW * 1.10 + nightW * 1.04;
+    this.scene.environmentIntensity = 1.15 - nightW * 0.44;
 
     // Sky reflection color for river water
     const wSkyR = dawnW * 0.85 + dayW * 0.32 + sunsetW * 0.77 + nightW * 0.14;
@@ -2606,6 +2897,7 @@ export class WorldRenderer {
     this.clearMapDecor();
     this.setBuildGhost(null);
     this.setBrushTargetRing(null);
+    this.setHeroSkillPreview(null);
 
     if (this.terrainRenderer) {
       this.scene.remove(this.terrainRenderer.group);
@@ -3442,6 +3734,65 @@ export class WorldRenderer {
     this.brushTargetGroup.visible = true;
   }
 
+  public setHeroSkillPreview(preview: HeroSkillPreview | null): void {
+    if (!preview) {
+      this.heroSkillPreviewActive = false;
+      this.heroSkillPreviewGroup.visible = false;
+      return;
+    }
+    this.heroSkillPreviewActive = true;
+    this.heroSkillPreviewGroup.visible = true;
+
+    const map = this.map;
+    const heroY = map ? map.sampleHeight(preview.heroX, preview.heroZ) : 0;
+    const targetY = map ? map.sampleHeight(preview.targetX, preview.targetZ) : 0;
+    const activeColor = preview.inRange ? preview.color : 0xff4238;
+
+    // 1. Outer Cast-Range Ring centered on Hero
+    this.skillRangeGroup.position.set(preview.heroX, heroY + 0.14, preview.heroZ);
+    this.skillRangeRingMesh.scale.setScalar(preview.castRange);
+    this.skillRangeFillMesh.scale.setScalar(preview.castRange);
+    this.skillRangeRingMat.color.setHex(activeColor);
+    this.skillRangeFillMat.color.setHex(activeColor);
+    this.skillRangeRingMat.opacity = preview.inRange ? 0.86 : 0.65;
+
+    // 2. Ground AoE / Target Impact Circle
+    this.heroSkillPreviewBaseAoe = Math.max(0.6, preview.aoeRadius);
+    this.skillAoeGroup.position.set(preview.targetX, targetY + 0.17, preview.targetZ);
+    this.skillAoeGroup.scale.setScalar(this.heroSkillPreviewBaseAoe);
+    this.skillAoeRingMat.color.setHex(activeColor);
+    this.skillAoeFillMat.color.setHex(activeColor);
+    this.skillAoeInnerMat.color.setHex(preview.inRange ? 0xffffff : 0xff9888);
+    this.skillAoeFillMat.opacity = preview.inRange ? 0.22 : 0.14;
+
+    // 3. Directional Skillshot Beam Strip (for 'line' skills)
+    if (preview.shape === 'line') {
+      const dx = preview.targetX - preview.heroX;
+      const dz = preview.targetZ - preview.heroZ;
+      const len = Math.max(2.0, Math.min(preview.castRange, Math.hypot(dx, dz) || preview.castRange));
+      const yaw = Math.hypot(dx, dz) > 0.05 ? Math.atan2(dx, dz) : 0;
+      const width = Math.max(1.0, preview.lineWidth ?? 2.0);
+      const halfW = width * 0.5;
+
+      this.skillLineGroup.visible = true;
+      this.skillLineGroup.position.set(preview.heroX, heroY + 0.18, preview.heroZ);
+      this.skillLineGroup.rotation.y = yaw;
+      this.skillLineStripMesh.scale.set(width, 1, len);
+      this.skillLineEdgeL.position.x = -halfW;
+      this.skillLineEdgeL.scale.set(1, 1, len);
+      this.skillLineEdgeR.position.x = halfW;
+      this.skillLineEdgeR.scale.set(1, 1, len);
+      this.skillLineArrowMesh.position.z = Math.max(0.6, len - 0.5);
+      this.skillLineArrowMesh.scale.set(Math.max(0.85, width * 0.52), 1, 1);
+
+      this.skillLineStripMat.color.setHex(activeColor);
+      this.skillLineEdgeMat.color.setHex(activeColor);
+      this.skillLineArrowMat.color.setHex(preview.inRange ? 0xffffff : 0xff8a7a);
+    } else {
+      this.skillLineGroup.visible = false;
+    }
+  }
+
   public render(dt: number, snapshot: SimSnapshot | null, fog: FogLike | null, simAlpha = 0): void {
     const clampedDt = Math.min(dt, 0.05);
     this.elapsedSeconds += clampedDt;
@@ -3459,6 +3810,12 @@ export class WorldRenderer {
 
     if (this.activeBrushTarget !== null && this.brushTargetGroup.visible) {
       this.brushTargetMesh.rotation.y += clampedDt * 0.9;
+    }
+    if (this.heroSkillPreviewActive && this.heroSkillPreviewGroup.visible) {
+      this.skillRangeRingMesh.rotation.y += clampedDt * 0.35;
+      const pulse = 1.0 + Math.sin(this.elapsedSeconds * 5.8) * 0.035;
+      this.skillAoeGroup.scale.setScalar(this.heroSkillPreviewBaseAoe * pulse);
+      this.skillAoeInnerMesh.rotation.y -= clampedDt * 1.4;
     }
 
     // Update Frustum once per frame
@@ -3701,7 +4058,8 @@ export class WorldRenderer {
       const distSq = camPos.distanceToSquared(this.tmpVec3);
       this.updateUnitAnim(vis, u);
       vis.pendingAnimationDt += dt;
-      if (distSq <= 58 * 58 || ((this.frameCounter + vis.id) & 1) === 0) {
+      const isDragonUnit = u.kind === 'hero_shiro' || u.kind === 'kansai_dragon';
+      if (isDragonUnit || distSq <= 58 * 58 || ((this.frameCounter + vis.id) & 1) === 0) {
         vis.mixer.update(vis.pendingAnimationDt);
         if (vis.siegeCrew) {
           for (let c = 0; c < vis.siegeCrew.length; c++) {
@@ -3833,9 +4191,18 @@ export class WorldRenderer {
         vis.dragonPitch = (vis.dragonPitch ?? 0) + (targetPitch - (vis.dragonPitch ?? 0)) * pitchAlpha;
         vis.modelRoot.rotation.x += vis.dragonPitch;
 
-        if (alive && vis.activeAction && (vis.currentState === 'Walk' || vis.currentState === 'Run')) {
+        if (
+          alive &&
+          vis.activeAction &&
+          (vis.currentState === 'Walk' || vis.currentState === 'Run' || vis.currentState === 'Fly')
+        ) {
           const refSpeed = Math.max(1, stats.moveSpeed);
-          const targetTimeScale = clamp(groundSpeed / refSpeed, 0.72, 1.38);
+          const targetTimeScale =
+            vis.currentState === 'Fly'
+              ? groundSpeed > 0.2
+                ? clamp(0.95 + (groundSpeed / refSpeed) * 0.3, 0.95, 1.32)
+                : 1.0
+              : clamp(groundSpeed / refSpeed, 0.72, 1.38);
           vis.activeAction.timeScale +=
             (targetTimeScale - vis.activeAction.timeScale) * Math.min(1, safeDt * 10);
         }
@@ -4014,6 +4381,18 @@ export class WorldRenderer {
             this.vfx.spawnDustPuff(vis.x, vis.y, vis.z, vis.rotation);
           }
         }
+      } else if (alive && u.beingPossessedById != null) {
+        if (vis.emergeCraterMesh) vis.emergeCraterMesh.visible = false;
+        // Victim of Shadow Fiend possession levitates in terror, arches backward, and shudders violently!
+        vis.modelRoot.scale.setScalar(vis.baseScale);
+        vis.modelRoot.position.y = 0.38;
+        vis.modelRoot.rotation.x = -0.32;
+        vis.modelRoot.rotation.z = Math.sin(this.elapsedSeconds * 42 + u.id) * 0.18;
+        vis.dustTimer += dt;
+        if (vis.dustTimer >= 0.12) {
+          vis.dustTimer = 0;
+          this.vfx.spawnPossessedAuraTick(vis.x, vis.y + 0.38, vis.z);
+        }
       } else if (isStunned) {
         if (vis.emergeCraterMesh) vis.emergeCraterMesh.visible = false;
         // Visibly shudder & recoil while stunned by Oni shockwave or trapped in Kappa's jaws!
@@ -4130,9 +4509,75 @@ export class WorldRenderer {
             this.vfx.spawnUnitStatusFx('venom', vis.x, vis.y, vis.z);
           }
           if (u.possessedByTeam != null) {
-            this.vfx.spawnUnitStatusFx('possess', vis.x, vis.y, vis.z);
+            this.vfx.spawnPossessedAuraTick(vis.x, vis.y, vis.z);
           }
         }
+      }
+
+      // Haunting Shadow Fiend phantom sigil / orbiting black-red spirit halo on possessed units (zero GC!)
+      if (alive && u.possessedByTeam != null) {
+        if (!vis.possessedAuraGroup) {
+          const auraGrp = new THREE.Group();
+          const outerHalo = new THREE.Mesh(
+            new THREE.TorusGeometry(0.46, 0.046, 8, 24),
+            new THREE.MeshBasicMaterial({ color: 0x160518, transparent: true, opacity: 0.92 }),
+          );
+          outerHalo.raycast = NOOP_INDICATOR_RAYCAST;
+
+          const innerSigil = new THREE.Mesh(
+            new THREE.TorusGeometry(0.34, 0.032, 8, 24),
+            new THREE.MeshBasicMaterial({
+              color: 0xff1e44,
+              transparent: true,
+              opacity: 0.92,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+            }),
+          );
+          innerSigil.raycast = NOOP_INDICATOR_RAYCAST;
+
+          const wispGeo = new THREE.SphereGeometry(0.085, 8, 6);
+          const wispCrimson = new THREE.Mesh(
+            wispGeo,
+            new THREE.MeshBasicMaterial({
+              color: 0xff2854,
+              transparent: true,
+              opacity: 0.95,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+            }),
+          );
+          wispCrimson.position.set(0.46, 0, 0);
+          wispCrimson.raycast = NOOP_INDICATOR_RAYCAST;
+
+          const wispViolet = new THREE.Mesh(
+            wispGeo,
+            new THREE.MeshBasicMaterial({
+              color: 0xa228ff,
+              transparent: true,
+              opacity: 0.95,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+            }),
+          );
+          wispViolet.position.set(-0.46, 0, 0);
+          wispViolet.raycast = NOOP_INDICATOR_RAYCAST;
+
+          auraGrp.add(outerHalo, innerSigil, wispCrimson, wispViolet);
+          vis.group.add(auraGrp);
+          vis.possessedAuraGroup = auraGrp;
+        }
+        vis.possessedAuraGroup.visible = true;
+        vis.possessedAuraGroup.position.set(
+          0,
+          2.1 + Math.sin(this.elapsedSeconds * 4.2 + u.id) * 0.12,
+          -0.14,
+        );
+        vis.possessedAuraGroup.rotation.x = 0.36 + Math.sin(this.elapsedSeconds * 2.4 + u.id) * 0.10;
+        vis.possessedAuraGroup.rotation.y = this.elapsedSeconds * 3.1 + u.id;
+        vis.possessedAuraGroup.rotation.z = this.elapsedSeconds * 1.4;
+      } else if (vis.possessedAuraGroup) {
+        vis.possessedAuraGroup.visible = false;
       }
 
       // Suuiba Blood-Magic Leap Pounce Tilt + Sprint Crimson Trail
@@ -4153,18 +4598,63 @@ export class WorldRenderer {
         }
       }
 
-      // Akuryo Evil Spirit: weightless kaidan float-bob, phantom banking roll, forward glide lean & wisp trail
+      // Akuryo Shadow Fiend: smooth Dota 2 float-bob, predatory banking roll, ember trail & 0.72s possession dive!
       if (u.kind === 'demon_akuryo' && u.hp > 0) {
-        if (!isDevoured && !isEmerging && !isStunned && (u.danceTranceTimer ?? 0) <= 0) {
-          vis.modelRoot.position.y = Math.sin(this.elapsedSeconds * 2.8 + u.id) * 0.08;
-          vis.modelRoot.rotation.z = Math.sin(this.elapsedSeconds * 1.9 + u.id) * 0.06;
-          vis.modelRoot.rotation.x += u.animState === 'Walk' || u.animState === 'Run' ? 0.14 : 0;
-        }
-        if (isVisible && vis.group.visible) {
-          vis.akuryoWispTimer = (vis.akuryoWispTimer ?? 0) + dt;
-          if (vis.akuryoWispTimer >= 0.42) {
-            vis.akuryoWispTimer = 0;
-            this.vfx.spawnUnitStatusFx('possess', u.x, u.y + 0.85, u.z);
+        const safeDt = Math.max(0.008, dt);
+        if (u.possessingTargetId != null) {
+          const p = clamp(u.possessProgress ?? 0, 0, 1);
+          const targetVis = this.unitVisuals.get(u.possessingTargetId);
+          const targetEntity = targetVis ? null : units.find((t) => t.id === u.possessingTargetId);
+          const tx = targetVis ? targetVis.x : targetEntity?.x ?? vis.x;
+          const ty = targetVis ? targetVis.y : targetEntity?.y ?? vis.y;
+          const tz = targetVis ? targetVis.z : targetEntity?.z ?? vis.z;
+          if (Math.hypot(tx - vis.x, tz - vis.z) > 0.05) {
+            vis.modelRoot.rotation.y = Math.atan2(tx - vis.x, tz - vis.z);
+          }
+          if (p < 0.28) {
+            const rear = p / 0.28;
+            vis.modelRoot.position.y = 0.45 * rear;
+            vis.modelRoot.rotation.x = -0.35;
+            vis.modelRoot.scale.setScalar(vis.baseScale * (1 + 0.18 * rear));
+            vis.possessBeamTimer = (vis.possessBeamTimer ?? 0.12) + dt;
+            if (vis.possessBeamTimer >= 0.12) {
+              vis.possessBeamTimer = 0;
+              this.vfx.spawnShadowFiendPossessBeam(vis.x, vis.y + 0.35, vis.z, tx, ty + 0.3, tz);
+            }
+          } else {
+            const dive = clamp((p - 0.28) / 0.72, 0, 1);
+            vis.modelRoot.scale.set(
+              vis.baseScale * (1 - dive * 0.55),
+              vis.baseScale * (1 - dive * 0.45),
+              vis.baseScale * (1 + dive * 1.45),
+            );
+            vis.modelRoot.position.y = Math.sin(dive * Math.PI) * 0.85 + dive * 1.0;
+            vis.modelRoot.rotation.x = 0.42 * dive;
+            vis.modelRoot.rotation.z = dive * Math.PI * 3.0;
+            vis.possessBeamTimer = (vis.possessBeamTimer ?? 0) + dt;
+            if (vis.possessBeamTimer >= 0.07) {
+              vis.possessBeamTimer = 0;
+              this.vfx.spawnUnitStatusFx('possess', vis.x, vis.y + 0.85, vis.z);
+            }
+          }
+        } else {
+          vis.possessBeamTimer = undefined;
+          if (!isDevoured && !isEmerging && !isStunned && (u.danceTranceTimer ?? 0) <= 0) {
+            const yawVel = clamp(angleDiff(vis.rotation, vis.prevYaw ?? vis.rotation) / safeDt, -5.5, 5.5);
+            vis.prevYaw = vis.rotation;
+            const targetBank = clamp(-yawVel * 0.14, -0.32, 0.32);
+            const bankAlpha = 1 - Math.exp(-8.5 * safeDt);
+            vis.dragonBank = (vis.dragonBank ?? 0) + (targetBank - (vis.dragonBank ?? 0)) * bankAlpha;
+            vis.modelRoot.position.y = 0.18 + Math.sin(this.elapsedSeconds * 3.4 + u.id) * 0.12;
+            vis.modelRoot.rotation.z = vis.dragonBank + Math.sin(this.elapsedSeconds * 1.9 + u.id) * 0.06;
+            vis.modelRoot.rotation.x += u.animState === 'Walk' || u.animState === 'Run' ? 0.18 : 0.04;
+          }
+          if (isVisible && vis.group.visible) {
+            vis.akuryoWispTimer = (vis.akuryoWispTimer ?? 0) + dt;
+            if (vis.akuryoWispTimer >= 0.24) {
+              vis.akuryoWispTimer = 0;
+              this.vfx.spawnUnitStatusFx('possess', vis.x, vis.y + 0.85, vis.z);
+            }
           }
         }
       }
@@ -5272,12 +5762,15 @@ export class WorldRenderer {
   }
 
   private updateUnitAnim(vis: UnitVisual, u: UnitEntity, initial = false): void {
+    const isDismountedShiro = u.kind === 'hero_shiro' && (u.shiroDismountedTimer ?? 0) > 0;
     const isAirborneDragon =
       u.hp > 0 &&
       (u.kind === 'kansai_dragon' ||
-        (u.kind === 'hero_shiro' && (u.flyingTimer ?? 0) > 0 && (u.shiroDismountedTimer ?? 0) <= 0));
+        (u.kind === 'hero_shiro' && !isDismountedShiro && ((u.flyingTimer ?? 0) > 0 || vis.flightAlt > 0.25)));
     let nextState: UnitAnimState =
-      isAirborneDragon && (u.animState === 'Idle' || u.animState === 'Walk' || u.animState === 'Run')
+      isAirborneDragon &&
+      (u.animState === 'Idle' || u.animState === 'Walk' || u.animState === 'Run') &&
+      vis.actions.has('Fly')
         ? 'Fly'
         : u.animState;
     if (u.hp > 0) {
@@ -6035,9 +6528,7 @@ export class WorldRenderer {
         const stdMat = rawMat instanceof THREE.MeshStandardMaterial ? rawMat : null;
         const isAlphaCardCanopy =
           sub.isCanopy &&
-          (stdMat
-            ? stdMat.alphaTest > 0 || stdMat.transparent || stdMat.side === THREE.DoubleSide
-            : false);
+          (stdMat ? stdMat.alphaTest > 0 || stdMat.transparent : false);
 
         let outlineMesh: THREE.InstancedMesh | undefined;
         if (!isAlphaCardCanopy) {
@@ -6820,10 +7311,20 @@ export class WorldRenderer {
       if (inFrustum) {
         const distSq = camPos.distanceToSquared(this.tmpVec3);
         const isSelected = (!a.dead || a.foodRemaining > 0) && this.selectedAnimalId === vis.id;
-        vis.selectionRing.visible = isSelected;
-        if (isSelected) {
-          const pulse = 1 + Math.sin(this.elapsedSeconds * 5.0) * 0.05;
-          vis.selectionRing.rotation.y = this.elapsedSeconds * 0.65 + vis.id * 0.4;
+        const isHovered =
+          (!a.dead || a.foodRemaining > 0) &&
+          this.hoveredTarget?.type === 'animal' &&
+          this.hoveredTarget.id === vis.id;
+        vis.selectionRing.visible = isSelected || isHovered;
+        if (isSelected || isHovered) {
+          const ringMat = vis.selectionRing.material as THREE.MeshBasicMaterial;
+          const wantMap = isSelected ? this.selectedEnsoTex : this.hoverEnsoTex;
+          if (ringMat.map !== wantMap) ringMat.map = wantMap;
+          ringMat.opacity = isSelected ? 0.94 : 0.74;
+          const pulse = isSelected
+            ? 1 + Math.sin(this.elapsedSeconds * 5.0) * 0.05
+            : 1.02 + Math.sin(this.elapsedSeconds * 4.0) * 0.02;
+          vis.selectionRing.rotation.y = this.elapsedSeconds * (isSelected ? 0.65 : 0.35) + vis.id * 0.4;
           vis.selectionRing.scale.setScalar(vis.baseRingScale * pulse);
         }
 
@@ -7360,9 +7861,12 @@ export class WorldRenderer {
     return { x: hit.x, y: hit.y, z: hit.z };
   }
 
-  public pickEntityAt(ndcX: number, ndcY: number): PickResult | null {
-    this.ndcVec.set(ndcX, ndcY);
-    this.raycaster.setFromCamera(this.ndcVec, this.cameraController.camera);
+  public pickEntityAt(
+    ndcX: number,
+    ndcY: number,
+    opts?: { ignoreFriendlyUnits?: boolean; preferResources?: boolean },
+  ): PickResult | null {
+    const gp = this.screenToWorld(ndcX, ndcY);
 
     const origin = this.raycaster.ray.origin;
     const dir = this.raycaster.ray.direction;
@@ -7372,29 +7876,37 @@ export class WorldRenderer {
     const dx = dir.x;
     const dy = dir.y;
     const dz = dir.z;
+    const ignoreFriendly = Boolean(opts?.ignoreFriendlyUnits);
+    const preferRes = Boolean(opts?.preferResources);
 
     let bestType: PickEntityType | null = null;
     let bestId = -1;
     let bestScore = Infinity;
     let bestT = Infinity;
 
-    // a. Units (priority bonus 2.5)
+    // a. Units (tight accurate capsules, NO mega-steal; optionally skip own units on RMB)
     for (const vis of this.unitVisuals.values()) {
-      if (!vis.group.visible) continue;
+      if (!vis.group.visible || vis.currentState === 'Death') continue;
+      if (ignoreFriendly && vis.team === this.localTeam) continue;
+
       const stats = UNITS[vis.kind];
-      let r = Math.max(0.85, stats.radius * 1.38);
-      const ac = stats.armorClasses;
-      for (let i = 0; i < ac.length; i++) {
-        const cls = ac[i];
-        if (cls === 'hero' || cls === 'demon' || cls === 'cavalry' || cls === 'siege') {
-          if (r < 1.35) r = 1.35;
-          break;
+      let isLarge = vis.kind === 'kansai_dragon';
+      if (!isLarge) {
+        const ac = stats.armorClasses;
+        for (let i = 0; i < ac.length; i++) {
+          const cls = ac[i];
+          if (cls === 'hero' || cls === 'demon' || cls === 'cavalry' || cls === 'siege') {
+            isLarge = true;
+            break;
+          }
         }
       }
+      const r = isLarge ? 1.22 : clamp(stats.radius * 1.08, 0.54, 1.05);
       const by = vis.y + (vis.flightAlt || 0);
-      const tLow = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, by + 0.85, vis.z, r);
+
+      const tLow = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, by + 0.68, vis.z, r);
       if (tLow > 0) {
-        const score = tLow - 2.5;
+        const score = tLow - 0.85;
         if (score < bestScore) {
           bestScore = score;
           bestType = 'unit';
@@ -7402,9 +7914,9 @@ export class WorldRenderer {
           bestT = tLow;
         }
       }
-      const tHigh = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, by + 1.85, vis.z, r * 0.92);
+      const tHigh = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, by + 1.48, vis.z, r * 0.88);
       if (tHigh > 0) {
-        const score = tHigh - 2.5;
+        const score = tHigh - 0.85;
         if (score < bestScore) {
           bestScore = score;
           bestType = 'unit';
@@ -7414,36 +7926,43 @@ export class WorldRenderer {
       }
     }
 
-    // b. Animals & Mythic creatures (including dead carcasses lying flat; priority bonus 1.8)
+    // b. Animals & Mythic creatures (including dead deer carcasses!)
     for (const vis of this.animalVisuals.values()) {
       if (!vis.group.visible) continue;
-      const r = vis.isMythic ? 2.0 : 1.4;
-      const cy = vis.y + (vis.isMythic ? 1.5 : 0.55);
-      const tMain = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, cy, vis.z, r);
-      if (tMain > 0) {
-        const score = tMain - 1.8;
-        if (score < bestScore) {
-          bestScore = score;
-          bestType = 'animal';
-          bestId = vis.id;
-          bestT = tMain;
+      if (vis.currentState === 'Death') {
+        const tCarcass = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, vis.y + 0.32, vis.z, 1.05);
+        const gpHit = gp !== null && Math.hypot(gp.x - vis.x, gp.z - vis.z) <= 1.15;
+        let tHit = tCarcass;
+        if (gpHit) {
+          const tGp = Math.hypot(gp.x - ox, gp.y - oy, gp.z - oz);
+          tHit = tHit > 0 ? Math.min(tHit, tGp) : tGp;
         }
-      }
-      if (!vis.isMythic) {
-        const tLow = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, vis.y + 0.35, vis.z, 1.45);
-        if (tLow > 0) {
-          const score = tLow - 1.8;
+        if (tHit > 0) {
+          const score = tHit - 0.75;
           if (score < bestScore) {
             bestScore = score;
             bestType = 'animal';
             bestId = vis.id;
-            bestT = tLow;
+            bestT = tHit;
+          }
+        }
+      } else {
+        const r = vis.isMythic ? 1.55 : 0.95;
+        const cy = vis.y + (vis.isMythic ? 1.25 : 0.62);
+        const tMain = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, cy, vis.z, r);
+        if (tMain > 0) {
+          const score = tMain - 0.85;
+          if (score < bestScore) {
+            bestScore = score;
+            bestType = 'animal';
+            bestId = vis.id;
+            bestT = tMain;
           }
         }
       }
     }
 
-    // c. Buildings (priority bonus 0.3, farm -1.0)
+    // c. Buildings (exact ray-box & rotated wall/gate OBB + zero farm penalty!)
     for (const vis of this.buildingVisuals.values()) {
       if (!vis.group.visible) continue;
       const stats = BUILDINGS[vis.kind];
@@ -7452,70 +7971,98 @@ export class WorldRenderer {
       const bz = vis.group.position.z;
 
       if (vis.kind === 'farm') {
-        const r = Math.max(1.8, stats.footprintRadius * 0.85);
-        const t = intersectRaySphereT(ox, oy, oz, dx, dy, dz, bx, by + 0.3, bz, r);
-        if (t > 0) {
-          const score = t + 1.0; // priority bonus -1.0
+        const hx = Math.max(1.6, stats.footprintRadius * 0.96);
+        const hz = hx;
+        const tBox = intersectRayBoxT(
+          ox,
+          oy,
+          oz,
+          dx,
+          dy,
+          dz,
+          bx - hx,
+          by - 0.1,
+          bz - hz,
+          bx + hx,
+          by + 0.55,
+          bz + hz,
+        );
+        const gpInside = gp !== null && Math.abs(gp.x - bx) <= hx && Math.abs(gp.z - bz) <= hz;
+        let tHit = tBox;
+        if (gpInside) {
+          const tGp = Math.hypot(gp.x - ox, gp.y - oy, gp.z - oz);
+          tHit = tHit > 0 ? Math.min(tHit, tGp) : tGp;
+        }
+        if (tHit > 0) {
+          const score = tHit - 0.15;
           if (score < bestScore) {
             bestScore = score;
             bestType = 'building';
             bestId = vis.id;
-            bestT = t;
+            bestT = tHit;
           }
         }
         continue;
       }
 
-      let r: number;
-      let h: number;
-      if (vis.kind === 'wall') {
-        r = 1.35;
-        h = 2.6;
-      } else if (vis.kind === 'gate') {
-        r = 1.9;
-        h = 3.8;
-      } else {
-        r = Math.max(1.5, stats.footprintRadius * 0.92);
-        h = Math.max(2.8, vis.modelHeight);
+      if (vis.kind === 'wall' || vis.kind === 'gate') {
+        const rot = vis.group.rotation.y;
+        const cosR = Math.cos(rot);
+        const sinR = Math.sin(rot);
+        const rx = ox - bx;
+        const rz = oz - bz;
+        const lox = rx * cosR - rz * sinR;
+        const loz = rx * sinR + rz * cosR;
+        const ldx = dx * cosR - dz * sinR;
+        const ldz = dx * sinR + dz * cosR;
+        const hx = vis.kind === 'gate' ? 2.35 : 1.85;
+        const maxH = vis.kind === 'gate' ? 3.8 : 2.5;
+        const hz = vis.kind === 'gate' ? 0.85 : 0.62;
+        const tWall = intersectRayBoxT(lox, oy - by, loz, ldx, dy, ldz, -hx, -0.1, -hz, hx, maxH, hz);
+        if (tWall > 0) {
+          const score = tWall - 0.25;
+          if (score < bestScore) {
+            bestScore = score;
+            bestType = 'building';
+            bestId = vis.id;
+            bestT = tWall;
+          }
+        }
+        continue;
       }
 
-      const tBase = intersectRaySphereT(ox, oy, oz, dx, dy, dz, bx, by + Math.min(h * 0.35, 1.6), bz, r);
-      if (tBase > 0) {
-        const score = tBase - 0.3;
-        if (score < bestScore) {
-          bestScore = score;
-          bestType = 'building';
-          bestId = vis.id;
-          bestT = tBase;
-        }
-      }
-      const tUpper = intersectRaySphereT(
+      const half = Math.max(1.35, stats.footprintRadius * 0.86);
+      const maxY = by + Math.max(2.6, vis.modelHeight * 0.92);
+      const tBox = intersectRayBoxT(
         ox,
         oy,
         oz,
         dx,
         dy,
         dz,
-        bx,
-        by + Math.min(h * 0.72, 4.2),
-        bz,
-        r * 0.88,
+        bx - half,
+        by - 0.1,
+        bz - half,
+        bx + half,
+        maxY,
+        bz + half,
       );
-      if (tUpper > 0) {
-        const score = tUpper - 0.3;
+      if (tBox > 0) {
+        const score = tBox - 0.25;
         if (score < bestScore) {
           bestScore = score;
           bestType = 'building';
           bestId = vis.id;
-          bestT = tUpper;
+          bestT = tBox;
         }
       }
     }
 
-    // d. Resources (trees, mines, berry bushes; priority bonus 0.0)
+    // d. Resources (compact tree trunk + penalized upper canopy; accurate ground+sphere mines & berries)
     for (const slot of this.resourceSlots.values()) {
       if (!slot.visibleInMesh || slot.depleted) continue;
       if (slot.kind.startsWith('tree_')) {
+        const trunkR = Math.min(0.68, Math.max(0.45, slot.radius * 0.65));
         const tTrunk = intersectRaySphereT(
           ox,
           oy,
@@ -7524,16 +8071,20 @@ export class WorldRenderer {
           dy,
           dz,
           slot.x,
-          slot.y + 1.5,
+          slot.y + 1.15,
           slot.z,
-          Math.max(0.85, slot.radius * 0.95),
+          trunkR,
         );
-        if (tTrunk > 0 && tTrunk < bestScore) {
-          bestScore = tTrunk;
-          bestType = 'resource';
-          bestId = slot.id;
-          bestT = tTrunk;
+        if (tTrunk > 0) {
+          const score = tTrunk - (preferRes ? 0.1 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            bestType = 'resource';
+            bestId = slot.id;
+            bestT = tTrunk;
+          }
         }
+        const crownR = Math.min(1.12, Math.max(0.85, slot.radius * 0.82));
         const tCanopy = intersectRaySphereT(
           ox,
           oy,
@@ -7542,17 +8093,21 @@ export class WorldRenderer {
           dy,
           dz,
           slot.x,
-          slot.y + 3.8,
+          slot.y + 2.65,
           slot.z,
-          Math.max(1.45, slot.radius * 1.45),
+          crownR,
         );
-        if (tCanopy > 0 && tCanopy < bestScore) {
-          bestScore = tCanopy;
-          bestType = 'resource';
-          bestId = slot.id;
-          bestT = tCanopy;
+        if (tCanopy > 0) {
+          const score = tCanopy + 0.45;
+          if (score < bestScore) {
+            bestScore = score;
+            bestType = 'resource';
+            bestId = slot.id;
+            bestT = tCanopy;
+          }
         }
       } else {
+        const nodeR = Math.max(1.05, slot.radius * 1.02);
         const tNode = intersectRaySphereT(
           ox,
           oy,
@@ -7561,15 +8116,24 @@ export class WorldRenderer {
           dy,
           dz,
           slot.x,
-          slot.y + 0.85,
+          slot.y + 0.72,
           slot.z,
-          Math.max(1.25, slot.radius * 1.15),
+          nodeR,
         );
-        if (tNode > 0 && tNode < bestScore) {
-          bestScore = tNode;
-          bestType = 'resource';
-          bestId = slot.id;
-          bestT = tNode;
+        const gpInside = gp !== null && Math.hypot(gp.x - slot.x, gp.z - slot.z) <= slot.radius * 1.08;
+        let tHit = tNode;
+        if (gpInside) {
+          const tGp = Math.hypot(gp.x - ox, gp.y - oy, gp.z - oz);
+          tHit = tHit > 0 ? Math.min(tHit, tGp) : tGp;
+        }
+        if (tHit > 0) {
+          const score = tHit - 0.45 - (preferRes ? 0.1 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            bestType = 'resource';
+            bestId = slot.id;
+            bestT = tHit;
+          }
         }
       }
     }
@@ -7582,18 +8146,19 @@ export class WorldRenderer {
       };
     }
 
-    // Screen-space fallback for small moving units so clicking feels responsive
+    // Tight screen-space fallback ONLY when NO ray hit succeeded
     let bestUnitId: number | null = null;
-    let bestDistSq = 0.032 * 0.032;
+    let bestDistSq = 0.022 * 0.022;
     const cam = this.cameraController.camera;
 
     for (const vis of this.unitVisuals.values()) {
-      if (!vis.group.visible) continue;
+      if (!vis.group.visible || vis.currentState === 'Death') continue;
+      if (ignoreFriendly && vis.team === this.localTeam) continue;
       this.tmpVec3.set(vis.x, vis.y + 0.85, vis.z).project(cam);
       if (this.tmpVec3.z > 1) continue;
-      const dx = this.tmpVec3.x - ndcX;
-      const dy = this.tmpVec3.y - ndcY;
-      const dSq = dx * dx + dy * dy;
+      const sx = this.tmpVec3.x - ndcX;
+      const sy = this.tmpVec3.y - ndcY;
+      const dSq = sx * sx + sy * sy;
       if (dSq < bestDistSq) {
         bestDistSq = dSq;
         bestUnitId = vis.id;
@@ -7609,17 +8174,16 @@ export class WorldRenderer {
       };
     }
 
-    // Screen-space fallback for creatures (mythic yokai, wildlife, & carcasses) so clicking them is effortless
     let bestAnimalId: number | null = null;
-    let bestAnimalDistSq = 0.044 * 0.044;
+    let bestAnimalDistSq = 0.030 * 0.030;
     for (const vis of this.animalVisuals.values()) {
       if (!vis.group.visible) continue;
       const aimY = vis.isMythic ? 1.25 : 0.55;
       this.tmpVec3.set(vis.x, vis.y + aimY, vis.z).project(cam);
       if (this.tmpVec3.z > 1) continue;
-      const dx = this.tmpVec3.x - ndcX;
-      const dy = this.tmpVec3.y - ndcY;
-      const dSq = dx * dx + dy * dy;
+      const sx = this.tmpVec3.x - ndcX;
+      const sy = this.tmpVec3.y - ndcY;
+      const dSq = sx * sx + sy * sy;
       if (dSq < bestAnimalDistSq) {
         bestAnimalDistSq = dSq;
         bestAnimalId = vis.id;

@@ -97,11 +97,11 @@ export class TerrainRenderer {
     // 3. Initial 1x1x5 placeholder texture arrays while PBR textures decode
     this.albedoArray = this.createPlaceholderArray(
       [
-        [88, 118, 56, 255],
-        [92, 72, 48, 255],
-        [142, 118, 86, 255],
-        [124, 122, 116, 255],
-        [188, 170, 128, 255],
+        [72, 168, 56, 255],
+        [46, 132, 62, 255],
+        [218, 174, 96, 255],
+        [72, 88, 136, 255],
+        [216, 190, 128, 255],
       ],
       THREE.SRGBColorSpace,
     );
@@ -273,11 +273,11 @@ export class TerrainRenderer {
     };
 
     const fallbackAlbedos: Array<[number, number, number, number]> = [
-      [88, 118, 56, 255],
-      [92, 72, 48, 255],
-      [142, 118, 86, 255],
-      [124, 122, 116, 255],
-      [188, 170, 128, 255],
+      [72, 168, 56, 255],
+      [46, 132, 62, 255],
+      [218, 174, 96, 255],
+      [72, 88, 136, 255],
+      [216, 190, 128, 255],
     ];
 
     await Promise.all(
@@ -658,14 +658,14 @@ export class TerrainRenderer {
           vec3 gMacro = texture( uAlbedoArray, vec3( tUvMacro, 0.0 ) ).rgb;
           vec3 albGrass = mix( gClose, gMacro, 0.58 );
           float gLum = dot( albGrass, vec3( 0.299, 0.587, 0.114 ) );
-          // Rich Shinshu Field sunlit golden-matcha vs deep jade watercolor brush washes
-          vec3 sunlitMatcha = vec3( 0.42, 0.69, 0.21 );
-          vec3 jadeEmerald = vec3( 0.16, 0.44, 0.19 );
+          // Lush vibrant comic-book Japanese meadows: sunlit spring-lime vs jade-emerald troughs
+          vec3 sunlitMatcha = vec3( 0.46, 0.82, 0.18 );
+          vec3 jadeEmerald = vec3( 0.13, 0.56, 0.24 );
           float meadowMix = clamp( macroA * 0.38 + brushSweep * 0.44 + brushBristle * 0.18, 0.0, 1.0 );
-          vec3 shinshuGrass = mix( jadeEmerald, sunlitMatcha, smoothstep( 0.22, 0.78, meadowMix ) );
-          // Subtle pigment bloom along brush transitions
-          shinshuGrass = mix( shinshuGrass, vec3( 0.13, 0.36, 0.17 ), washEdge * 0.28 );
-          albGrass = mix( albGrass * vec3( 0.80, 0.92, 0.68 ), shinshuGrass * ( 0.70 + gLum * 0.48 ), 0.84 );
+          vec3 shinshuGrass = mix( jadeEmerald, sunlitMatcha, smoothstep( 0.28, 0.56, meadowMix ) );
+          // Rich emerald-teal shadow trough accent along brush transitions
+          shinshuGrass = mix( shinshuGrass, vec3( 0.09, 0.44, 0.24 ), washEdge * 0.34 );
+          albGrass = mix( albGrass * vec3( 0.86, 1.02, 0.68 ), shinshuGrass * ( 0.78 + gLum * 0.38 ), 0.90 );
           albGrass *= strokeMod;
           blendedAlbedo += albGrass * twGrass;
         }
@@ -674,8 +674,9 @@ export class TerrainRenderer {
           vec3 mMacro = texture( uAlbedoArray, vec3( tUvMacro, 1.0 ) ).rgb;
           vec3 albMud = mix( mClose, mMacro, 0.55 );
           float mLum = dot( albMud, vec3( 0.299, 0.587, 0.114 ) );
-          vec3 groveJadeMoss = mix( vec3( 0.14, 0.35, 0.18 ), vec3( 0.30, 0.50, 0.20 ), smoothstep( 0.22, 0.78, brushSweep ) );
-          albMud = mix( albMud * vec3( 0.78, 0.89, 0.68 ), groveJadeMoss * ( 0.68 + mLum * 0.48 ), 0.82 );
+          // Lush enchanted mossy emerald-teal grove floor
+          vec3 groveJadeMoss = mix( vec3( 0.11, 0.44, 0.22 ), vec3( 0.32, 0.64, 0.20 ), smoothstep( 0.24, 0.72, brushSweep ) );
+          albMud = mix( albMud * vec3( 0.80, 0.94, 0.68 ), groveJadeMoss * ( 0.76 + mLum * 0.40 ), 0.88 );
           albMud *= strokeMod;
           blendedAlbedo += albMud * twMud;
         }
@@ -684,16 +685,16 @@ export class TerrainRenderer {
           vec3 rMacro = texture( uAlbedoArray, vec3( tUvMacro * 1.1, 2.0 ) ).rgb;
           vec3 albRoad = mix( rClose, rMacro, 0.52 );
           float rLum = dot( albRoad, vec3( 0.299, 0.587, 0.114 ) );
-          // Warm ochre painted temple path with bold, organic hand-brushed sumi-e ink borders
-          vec3 templeOchre = vec3( 0.73, 0.59, 0.39 );
+          // Warm vibrant golden-ochre parchment temple path framed by crisp comic black ink borders
+          vec3 templeOchre = vec3( 0.86, 0.68, 0.38 );
           float shoulderMask = smoothstep( 0.06, 0.36, twRoad ) * ( 1.0 - smoothstep( 0.54, 0.88, twRoad ) );
           float roadEdgeWobble = ( brushBristle - 0.5 ) * 0.06;
           float roadInkBorder = smoothstep( 0.14 + roadEdgeWobble, 0.24 + roadEdgeWobble, twRoad )
                               * ( 1.0 - smoothstep( 0.27 + roadEdgeWobble, 0.40 + roadEdgeWobble, twRoad ) );
-          albRoad = mix( albRoad, templeOchre * ( 0.76 + rLum * 0.42 ), 0.80 );
-          albRoad *= mix( vec3( 1.0 ), vec3( 0.68, 0.56, 0.40 ), shoulderMask * 0.58 );
-          albRoad = mix( albRoad, vec3( 0.032, 0.026, 0.038 ), roadInkBorder * ( 0.58 + brushSweep * 0.32 ) );
-          albRoad *= 0.92 + 0.15 * brushSweep;
+          albRoad = mix( albRoad, templeOchre * ( 0.80 + rLum * 0.36 ), 0.86 );
+          albRoad *= mix( vec3( 1.0 ), vec3( 0.74, 0.58, 0.36 ), shoulderMask * 0.56 );
+          albRoad = mix( albRoad, vec3( 0.022, 0.016, 0.032 ), roadInkBorder * 0.82 );
+          albRoad *= 0.94 + 0.14 * brushSweep;
           blendedAlbedo += albRoad * twRoad;
         }
         if ( twRock > 0.002 ) {
@@ -701,12 +702,12 @@ export class TerrainRenderer {
           vec3 rMacro = texture( uAlbedoArray, vec3( tUvMacro, 3.0 ) ).rgb;
           vec3 albRock = mix( rClose, rMacro, 0.54 );
           float rkLum = dot( albRock, vec3( 0.299, 0.587, 0.114 ) );
-          // Painted slate-indigo sumi-e cliffs with expressive ink ridge strokes
-          vec3 slateIndigo = mix( vec3( 0.16, 0.20, 0.29 ), vec3( 0.26, 0.30, 0.39 ), brushSweep );
-          albRock = mix( albRock, slateIndigo * ( 0.70 + rkLum * 0.50 ), 0.84 );
+          // Dramatic comic-book cobalt-slate cliffs with bold black ridge ink strokes
+          vec3 slateIndigo = mix( vec3( 0.18, 0.24, 0.42 ), vec3( 0.36, 0.42, 0.58 ), smoothstep( 0.28, 0.72, brushSweep ) );
+          albRock = mix( albRock, slateIndigo * ( 0.76 + rkLum * 0.42 ), 0.88 );
           float cliffEdgeInk = smoothstep( 0.68, 0.80, vTerrainWorldNormal.y ) * ( 1.0 - smoothstep( 0.82, 0.92, vTerrainWorldNormal.y ) );
-          albRock = mix( albRock, vec3( 0.018, 0.014, 0.025 ), cliffEdgeInk * 0.72 );
-          albRock *= 0.88 + 0.20 * macroA;
+          albRock = mix( albRock, vec3( 0.016, 0.012, 0.028 ), cliffEdgeInk * 0.84 );
+          albRock *= 0.90 + 0.18 * macroA;
           blendedAlbedo += albRock * twRock;
         }
         if ( twSand > 0.002 ) {
@@ -714,9 +715,9 @@ export class TerrainRenderer {
           vec3 sMacro = texture( uAlbedoArray, vec3( tUvMacro, 4.0 ) ).rgb;
           vec3 albSand = mix( sClose, sMacro, 0.54 );
           float sLum = dot( albSand, vec3( 0.299, 0.587, 0.114 ) );
-          vec3 riverPebbleIvory = vec3( 0.62, 0.56, 0.44 );
-          albSand = mix( albSand, riverPebbleIvory * ( 0.74 + sLum * 0.44 ), 0.74 );
-          albSand *= 0.92 + 0.14 * brushSweep;
+          vec3 riverPebbleIvory = vec3( 0.84, 0.74, 0.50 );
+          albSand = mix( albSand, riverPebbleIvory * ( 0.80 + sLum * 0.36 ), 0.82 );
+          albSand *= 0.94 + 0.12 * brushSweep;
           blendedAlbedo += albSand * twSand;
         }
 
@@ -741,7 +742,7 @@ export class TerrainRenderer {
                            * ( 1.0 - smoothstep( 0.32, 0.47, topoFwMacro ) );
 
         float topoInkLine = clamp( mix( topoInkNear, max( topoInkNear * 0.35, topoInkMacro ), tFarBlend ), 0.0, 1.0 );
-        blendedAlbedo = mix( blendedAlbedo, vec3( 0.022, 0.018, 0.032 ), topoInkLine * mix( 0.62, 0.52, tFarBlend ) );
+        blendedAlbedo = mix( blendedAlbedo, vec3( 0.018, 0.014, 0.030 ), topoInkLine * mix( 0.78, 0.62, tFarBlend ) );
 
         float wetBank = 1.0 - smoothstep( uWaterLevel - 0.15, uWaterLevel + 0.35, vTerrainWorldPos.y );
         vec3 wetTint = mix( vec3( 1.0 ), vec3( 0.56, 0.60, 0.66 ), wetBank * 0.72 );
@@ -781,16 +782,21 @@ export class TerrainRenderer {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // 3-band Ōkami painterly watercolor grading + luminous indigo-sumi shadow lift on terrain
+        // Crisp 3-step comic cel ramp + vibrant royal-indigo shadows + 1.26x comic saturation boost
         float tAlbedoLum = max( 0.04, dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) );
         float tDirectLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
         float tLightLvl = clamp( tDirectLum / tAlbedoLum, 0.0, 1.6 );
-        float tBrushLight = tLightLvl + ( brushSweep - 0.5 ) * 0.14;
-        float tBandMid = smoothstep( 0.14, 0.34, tBrushLight );
-        float tBandHi = smoothstep( 0.60, 0.86, tBrushLight );
-        reflectedLight.directDiffuse *= mix( 0.62, mix( 1.08, 1.18, tBandHi ), tBandMid );
-        vec3 tIndigoShadow = vec3( 0.20, 0.26, 0.44 ) * diffuseColor.rgb * 0.46;
-        reflectedLight.indirectDiffuse = mix( max( reflectedLight.indirectDiffuse * vec3( 0.82, 0.88, 1.10 ), tIndigoShadow ), reflectedLight.indirectDiffuse * 1.08, tBandMid );`,
+        float tBrushLight = tLightLvl + ( brushSweep - 0.5 ) * 0.12;
+        float tBandMid = smoothstep( 0.16, 0.26, tBrushLight );
+        float tBandHi = smoothstep( 0.56, 0.68, tBrushLight );
+        float tDdLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
+        vec3 tVividDirect = max( vec3( 0.0 ), mix( vec3( tDdLum ), reflectedLight.directDiffuse, 1.26 ) );
+        reflectedLight.directDiffuse = tVividDirect * mix( 0.58, mix( 1.10, 1.24, tBandHi ), tBandMid );
+
+        float tIdLum = dot( reflectedLight.indirectDiffuse, vec3( 0.299, 0.587, 0.114 ) );
+        vec3 tVividIndirect = max( vec3( 0.0 ), mix( vec3( tIdLum ), reflectedLight.indirectDiffuse, 1.22 ) );
+        vec3 tIndigoShadow = vec3( 0.20, 0.25, 0.52 ) * diffuseColor.rgb * 0.54;
+        reflectedLight.indirectDiffuse = mix( max( tVividIndirect * vec3( 0.74, 0.78, 1.18 ), tIndigoShadow ), tVividIndirect * 1.12, tBandMid );`,
       );
 
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -800,19 +806,19 @@ export class TerrainRenderer {
         float tShadowBrush = smoothstep( 0.32, 0.78, tShadowFactor ) * ( 0.35 + 0.65 * ( 1.0 - brushBristle ) );
         outgoingLight = mix(
           outgoingLight,
-          outgoingLight * vec3( 0.64, 0.68, 0.82 ) + vec3( 0.010, 0.012, 0.022 ),
-          tShadowBrush * 0.42
+          outgoingLight * vec3( 0.56, 0.58, 0.80 ) + vec3( 0.010, 0.012, 0.028 ),
+          tShadowBrush * 0.44
         );
-        // Restrained multi-scale diagonal sumi-e brush hatching on shadowed terrain slopes & cliff faces
+        // Crisp multi-scale diagonal comic ink hatching on steep slopes & shadowed cliff faces
         float tHatchFar = smoothstep( 38.0, 105.0, length( vViewPosition ) );
         float tHatchNear = terrainSumiStroke( vTerrainWorldPos.xz * 0.65 );
         float tHatchMacro = terrainSumiStroke( vTerrainWorldPos.xz * 0.28 );
         float tSumiHatch = mix( tHatchNear, tHatchMacro, tHatchFar );
         float tSlopeShade = max( smoothstep( 0.16, 0.36, tSlope ), smoothstep( 0.30, 0.78, tShadowFactor ) * 0.85 );
-        float tHatchStrength = tSumiHatch * tSlopeShade * mix( 0.30, 0.18, tHatchFar );
+        float tHatchStrength = tSumiHatch * tSlopeShade * mix( 0.38, 0.22, tHatchFar );
         outgoingLight = mix(
           outgoingLight,
-          outgoingLight * vec3( 0.52, 0.54, 0.64 ) + vec3( 0.008, 0.009, 0.018 ),
+          outgoingLight * vec3( 0.46, 0.48, 0.64 ) + vec3( 0.008, 0.009, 0.020 ),
           tHatchStrength
         );
         #include <opaque_fragment>`,
@@ -851,7 +857,7 @@ export class TerrainRenderer {
         gl_FragColor.rgb = mix( shroudScroll, litOrMemory, exploredT );`,
       );
     };
-    mat.customProgramCacheKey = () => 'okami-shinshu-terrain-brush-v6';
+    mat.customProgramCacheKey = () => 'okami-shinshu-terrain-comic-v7';
     return mat;
   }
 

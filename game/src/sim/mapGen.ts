@@ -219,28 +219,14 @@ function pickTreeKind(rng: () => number, weights: [number, number, number, numbe
   return 'tree_pine';
 }
 
-/**
- * 2-Player Diagonal River metrics (NW -> SE)
- */
-function diagRiverMetrics(x: number, z: number, phase: number): { dist: number; along: number } {
-  const invSqrt2 = Math.SQRT1_2;
-  const u = (x + z) * invSqrt2;
-  const v = (x - z) * invSqrt2;
-  const meander = Math.sin(u * 0.036 + phase) * 10.5 + Math.cos(u * 0.017 - phase * 0.5) * 4.5;
-  return { dist: Math.abs(v - meander), along: u };
-}
-
-function diagRiverPointAt(u: number, phase: number): FordInfo {
-  const invSqrt2 = Math.SQRT1_2;
-  const meander = Math.sin(u * 0.036 + phase) * 10.5 + Math.cos(u * 0.017 - phase * 0.5) * 4.5;
-  const dMeander = 10.5 * 0.036 * Math.cos(u * 0.036 + phase) - 4.5 * 0.017 * Math.sin(u * 0.017 - phase * 0.5);
-  const crossX = (1 - dMeander) * invSqrt2;
-  const crossZ = -(1 + dMeander) * invSqrt2;
-  return {
-    x: (u + meander) * invSqrt2,
-    z: (u - meander) * invSqrt2,
-    angle: Math.atan2(crossX, crossZ),
-  };
+function shuffleInPlace<T>(arr: T[], rng: () => number): T[] {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = arr[i]!;
+    arr[i] = arr[j]!;
+    arr[j] = tmp;
+  }
+  return arr;
 }
 
 interface TopologyLayout {
@@ -256,233 +242,682 @@ interface TopologyLayout {
   shrineAnchor: Vec2;
 }
 
-function buildTopology(playerCount: PlayerCount, riverPhase: number): TopologyLayout {
+function buildTopology(playerCount: PlayerCount, rng: () => number): TopologyLayout {
+  const mapRot = rng() * Math.PI * 2;
+  const mirror = rng() < 0.5 ? 1 : -1;
+  const cosR = Math.cos(mapRot);
+  const sinR = Math.sin(mapRot);
+
+  const rotPt = (lx: number, lz: number): Vec2 => {
+    const mx = lx * mirror;
+    return {
+      x: mx * cosR - lz * sinR,
+      z: mx * sinR + lz * cosR,
+    };
+  };
+
+  const invRotPt = (wx: number, wz: number): Vec2 => {
+    const mx = wx * cosR + wz * sinR;
+    const mz = -wx * sinR + wz * cosR;
+    return {
+      x: mx * mirror,
+      z: mz,
+    };
+  };
+
+  // Transform a local crossing direction vector (cx, cz) into world bridge angle:
+  // WorldRenderer uses fwd = (sin(angle), cos(angle)) for crossing direction.
+  const rotCrossingAngle = (cx: number, cz: number): number => {
+    const mx = cx * mirror;
+    const wcx = mx * cosR - cz * sinR;
+    const wcz = mx * sinR + cz * cosR;
+    return Math.atan2(wcx, wcz);
+  };
+
+  const makeFord = (lx: number, lz: number, cx: number, cz: number): FordInfo => {
+    const p = rotPt(lx, lz);
+    return { x: p.x, z: p.z, angle: rotCrossingAngle(cx, cz) };
+  };
+
+  let mapTitle = 'Долина Синсю';
+  let bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = [];
+  let fords: FordInfo[] = [];
+  let roads: Vec2[][] = [];
+  let localRiverDist: (lx: number, lz: number) => number;
+  let preferredShrine: Vec2 | null = null;
+  let extraIslandGold: Vec2[] = [];
+  let extraIslandStone: Vec2[] = [];
+
   if (playerCount === 2) {
-    // 2 PLAYERS — "Долина Реки · 1×1" (Classic symmetrical 300x300m river valley with 3 Drum Bridges)
-    const b0: Vec2 = { x: -88, z: 86 };
-    const b1: Vec2 = { x: 88, z: -86 };
-    const ford1 = diagRiverPointAt(-66, riverPhase);
-    const fordMid = diagRiverPointAt(0, riverPhase);
-    const ford2 = diagRiverPointAt(66, riverPhase);
-    const fords = [ford1, fordMid, ford2];
-
-    const roads: Vec2[][] = [
-      [b0, { x: -69, z: 26 }, { x: ford1.x - 9, z: ford1.z + 9 }, ford1, { x: ford1.x + 9, z: ford1.z - 9 }, { x: 22, z: -67 }, b1],
-      [b0, { x: -29, z: 29 }, fordMid, { x: 29, z: -29 }, b1],
-      [b0, { x: -22, z: 69 }, { x: ford2.x - 9, z: ford2.z + 9 }, ford2, { x: ford2.x + 9, z: ford2.z - 9 }, { x: 69, z: -26 }, b1],
+    const R = 84 + rng() * 12; // [84, 96]
+    const lateralShift = (rng() - 0.5) * 22; // Keep diametrically opposite (180 deg)
+    const anchorA: Vec2 = rotPt(-lateralShift, R);
+    const anchorB: Vec2 = rotPt(lateralShift, -R);
+    const shuffledAnchors = shuffleInPlace([anchorA, anchorB], rng);
+    bases = [
+      { team: 0, pos: shuffledAnchors[0]! },
+      { team: 1, pos: shuffledAnchors[1]! },
     ];
 
-    return {
-      mapTitle: 'Долина Синсю (2 игрока · 1×1)',
-      bases: [
-        { team: 0, pos: b0 },
-        { team: 1, pos: b1 },
-      ],
-      fords,
-      roads,
-      questZones: {
-        samuraiHouse: { x: -32, z: 102 },   // Close & inviting southern homestead!
-        banditCamp: { x: 30, z: -102 },     // Northern bandit hideout across the valley
-        edoiaCity: { x: -86, z: -76 },     // Peaceful Western Sanctuary of Goddess Sunmo
-        shumonVillage: { x: 88, z: 78 },   // Eastern Steppe Camp of Shumon Nomads
-      },
-      riverDist: (x, z) => diagRiverMetrics(x, z, riverPhase).dist,
-      goldSpots: [
-        { x: -17, z: 43 },
-        { x: 17, z: -43 },
-        { x: -50, z: -31 },
-        { x: 50, z: 31 },
-      ],
-      stoneSpots: [
-        { x: -48, z: 5 },
-        { x: 48, z: -5 },
-        { x: -5, z: 52 },
-        { x: 5, z: -52 },
-      ],
-      berrySpots: [
-        { x: -57, z: -22 },
-        { x: 57, z: 22 },
-      ],
-      shrineAnchor: { x: -36, z: -14 },
-    };
-  }
+    const riverStyle = Math.floor(rng() * 3);
 
-  if (playerCount === 3) {
-    // 3 PLAYERS — "Тройное Кольцо · 3 угла" (Equilateral 120° triangle + 3-branch river star!)
-    const R = 100;
-    const baseAngles = [Math.PI * 0.75, -Math.PI * 0.58, Math.PI * 0.08]; // SW, N-NE, E-SE — balanced 120°!
-    const bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = baseAngles.map((a, idx) => ({
-      team: idx as PlayableTeamId,
-      pos: { x: Math.cos(a) * R, z: Math.sin(a) * R },
-    }));
+    if (riverStyle === 0) {
+      // Style 0: Meandering River
+      mapTitle = 'Долина Синсю · Извилистая река (1×1)';
+      const amp1 = 8 + rng() * 7; // [8, 15]
+      const freq1 = 0.028 + rng() * 0.016; // [0.028, 0.044]
+      const phase1 = (rng() - 0.5) * Math.PI * 2;
+      const amp2 = 1.8 + rng() * 3.2;
+      const freq2 = 0.013 + rng() * 0.008;
+      const phase2 = (rng() - 0.5) * Math.PI * 2;
 
-    // 3 river arms bisecting the 3 clans (shifted by +60° from bases!)
+      const zRiver = (u: number): number =>
+        amp1 * Math.sin(u * freq1 + phase1) + amp2 * Math.cos(u * freq2 + phase2);
+      const dzdu = (u: number): number =>
+        amp1 * freq1 * Math.cos(u * freq1 + phase1) - amp2 * freq2 * Math.sin(u * freq2 + phase2);
+
+      localRiverDist = (lx, lz) => {
+        const slope = dzdu(lx);
+        return Math.abs(lz - zRiver(lx)) / Math.hypot(1, slope);
+      };
+
+      const uBridge = 54 + rng() * 18; // [54, 72]
+      const midOffset = (rng() - 0.5) * 28; // [-14, 14]
+      const uList = [-uBridge, midOffset, uBridge];
+      const bPlus = rotPt(-lateralShift, R);
+      const bMinus = rotPt(lateralShift, -R);
+
+      for (const u of uList) {
+        const zr = zRiver(u);
+        const slope = dzdu(u);
+        const len = Math.hypot(-slope, 1);
+        const cx = -slope / len;
+        const cz = 1 / len;
+        const ford = makeFord(u, zr, cx, cz);
+        fords.push(ford);
+
+        const appPlus = rotPt(u + cx * 12, zr + cz * 12);
+        const appMinus = rotPt(u - cx * 12, zr - cz * 12);
+        roads.push([bPlus, appPlus, { x: ford.x, z: ford.z }, appMinus, bMinus]);
+      }
+    } else if (riverStyle === 1) {
+      // Style 1: Twin-Channel Split River Island
+      mapTitle = 'Остров Золотого Храма (1×1)';
+      const splitHalf = 42 + rng() * 6; // [42, 48]
+      const splitGap = 27.5 + rng() * 2.5; // central island radius ~22m
+      const ampOuter = 4 + rng() * 4;
+      const freqOuter = 0.025 + rng() * 0.015;
+      const phaseOuter = (rng() - 0.5) * Math.PI * 2;
+
+      const bell = (u: number): number => 1 - smoothstep(12, splitHalf + 14, Math.abs(u));
+
+      const zBase = (u: number): number =>
+        ampOuter * Math.sin(u * freqOuter + phaseOuter) * (1 - 0.55 * bell(u));
+      const zTop = (u: number): number => zBase(u) + splitGap * bell(u);
+      const zBot = (u: number): number => zBase(u) - splitGap * bell(u);
+      const dzTop = (u: number): number => {
+        const eps = 0.25;
+        return (zTop(u + eps) - zTop(u - eps)) / (2 * eps);
+      };
+      const dzBot = (u: number): number => {
+        const eps = 0.25;
+        return (zBot(u + eps) - zBot(u - eps)) / (2 * eps);
+      };
+
+      localRiverDist = (lx, lz) => {
+        const d1 = Math.abs(lz - zTop(lx)) / Math.hypot(1, dzTop(lx));
+        const d2 = Math.abs(lz - zBot(lx)) / Math.hypot(1, dzBot(lx));
+        return Math.min(d1, d2);
+      };
+
+      const uFlank = splitHalf + 24 + rng() * 10; // [66, 78]
+      const uIslandN = (rng() - 0.5) * 14;
+      const uIslandS = (rng() - 0.5) * 14;
+
+      const bPlus = rotPt(-lateralShift, R);
+      const bMinus = rotPt(lateralShift, -R);
+      const islandCenter = rotPt(0, zBase(0));
+      preferredShrine = islandCenter;
+
+      // 2 outer flank bridges
+      for (const uf of [-uFlank, uFlank]) {
+        const zf = zBase(uf);
+        const slope = dzTop(uf); // bell == 0 at flank
+        const len = Math.hypot(-slope, 1);
+        const cx = -slope / len;
+        const cz = 1 / len;
+        const ford = makeFord(uf, zf, cx, cz);
+        fords.push(ford);
+        roads.push([
+          bPlus,
+          rotPt(uf + cx * 12, zf + cz * 12),
+          { x: ford.x, z: ford.z },
+          rotPt(uf - cx * 12, zf - cz * 12),
+          bMinus,
+        ]);
+      }
+
+      // 2 island bridges (North/South channels)
+      const sN = dzTop(uIslandN);
+      const lN = Math.hypot(-sN, 1);
+      const fordN = makeFord(uIslandN, zTop(uIslandN), -sN / lN, 1 / lN);
+      fords.push(fordN);
+
+      const sS = dzBot(uIslandS);
+      const lS = Math.hypot(-sS, 1);
+      const fordS = makeFord(uIslandS, zBot(uIslandS), -sS / lS, 1 / lS);
+      fords.push(fordS);
+
+      roads.push([
+        bPlus,
+        rotPt(uIslandN - (sN / lN) * 12, zTop(uIslandN) + (1 / lN) * 12),
+        { x: fordN.x, z: fordN.z },
+        islandCenter,
+        { x: fordS.x, z: fordS.z },
+        rotPt(uIslandS + (sS / lS) * 12, zBot(uIslandS) - (1 / lS) * 12),
+        bMinus,
+      ]);
+
+      // Symmetric contested treasure on the island
+      const islOff = 10 + rng() * 3;
+      extraIslandGold = [rotPt(-islOff, zBase(-islOff) * 0.5), rotPt(islOff, zBase(islOff) * 0.5)];
+      extraIslandStone = [rotPt(0, zBase(0) + 11), rotPt(0, zBase(0) - 11)];
+    } else {
+      // Style 2: Central Sacred Lake & Twin Streams
+      mapTitle = 'Священное озеро (1×1)';
+      const lakeCx = (rng() - 0.5) * 16; // +-8m
+      const lakeCz = (rng() - 0.5) * 6; // small center offset
+      const lakeWaterR = 19.5 + rng() * 3.5; // ~21m water radius
+      const lakeCoreR = lakeWaterR - 5.4;
+
+      const ampL = 6 + rng() * 7;
+      const freqL = 0.03 + rng() * 0.016;
+      const ampR = 6 + rng() * 7;
+      const freqR = 0.03 + rng() * 0.016;
+      const dirSignL = rng() < 0.5 ? 1 : -1;
+      const dirSignR = rng() < 0.5 ? 1 : -1;
+
+      const zLeft = (u: number): number => lakeCz + dirSignL * ampL * Math.sin((u - lakeCx) * freqL);
+      const dzLeft = (u: number): number => dirSignL * ampL * freqL * Math.cos((u - lakeCx) * freqL);
+      const zRight = (u: number): number => lakeCz + dirSignR * ampR * Math.sin((u - lakeCx) * freqR);
+      const dzRight = (u: number): number => dirSignR * ampR * freqR * Math.cos((u - lakeCx) * freqR);
+
+      localRiverDist = (lx, lz) => {
+        const dLake = Math.max(0, Math.hypot(lx - lakeCx, lz - lakeCz) - lakeCoreR);
+        const dL =
+          lx <= lakeCx
+            ? Math.abs(lz - zLeft(lx)) / Math.hypot(1, dzLeft(lx))
+            : Math.hypot(lx - lakeCx, lz - lakeCz);
+        const dR =
+          lx >= lakeCx
+            ? Math.abs(lz - zRight(lx)) / Math.hypot(1, dzRight(lx))
+            : Math.hypot(lx - lakeCx, lz - lakeCz);
+        return Math.min(dLake, dL, dR);
+      };
+
+      const innerSpan = lakeWaterR + 15 + rng() * 6; // ~36..42m from lake center
+      const uWestInner = lakeCx - innerSpan;
+      const uEastInner = lakeCx + innerSpan;
+      const outerSide = rng() < 0.5 ? -1 : 1;
+      const uOuter = clamp(lakeCx + outerSide * (innerSpan + 38 + rng() * 10), -94, 94);
+
+      const bridgeUList = [uWestInner, uEastInner, uOuter];
+      const bPlus = rotPt(-lateralShift, R);
+      const bMinus = rotPt(lateralShift, -R);
+
+      for (const u of bridgeUList) {
+        const isLeft = u < lakeCx;
+        const zr = isLeft ? zLeft(u) : zRight(u);
+        const slope = isLeft ? dzLeft(u) : dzRight(u);
+        const len = Math.hypot(-slope, 1);
+        const cx = -slope / len;
+        const cz = 1 / len;
+        const ford = makeFord(u, zr, cx, cz);
+        fords.push(ford);
+        roads.push([
+          bPlus,
+          rotPt(u + cx * 12, zr + cz * 12),
+          { x: ford.x, z: ford.z },
+          rotPt(u - cx * 12, zr - cz * 12),
+          bMinus,
+        ]);
+      }
+    }
+  } else if (playerCount === 3) {
+    // 3 PLAYERS — 120 deg equal spacing + 3 curving river arms
+    mapTitle = 'Тройное Кольцо (3 игрока · 3 Клана)';
+    const R = 94 + rng() * 10; // [94, 104]
+    const baseAngles = [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3];
+    const anchors = baseAngles.map((a) => rotPt(Math.cos(a) * R, Math.sin(a) * R));
+    const shuffledAnchors = shuffleInPlace(anchors, rng);
+    bases = shuffledAnchors.map((pos, idx) => ({ team: idx as PlayableTeamId, pos }));
+
     const armAngles = baseAngles.map((a) => a + Math.PI / 3);
-    const fords: FordInfo[] = armAngles.map((a) => ({
-      x: Math.cos(a) * 55,
-      z: Math.sin(a) * 55,
-      angle: Math.atan2(-Math.sin(a), Math.cos(a)), // bridge crosses perpendicular to river ray
-    }));
+    const armAmp = 3.5 + rng() * 4.5;
+    const armFreq = 0.036 + rng() * 0.02;
+    const armPhase = (rng() - 0.5) * Math.PI * 2;
+    const centerDryR = 25 + rng() * 5;
+    const fordR = 52 + rng() * 12;
 
-    const roads: Vec2[][] = [
-      [bases[0]!.pos, fords[0]!, bases[1]!.pos],
-      [bases[1]!.pos, fords[1]!, bases[2]!.pos],
-      [bases[2]!.pos, fords[2]!, bases[0]!.pos],
-      [bases[0]!.pos, { x: 0, z: 0 }],
-      [bases[1]!.pos, { x: 0, z: 0 }],
-      [bases[2]!.pos, { x: 0, z: 0 }],
+    for (const a of armAngles) {
+      const ax = Math.cos(a);
+      const az = Math.sin(a);
+      const px = -az;
+      const pz = ax;
+      const offset = Math.sin(fordR * armFreq + armPhase) * armAmp;
+      const dOffset = armAmp * armFreq * Math.cos(fordR * armFreq + armPhase);
+      // River tangent along arm: (ax + dOffset * px, az + dOffset * pz)
+      const tx = ax + dOffset * px;
+      const tz = az + dOffset * pz;
+      fords.push(makeFord(ax * fordR + px * offset, az * fordR + pz * offset, -tz, tx));
+    }
+
+    for (let i = 0; i < 3; i++) {
+      const a0 = anchors[i]!;
+      const a1 = anchors[(i + 1) % 3]!;
+      roads.push([a0, fords[i]!, a1]);
+      roads.push([a0, { x: 0, z: 0 }]);
+    }
+
+    localRiverDist = (lx, lz) => {
+      let minD = 999;
+      for (const a of armAngles) {
+        const ax = Math.cos(a);
+        const az = Math.sin(a);
+        const proj = lx * ax + lz * az;
+        const clampedProj = Math.max(centerDryR, proj);
+        const wave = Math.sin(clampedProj * armFreq + armPhase) * armAmp;
+        const perp = -lx * az + lz * ax - wave;
+        const d = proj < centerDryR ? Math.hypot(centerDryR - proj, perp) : Math.abs(perp);
+        if (d < minD) minD = d;
+      }
+      return minD;
+    };
+  } else if (playerCount === 4) {
+    // 4 PLAYERS — 90 deg equal spacing + Cross river channels
+    mapTitle = 'Крест Сэнгоку (4 игрока · 4 Стороны)';
+    const R = 94 + rng() * 10; // [94, 104]
+    const baseAngles = [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75];
+    const anchors = baseAngles.map((a) => rotPt(Math.cos(a) * R, Math.sin(a) * R));
+    const shuffledAnchors = shuffleInPlace(anchors, rng);
+    bases = shuffledAnchors.map((pos, idx) => ({ team: idx as PlayableTeamId, pos }));
+
+    const centerDryR = 26 + rng() * 5;
+    const outerDryR = 86 + rng() * 12;
+    const ampH = 3.5 + rng() * 4.0;
+    const freqH = 0.032 + rng() * 0.018;
+    const phaseH = (rng() - 0.5) * Math.PI * 2;
+    const ampV = 3.5 + rng() * 4.0;
+    const freqV = 0.032 + rng() * 0.018;
+    const phaseV = (rng() - 0.5) * Math.PI * 2;
+    const fordD = 50 + rng() * 14;
+
+    const meanderH = (x: number): number => Math.sin(x * freqH + phaseH) * ampH;
+    const dMeanderH = (x: number): number => ampH * freqH * Math.cos(x * freqH + phaseH);
+    const meanderV = (z: number): number => Math.sin(z * freqV + phaseV) * ampV;
+    const dMeanderV = (z: number): number => ampV * freqV * Math.cos(z * freqV + phaseV);
+
+    // 4 Fords: West (-fordD,0), North (0,-fordD), East (+fordD,0), South (0,+fordD)
+    const fordWest = makeFord(-fordD, meanderH(-fordD), -dMeanderH(-fordD), 1);
+    const fordEast = makeFord(fordD, meanderH(fordD), -dMeanderH(fordD), 1);
+    const fordNorth = makeFord(meanderV(-fordD), -fordD, 1, -dMeanderV(-fordD));
+    const fordSouth = makeFord(meanderV(fordD), fordD, 1, -dMeanderV(fordD));
+    fords = [fordWest, fordEast, fordNorth, fordSouth];
+
+    // anchors: 0=(+,+), 1=(-,+), 2=(-,-), 3=(+,-) in local coords
+    roads = [
+      [anchors[0]!, fordEast, anchors[3]!],
+      [anchors[3]!, fordNorth, anchors[2]!],
+      [anchors[2]!, fordWest, anchors[1]!],
+      [anchors[1]!, fordSouth, anchors[0]!],
+      [anchors[0]!, { x: 0, z: 0 }, anchors[2]!],
+      [anchors[1]!, { x: 0, z: 0 }, anchors[3]!],
     ];
 
-    return {
-      mapTitle: 'Тройное Кольцо (3 игрока · 3 Клана)',
-      bases,
-      fords,
-      roads,
-      questZones: {
-        samuraiHouse: { x: Math.cos(armAngles[2]!) * 98, z: Math.sin(armAngles[2]!) * 98 },
-        banditCamp: { x: Math.cos(armAngles[0]!) * 98, z: Math.sin(armAngles[0]!) * 98 },
-        edoiaCity: { x: Math.cos(armAngles[1]!) * 100, z: Math.sin(armAngles[1]!) * 100 },
-        shumonVillage: { x: 0, z: -2 }, // Rich disputed center steppe plateau!
-      },
-      riverDist: (x, z) => {
-        const r = Math.hypot(x, z);
-        if (r < 26) return 100; // Keep central plateau dry for Shumon & central clash!
-        let minD = 999;
-        for (const a of armAngles) {
-          const ax = Math.cos(a);
-          const az = Math.sin(a);
-          const proj = x * ax + z * az;
-          if (proj < 26) continue;
-          const perp = Math.abs(-x * az + z * ax - Math.sin(proj * 0.045 + riverPhase) * 5.0);
-          if (perp < minD) minD = perp;
+    localRiverDist = (lx, lz) => {
+      const absX = Math.abs(lx);
+      const absZ = Math.abs(lz);
+      const hClamped = clamp(absX, centerDryR, outerDryR) * Math.sign(lx || 1);
+      const dxOut = absX < centerDryR ? centerDryR - absX : absX > outerDryR ? absX - outerDryR : 0;
+      const dH = Math.hypot(dxOut, lz - meanderH(hClamped));
+
+      const vClamped = clamp(absZ, centerDryR, outerDryR) * Math.sign(lz || 1);
+      const dzOut = absZ < centerDryR ? centerDryR - absZ : absZ > outerDryR ? absZ - outerDryR : 0;
+      const dV = Math.hypot(lx - meanderV(vClamped), dzOut);
+
+      return Math.min(dH, dV);
+    };
+  } else {
+    // 5 PLAYERS — 72 deg equal spacing + Circular Moat River
+    mapTitle = 'Великое Кольцо Сёгуната (5 игроков)';
+    const R = 94 + rng() * 10; // [94, 104]
+    const moatR = R * 0.58 + (rng() - 0.5) * 4; // keeps R - moatR >= 35m
+    const waveAmp = 2.0 + rng() * 3.0;
+    const wavePhase = (rng() - 0.5) * Math.PI * 2;
+
+    const baseAngles = [0, 1, 2, 3, 4].map((i) => (i * Math.PI * 2) / 5);
+    const anchors = baseAngles.map((a) => rotPt(Math.cos(a) * R, Math.sin(a) * R));
+    const shuffledAnchors = shuffleInPlace(anchors, rng);
+    bases = shuffledAnchors.map((pos, idx) => ({ team: idx as PlayableTeamId, pos }));
+
+    for (let i = 0; i < 5; i++) {
+      const ang = baseAngles[i]!;
+      const rFord = moatR + Math.sin(ang * 5 + wavePhase) * waveAmp;
+      const ford = makeFord(Math.cos(ang) * rFord, Math.sin(ang) * rFord, -Math.cos(ang), -Math.sin(ang));
+      fords.push(ford);
+      roads.push([anchors[i]!, { x: ford.x, z: ford.z }, { x: 0, z: 0 }]);
+    }
+    for (let i = 0; i < 5; i++) {
+      roads.push([anchors[i]!, anchors[(i + 1) % 5]!]);
+    }
+
+    localRiverDist = (lx, lz) => {
+      const r = Math.hypot(lx, lz);
+      const wave = Math.sin(Math.atan2(lz, lx) * 5.0 + wavePhase) * waveAmp;
+      return Math.abs(r - (moatR + wave));
+    };
+  }
+
+  const riverDist = (x: number, z: number): number => {
+    const local = invRotPt(x, z);
+    return localRiverDist(local.x, local.z);
+  };
+
+  // Safe placement helper for quest zones, shrine, and contested resources
+  const isInsideSafeBounds = (x: number, z: number, margin = 26): boolean =>
+    Math.abs(x) <= MAP_HALF - margin && Math.abs(z) <= MAP_HALF - margin;
+
+  const minDistToBases = (x: number, z: number): number => {
+    let best = Infinity;
+    for (const b of bases) {
+      const d = dist2D(x, z, b.pos.x, b.pos.z);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  const minDistToFords = (x: number, z: number): number => {
+    let best = Infinity;
+    for (const f of fords) {
+      const d = dist2D(x, z, f.x, f.z);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  const minDistToList = (x: number, z: number, pts: Vec2[]): number => {
+    let best = Infinity;
+    for (const p of pts) {
+      const d = dist2D(x, z, p.x, p.z);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  const findSafeDrySpot = (
+    targetAngle: number,
+    minR: number,
+    maxR: number,
+    minBaseDist: number,
+    minRiverDist: number,
+    existingPts: Vec2[],
+    minOtherDist: number,
+    extraCheck?: (p: Vec2) => boolean,
+  ): Vec2 => {
+    const check = (p: Vec2, baseD: number, rivD: number, othD: number, fordD: number, useExtra: boolean): boolean => {
+      if (!isInsideSafeBounds(p.x, p.z, 26)) return false;
+      if (riverDist(p.x, p.z) < rivD) return false;
+      if (minDistToBases(p.x, p.z) < baseD) return false;
+      if (minDistToFords(p.x, p.z) < fordD) return false;
+      if (minDistToList(p.x, p.z, existingPts) < othD) return false;
+      if (useExtra && extraCheck && !extraCheck(p)) return false;
+      return true;
+    };
+
+    // Pass 1: Strict search near targetAngle with randomized jitter
+    for (let attempt = 0; attempt < 180; attempt++) {
+      const spread = attempt < 60 ? 0.55 : attempt < 120 ? 1.25 : Math.PI;
+      const a = targetAngle + (rng() * 2 - 1) * spread;
+      const r = minR + rng() * Math.max(1, maxR - minR);
+      const p = { x: Math.cos(a) * r, z: Math.sin(a) * r };
+      if (check(p, minBaseDist, minRiverDist, minOtherDist, 18, true)) {
+        return p;
+      }
+    }
+
+    // Pass 2: Systematic grid + polar relaxation
+    for (const [bScale, rScale, oScale, fScale, useExtra] of [
+      [1.0, 1.0, 0.85, 16, true],
+      [0.92, 0.9, 0.78, 15, false],
+      [0.82, 0.75, 0.65, 12, false],
+    ] as const) {
+      for (let step = 0; step < 200; step++) {
+        const a = targetAngle + (step / 200) * Math.PI * 2;
+        const r = minR + ((step * 37) % 100) * 0.01 * Math.max(1, maxR - minR);
+        const p = { x: Math.cos(a) * r, z: Math.sin(a) * r };
+        if (check(p, minBaseDist * bScale, minRiverDist * rScale, minOtherDist * oScale, fScale, useExtra)) {
+          return p;
         }
-        return minD;
-      },
-      goldSpots: armAngles.map((a) => ({ x: Math.cos(a) * 38, z: Math.sin(a) * 38 })),
-      stoneSpots: baseAngles.map((a) => ({ x: Math.cos(a) * 52, z: Math.sin(a) * 52 })),
-      berrySpots: armAngles.map((a) => ({ x: Math.cos(a) * 74, z: Math.sin(a) * 74 })),
-      shrineAnchor: { x: -19, z: 19 },
-    };
+      }
+    }
+
+    // Pass 3: Guaranteed full-map dry fallback scan
+    let bestPt: Vec2 = { x: 0, z: 0 };
+    let bestScore = -Infinity;
+    for (let gx = -114; gx <= 114; gx += 12) {
+      for (let gz = -114; gz <= 114; gz += 12) {
+        const rd = riverDist(gx, gz);
+        const bd = minDistToBases(gx, gz);
+        const od = minDistToList(gx, gz, existingPts);
+        const fd = minDistToFords(gx, gz);
+        const score = Math.min(rd, minRiverDist) * 2 + Math.min(bd, minBaseDist) + Math.min(od, minOtherDist) + Math.min(fd, 16);
+        if (score > bestScore && rd >= 11 && bd >= 28) {
+          bestScore = score;
+          bestPt = { x: gx, z: gz };
+        }
+      }
+    }
+    return bestPt;
+  };
+
+  // 3. Randomized, Balanced, Collision-Free Quest Zones
+  const b0 = bases.find((b) => b.team === 0)!.pos;
+  const ang0 = Math.atan2(b0.z, b0.x);
+  const placedQuests: Vec2[] = [];
+
+  // Samurai House prefers Player 0's side of the valley (dist to b0 in [38, 68])
+  const samSide = rng() < 0.5 ? 1 : -1;
+  const samTargetAng = ang0 + samSide * (0.45 + rng() * 0.45);
+  const samuraiHouse = findSafeDrySpot(
+    samTargetAng,
+    55,
+    120,
+    36,
+    17,
+    placedQuests,
+    38,
+    (p) => {
+      const d0 = dist2D(p.x, p.z, b0.x, b0.z);
+      return d0 >= 38 && d0 <= 68;
+    },
+  );
+  placedQuests.push(samuraiHouse);
+
+  // Remaining 3 quest zones distributed across distinct quadrants
+  const quadrantOffsets = shuffleInPlace([Math.PI * 0.55, Math.PI, -Math.PI * 0.55], rng);
+  const minRQuest = playerCount === 5 ? 20 : 42;
+  const maxRQuest = 118;
+
+  const banditCamp = findSafeDrySpot(
+    ang0 + quadrantOffsets[0]!,
+    minRQuest,
+    maxRQuest,
+    44,
+    17.5,
+    placedQuests,
+    38,
+  );
+  placedQuests.push(banditCamp);
+
+  const edoiaCity = findSafeDrySpot(
+    ang0 + quadrantOffsets[1]!,
+    minRQuest,
+    maxRQuest,
+    44,
+    18,
+    placedQuests,
+    38,
+  );
+  placedQuests.push(edoiaCity);
+
+  const shumonVillage = findSafeDrySpot(
+    ang0 + quadrantOffsets[2]!,
+    minRQuest,
+    maxRQuest,
+    44,
+    18,
+    placedQuests,
+    38,
+  );
+  placedQuests.push(shumonVillage);
+
+  const questZones: QuestZones = {
+    samuraiHouse,
+    banditCamp,
+    edoiaCity,
+    shumonVillage,
+  };
+
+  // Shrine anchor (on Treasure Island in Style 1, otherwise on a safe dry clearing)
+  let shrineAnchor: Vec2;
+  if (
+    preferredShrine &&
+    riverDist(preferredShrine.x, preferredShrine.z) >= 12 &&
+    minDistToList(preferredShrine.x, preferredShrine.z, placedQuests) >= 24
+  ) {
+    shrineAnchor = preferredShrine;
+  } else {
+    shrineAnchor = findSafeDrySpot(
+      ang0 + (rng() - 0.5) * Math.PI * 2,
+      20,
+      96,
+      32,
+      14,
+      placedQuests,
+      24,
+    );
   }
 
-  if (playerCount === 4) {
-    // 4 PLAYERS — "Крест Сэнгоку · 4 угла" (4 symmetrical corners + Cross river channels & 4 bridges!)
-    const bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = [
-      { team: 0, pos: { x: -95, z: 95 } },  // SW
-      { team: 1, pos: { x: 95, z: -95 } },  // NE
-      { team: 2, pos: { x: -95, z: -95 } }, // NW
-      { team: 3, pos: { x: 95, z: 95 } },   // SE
-    ];
+  // 4. Balanced Symmetric Contested Gold, Stone & Berry Spots
+  const goldSpots: Vec2[] = [];
+  const stoneSpots: Vec2[] = [];
+  const berrySpots: Vec2[] = [];
+  const allResSpots: Vec2[] = [...placedQuests, shrineAnchor];
 
-    const fords: FordInfo[] = [
-      { x: -55, z: 0, angle: 0 },               // West bridge (SW <-> NW)
-      { x: 55, z: 0, angle: 0 },                // East bridge (SE <-> NE)
-      { x: 0, z: -55, angle: Math.PI * 0.5 },   // North bridge (NW <-> NE)
-      { x: 0, z: 55, angle: Math.PI * 0.5 },    // South bridge (SW <-> SE)
-    ];
+  const isSpotSafeForResource = (p: Vec2, minResSpacing: number): boolean => {
+    if (!isInsideSafeBounds(p.x, p.z, 22)) return false;
+    if (riverDist(p.x, p.z) < 12.5) return false;
+    if (minDistToBases(p.x, p.z) < 32) return false;
+    if (minDistToFords(p.x, p.z) < 13) return false;
+    if (minDistToList(p.x, p.z, placedQuests) < 19) return false;
+    if (dist2D(p.x, p.z, shrineAnchor.x, shrineAnchor.z) < 11) return false;
+    if (minDistToList(p.x, p.z, allResSpots) < minResSpacing) return false;
+    return true;
+  };
 
-    const roads: Vec2[][] = [
-      [bases[0]!.pos, fords[0]!, bases[2]!.pos],
-      [bases[2]!.pos, fords[2]!, bases[1]!.pos],
-      [bases[1]!.pos, fords[1]!, bases[3]!.pos],
-      [bases[3]!.pos, fords[3]!, bases[0]!.pos],
-      [bases[0]!.pos, { x: 0, z: 0 }, bases[1]!.pos],
-      [bases[2]!.pos, { x: 0, z: 0 }, bases[3]!.pos],
-    ];
+  if (playerCount === 2) {
+    // Seed symmetric island mines first if present and safe
+    for (const ig of extraIslandGold) {
+      if (isSpotSafeForResource(ig, 11)) {
+        goldSpots.push(ig);
+        allResSpots.push(ig);
+      }
+    }
+    for (const is of extraIslandStone) {
+      if (isSpotSafeForResource(is, 11)) {
+        stoneSpots.push(is);
+        allResSpots.push(is);
+      }
+    }
 
-    return {
-      mapTitle: 'Крест Сэнгоку (4 игрока · 4 Стороны)',
-      bases,
-      fords,
-      roads,
-      questZones: {
-        samuraiHouse: { x: -24, z: 110 },
-        banditCamp: { x: 24, z: -110 },
-        edoiaCity: { x: -108, z: -22 },
-        shumonVillage: { x: 108, z: 22 },
-      },
-      riverDist: (x, z) => {
-        const r = Math.hypot(x, z);
-        if (r < 28) return 100; // Central dry gold citadel plateau!
-        const meanderX = Math.sin(x * 0.04 + riverPhase) * 4.5;
-        const meanderZ = Math.sin(z * 0.04 - riverPhase) * 4.5;
-        const dH = Math.abs(x) > 26 && Math.abs(x) < 90 ? Math.abs(z - meanderX) : 999;
-        const dV = Math.abs(z) > 26 && Math.abs(z) < 90 ? Math.abs(x - meanderZ) : 999;
-        return Math.min(dH, dV);
-      },
-      goldSpots: [
-        { x: -14, z: -14 },
-        { x: 14, z: 14 },
-        { x: -14, z: 14 },
-        { x: 14, z: -14 },
-      ],
-      stoneSpots: [
-        { x: -41, z: 41 },
-        { x: 41, z: -41 },
-        { x: -41, z: -41 },
-        { x: 41, z: 41 },
-      ],
-      berrySpots: [
-        { x: -60, z: 29 },
-        { x: 60, z: -29 },
-      ],
-      shrineAnchor: { x: 0, z: 0 },
+    const addSymmetricPairs = (target: Vec2[], pairCount: number, rMin: number, rMax: number, minSpacing: number): void => {
+      let added = 0;
+      for (let attempt = 0; attempt < 220 && added < pairCount; attempt++) {
+        const lx = (rng() * 2 - 1) * rMax;
+        const lz = (rng() * 2 - 1) * rMax;
+        const d = Math.hypot(lx, lz);
+        if (d < rMin || d > rMax) continue;
+        const pA = rotPt(lx, lz);
+        const pB = rotPt(-lx, -lz);
+        if (dist2D(pA.x, pA.z, pB.x, pB.z) < minSpacing) continue;
+        if (isSpotSafeForResource(pA, minSpacing) && isSpotSafeForResource(pB, minSpacing)) {
+          target.push(pA, pB);
+          allResSpots.push(pA, pB);
+          added++;
+        }
+      }
     };
-  }
 
-  // 5 PLAYERS — "Великое Кольцо Сёгуната · 5 Кланов" (Regular Pentagon + Circular Moat River with 5 Symmetric Bridges!)
-  const R = 106;
-  const bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = [];
-  const fords: FordInfo[] = [];
-  const roads: Vec2[][] = [];
-  for (let i = 0; i < 5; i++) {
-    const ang = Math.PI * 0.72 + (i * Math.PI * 2) / 5;
-    const pos = { x: Math.cos(ang) * R, z: Math.sin(ang) * R };
-    bases.push({ team: i as PlayableTeamId, pos });
-    // Symmetric Drum Bridge crossing circular river ring at radius 64m directly in front of each clan!
-    const fx = Math.cos(ang) * 64;
-    const fz = Math.sin(ang) * 64;
-    fords.push({
-      x: fx,
-      z: fz,
-      angle: Math.atan2(-Math.cos(ang), -Math.sin(ang)),
+    const neededGoldPairs = Math.max(1, 2 - Math.floor(goldSpots.length / 2));
+    const neededStonePairs = Math.max(1, 2 - Math.floor(stoneSpots.length / 2));
+    addSymmetricPairs(goldSpots, neededGoldPairs, 28, 86, 15);
+    addSymmetricPairs(stoneSpots, neededStonePairs, 30, 92, 15);
+    addSymmetricPairs(berrySpots, 1, 34, 88, 16);
+  } else {
+    // N-fold rotational symmetry around the map for 3-5P fairness
+    const baseLocalAngles = bases.map((b) => {
+      const l = invRotPt(b.pos.x, b.pos.z);
+      return Math.atan2(l.z, l.x);
     });
-    roads.push([pos, { x: fx, z: fz }, { x: 0, z: 0 }]);
-  }
-  // Ring road connecting neighbors
-  for (let i = 0; i < 5; i++) {
-    roads.push([bases[i]!.pos, bases[(i + 1) % 5]!.pos]);
+    // Sort base local angles consistently so rotational offsets stay symmetric
+    baseLocalAngles.sort((a, b) => a - b);
+
+    const addRotationalRing = (target: Vec2[], rMin: number, rMax: number, minSpacing: number): void => {
+      for (let attempt = 0; attempt < 180; attempt++) {
+        const r = rMin + rng() * (rMax - rMin);
+        const dAng = (rng() * 2 - 1) * Math.PI;
+        const ring = baseLocalAngles.map((a) => rotPt(Math.cos(a + dAng) * r, Math.sin(a + dAng) * r));
+        let ok = true;
+        for (let i = 0; i < ring.length; i++) {
+          const p = ring[i]!;
+          if (!isSpotSafeForResource(p, minSpacing)) {
+            ok = false;
+            break;
+          }
+          for (let j = i + 1; j < ring.length; j++) {
+            if (dist2D(p.x, p.z, ring[j]!.x, ring[j]!.z) < minSpacing) {
+              ok = false;
+              break;
+            }
+          }
+          if (!ok) break;
+        }
+        if (ok) {
+          for (const p of ring) {
+            target.push(p);
+            allResSpots.push(p);
+          }
+          return;
+        }
+      }
+    };
+
+    addRotationalRing(goldSpots, 24, 92, 14);
+    addRotationalRing(stoneSpots, 30, 88, 14);
+    addRotationalRing(berrySpots, 36, 94, 15);
   }
 
   return {
-    mapTitle: 'Великое Кольцо Сёгуната (5 игроков)',
+    mapTitle,
     bases,
     fords,
     roads,
-    questZones: {
-      samuraiHouse: { x: -28, z: 30 },   // Inner sanctuary south-west clearing
-      banditCamp: { x: 30, z: -30 },     // Inner sanctuary north-east grove
-      edoiaCity: { x: -30, z: -28 },     // Inner sanctuary north-west Temple of Sunmo
-      shumonVillage: { x: 28, z: 28 },   // Inner sanctuary south-east Steppe Camp
-    },
-    riverDist: (x, z) => {
-      const r = Math.hypot(x, z);
-      const wave = Math.sin(Math.atan2(z, x) * 5.0 + riverPhase) * 3.0;
-      return Math.abs(r - (64 + wave));
-    },
-    goldSpots: [0, 1, 2, 3, 4].map((i) => {
-      const a = Math.PI * 0.72 + ((i + 0.5) * Math.PI * 2) / 5;
-      return { x: Math.cos(a) * 88, z: Math.sin(a) * 88 };
-    }),
-    stoneSpots: [0, 1, 2, 3, 4].map((i) => {
-      const a = Math.PI * 0.72 + ((i + 0.5) * Math.PI * 2) / 5;
-      return { x: Math.cos(a) * 42, z: Math.sin(a) * 42 };
-    }),
-    berrySpots: [
-      { x: 0, z: -45 },
-      { x: 0, z: 45 },
-    ],
-    shrineAnchor: { x: 0, z: 0 },
+    questZones,
+    riverDist,
+    goldSpots,
+    stoneSpots,
+    berrySpots,
+    shrineAnchor,
   };
 }
 
@@ -506,8 +941,7 @@ export function generateMap(
   const noiseMed = createValueNoise2D(rng, 40);
   const noiseFine = createValueNoise2D(rng, 80);
 
-  const riverPhase = (rng() - 0.5) * 1.4;
-  const topo = buildTopology(playerCount, riverPhase);
+  const topo = buildTopology(playerCount, rng);
   const playerBases: Partial<Record<PlayableTeamId, Vec2>> = {};
   for (const b of topo.bases) {
     playerBases[b.team] = b.pos;
@@ -537,6 +971,20 @@ export function generateMap(
   });
 
   const fordAxes = fords.map((f) => ({ rx: Math.sin(f.angle), rz: Math.cos(f.angle) }));
+  const isInFordCorridor = (x: number, z: number): boolean => {
+    for (let i = 0; i < fords.length; i++) {
+      const f = fords[i]!;
+      const ax = fordAxes[i]!;
+      const dx = x - f.x;
+      const dz = z - f.z;
+      const alongRoad = dx * ax.rx + dz * ax.rz;
+      const alongRiver = -dx * ax.rz + dz * ax.rx;
+      if (Math.abs(alongRoad) <= 13.0 && Math.abs(alongRiver) <= 5.8) {
+        return true;
+      }
+    }
+    return false;
+  };
   const computeFordMask = (x: number, z: number): number => {
     let best = 0;
     for (let i = 0; i < fords.length; i++) {
@@ -546,7 +994,7 @@ export function generateMap(
       const dz = z - f.z;
       const alongRoad = dx * ax.rx + dz * ax.rz;
       const alongRiver = -dx * ax.rz + dz * ax.rx;
-      const g = Math.exp(-((alongRoad / 12.5) ** 2) - ((alongRiver / 8.0) ** 2));
+      const g = Math.exp(-((alongRoad / 13.5) ** 2) - ((alongRiver / 8.8) ** 2));
       const m = smoothstep(0.14, 0.62, g);
       if (m > best) best = m;
     }
@@ -594,7 +1042,7 @@ export function generateMap(
       if (riverT > 0.001) {
         const bedDepth = -1.65 + n3 * 0.12;
         const riverH = lerp(h, bedDepth, riverT);
-        const fordTargetH = -0.05 + n3 * 0.02;
+        const fordTargetH = -0.04 + n3 * 0.02;
         h = lerp(riverH, Math.max(fordTargetH, riverH), fordMask);
       }
 
@@ -670,7 +1118,7 @@ export function generateMap(
 
       const inBounds = cx >= 1 && cx < gridSize - 1 && cz >= 1 && cz < gridSize - 1;
       const fordMask = computeFordMask(x, z);
-      const isCrossingCell = fordMask > 0.25 && normal.y >= 0.72;
+      const isCrossingCell = (fordMask > 0.2 || isInFordCorridor(x, z)) && normal.y >= 0.68;
       const walkable = inBounds && ((h >= -0.22 && normal.y >= 0.72) || isCrossingCell);
       walkableStatic[idx] = walkable ? 1 : 0;
 
@@ -719,9 +1167,9 @@ export function generateMap(
   const initialAnimals: InitialAnimalSpawn[] = [];
 
   const isTerrainValidForSpawn = (x: number, z: number, minHeight = 0.28, minNormalY = 0.84): boolean => {
-    if (Math.abs(x) > MAP_HALF - 6 || Math.abs(z) > MAP_HALF - 6) return false;
+    if (Math.abs(x) > MAP_HALF - 8 || Math.abs(z) > MAP_HALF - 8) return false;
     const h = sampleHeight(x, z);
-    if (h < minHeight) return false;
+    if (h < minHeight || h < waterLevel) return false;
     const n = sampleNormal(x, z);
     if (n.y < minNormalY) return false;
     const { cx, cz } = worldToCell(x, z);
@@ -788,6 +1236,53 @@ export function generateMap(
     return false;
   };
 
+  // Pick randomized biome flavor & relative eco layout angles once per seed (equal fairness for all players)
+  const biomeFlavor = Math.floor(rng() * 3); // 0: Sakura/Bamboo, 1: Autumn Maple/Pine, 2: Balanced Mixed
+  const ecoGoldRel = (rng() < 0.5 ? 1 : -1) * (1.1 + rng() * 0.85);
+  const ecoStoneRel = ecoGoldRel + (rng() < 0.5 ? 1 : -1) * (1.85 + rng() * 0.75);
+  const ecoBerrySide = rng() < 0.5 ? 1 : -1;
+  const ecoBerryRel = ecoBerrySide * (0.55 + rng() * 0.55);
+  const ecoDeerRel = -ecoBerrySide * (0.55 + rng() * 0.65);
+  const ecoGrove1Rel = Math.PI - 0.55 + (rng() - 0.5) * 0.45;
+  const ecoGrove2Rel = Math.PI + 0.55 + (rng() - 0.5) * 0.45;
+
+  const findBaseEcoSpot = (
+    bp: Vec2,
+    targetWorldAngle: number,
+    targetDist: number,
+    minTcDist: number,
+    minResClearance: number,
+  ): Vec2 | null => {
+    const angleDeltas = [0, 0.25, -0.25, 0.5, -0.5, 0.8, -0.8, 1.15, -1.15, 1.6, -1.6, 2.2, -2.2, Math.PI];
+    for (const rOff of [0, 2.0, -1.5, 4.0, 6.0]) {
+      const r = Math.max(minTcDist, targetDist + rOff);
+      for (const da of angleDeltas) {
+        const a = targetWorldAngle + da;
+        const px = bp.x + Math.sin(a) * r;
+        const pz = bp.z + Math.cos(a) * r;
+        if (dist2D(px, pz, bp.x, bp.z) < minTcDist) continue;
+        if (topo.riverDist(px, pz) < 11.0) continue;
+        if (isOnRoadOrFord(px, pz, 4.6)) continue;
+        if (isNearExisting(px, pz, minResClearance)) continue;
+        if (isTerrainValidForSpawn(px, pz, 0.28, 0.82)) {
+          return { x: px, z: pz };
+        }
+      }
+    }
+    // Last-resort ring scan around base
+    for (let r = minTcDist; r <= 24; r += 2) {
+      for (let s = 0; s < 24; s++) {
+        const a = (s / 24) * Math.PI * 2;
+        const px = bp.x + Math.sin(a) * r;
+        const pz = bp.z + Math.cos(a) * r;
+        if (topo.riverDist(px, pz) >= 10.5 && !isNearExisting(px, pz, 3.2) && isTerrainValidForSpawn(px, pz, 0.25, 0.8)) {
+          return { x: px, z: pz };
+        }
+      }
+    }
+    return null;
+  };
+
   // 3. Spawn 100% BALANCED Starting Bases, Units & Starting Resources for EVERY Playable Clan (2-5 players!)
   const toriiSpots: ToriiSpot[] = [];
   const groveCenters: GroveSpec[] = [];
@@ -818,27 +1313,31 @@ export function generateMap(
       { f: 3.2, r: 5.2, role: 'forage' },
     ];
     for (const vo of villOffsets) {
+      const vx = bp.x + fwdX * vo.f + rightX * vo.r;
+      const vz = bp.z + fwdZ * vo.f + rightZ * vo.r;
+      const safeV = findValidSpotNear(vx, vz, 0.2, 4) ?? { x: bp.x + 4, z: bp.z + 4 };
       initialUnits.push({
         kind: 'villager',
         team,
-        x: bp.x + fwdX * vo.f + rightX * vo.r,
-        z: bp.z + fwdZ * vo.f + rightZ * vo.r,
+        x: safeV.x,
+        z: safeV.z,
         rotation: toCenterAngle,
         autoRole: vo.role,
       });
     }
+    const scoutSpot = findValidSpotNear(bp.x + fwdX * 7.8, bp.z + fwdZ * 7.8, 0.2, 4) ?? { x: bp.x + fwdX * 6, z: bp.z + fwdZ * 6 };
     initialUnits.push({
       kind: 'samurai',
       team,
-      x: bp.x + fwdX * 7.8,
-      z: bp.z + fwdZ * 7.8,
+      x: scoutSpot.x,
+      z: scoutSpot.z,
       rotation: toCenterAngle,
       autoRole: 'patrol',
       patrolTarget: { x: bp.x + fwdX * 16, z: bp.z + fwdZ * 16 },
     });
 
-    // Balanced mirrored starting Gold Mine (16m left-flank)
-    const gPos = findValidSpotNear(bp.x - rightX * 15.5 + fwdX * 5, bp.z - rightZ * 15.5 + fwdZ * 5, 0.3, 6);
+    // Balanced randomized-angle starting Gold Mine (900 gold, >= 16m from TC)
+    const gPos = findBaseEcoSpot(bp, toCenterAngle + ecoGoldRel, 16.5, 16.0, 4.2);
     if (gPos) {
       initialResources.push({
         kind: 'gold_mine',
@@ -850,8 +1349,8 @@ export function generateMap(
       });
     }
 
-    // Balanced mirrored starting Stone Mine (16m right-rear)
-    const sPos = findValidSpotNear(bp.x + rightX * 15.5 - fwdX * 5, bp.z + rightZ * 15.5 - fwdZ * 5, 0.3, 6);
+    // Balanced randomized-angle starting Stone Mine (650 stone, >= 16m from TC)
+    const sPos = findBaseEcoSpot(bp, toCenterAngle + ecoStoneRel, 17.0, 16.0, 4.2);
     if (sPos) {
       initialResources.push({
         kind: 'stone_mine',
@@ -863,8 +1362,8 @@ export function generateMap(
       });
     }
 
-    // Balanced starting Berry Bush patch (4 bushes on forward-right)
-    const berryCenter = findValidSpotNear(bp.x + fwdX * 11 + rightX * 9.5, bp.z + fwdZ * 11 + rightZ * 9.5, 0.25, 5);
+    // Balanced randomized-angle starting Berry Bush patch (4 bushes, 140 food each)
+    const berryCenter = findBaseEcoSpot(bp, toCenterAngle + ecoBerryRel, 16.5, 15.0, 4.0);
     if (berryCenter) {
       for (const off of [
         { x: -1.6, z: -1.4 },
@@ -874,7 +1373,7 @@ export function generateMap(
       ]) {
         const bx = berryCenter.x + off.x;
         const bz = berryCenter.z + off.z;
-        if (isTerrainValidForSpawn(bx, bz, 0.2)) {
+        if (isTerrainValidForSpawn(bx, bz, 0.2) && topo.riverDist(bx, bz) >= 10.5) {
           initialResources.push({
             kind: 'berry_bush',
             x: bx,
@@ -887,8 +1386,8 @@ export function generateMap(
       }
     }
 
-    // Balanced starting Deer herd (3 deer) near each clan
-    const deerC = findValidSpotNear(bp.x + fwdX * 16 - rightX * 12, bp.z + fwdZ * 16 - rightZ * 12, 0.25, 6);
+    // Balanced randomized-angle starting Deer herd (3 deer) near each clan
+    const deerC = findBaseEcoSpot(bp, toCenterAngle + ecoDeerRel, 19.5, 16.0, 3.5);
     if (deerC) {
       for (let d = 0; d < 3; d++) {
         const da = (d / 3) * Math.PI * 2;
@@ -900,41 +1399,47 @@ export function generateMap(
       }
     }
 
-    // Dedicated starting Sakura & Bamboo woodlines behind/beside every base
+    // Dedicated starting Sakura & Bamboo woodlines at randomized angles behind/beside every base
+    const g1Ang = toCenterAngle + ecoGrove1Rel;
+    const g2Ang = toCenterAngle + ecoGrove2Rel;
+    const baseGroveW1: [number, number, number, number] =
+      biomeFlavor === 1 ? [0.25, 0.25, 0.4, 0.1] : [0.45, 0.45, 0.1, 0.0];
+    const baseGroveW2: [number, number, number, number] =
+      biomeFlavor === 1 ? [0.2, 0.2, 0.45, 0.15] : [0.4, 0.35, 0.25, 0.0];
     groveCenters.push(
       {
-        x: bp.x - fwdX * 16 - rightX * 12,
-        z: bp.z - fwdZ * 16 - rightZ * 12,
+        x: bp.x + Math.sin(g1Ang) * 20,
+        z: bp.z + Math.cos(g1Ang) * 20,
         radius: 10,
         count: 16,
-        weights: [0.45, 0.45, 0.1, 0.0],
+        weights: baseGroveW1,
       },
       {
-        x: bp.x - fwdX * 15 + rightX * 14,
-        z: bp.z - fwdZ * 15 + rightZ * 14,
+        x: bp.x + Math.sin(g2Ang) * 20,
+        z: bp.z + Math.cos(g2Ang) * 20,
         radius: 10,
         count: 14,
-        weights: [0.4, 0.35, 0.25, 0.0],
+        weights: baseGroveW2,
       },
     );
 
     // Scenic Vermilion Torii gate framing approach to every clan's village!
     const tPos = findValidSpotNear(bp.x + fwdX * 13.5, bp.z + fwdZ * 13.5, 0.32, 4);
-    if (tPos) {
+    if (tPos && topo.riverDist(tPos.x, tPos.z) >= 10) {
       toriiSpots.push({ x: tPos.x, z: tPos.z, angle: toCenterAngle });
     }
   }
 
   // Extra Torii at sacred Amaterasu shrine spot
   const shrineSpot = findValidSpotNear(topo.shrineAnchor.x, topo.shrineAnchor.z, 0.3, 6);
-  if (shrineSpot) {
-    toriiSpots.push({ x: shrineSpot.x, z: shrineSpot.z, angle: 0.55 });
+  if (shrineSpot && topo.riverDist(shrineSpot.x, shrineSpot.z) >= 10) {
+    toriiSpots.push({ x: shrineSpot.x, z: shrineSpot.z, angle: rng() * Math.PI * 2 });
   }
 
   // 4. Contested Neutral Gold, Stone & Berry Patches
   for (const gs of topo.goldSpots) {
     const spot = findValidSpotNear(gs.x, gs.z, 0.3, 7);
-    if (spot && !isNearExisting(spot.x, spot.z, 5.0)) {
+    if (spot && topo.riverDist(spot.x, spot.z) >= 10.5 && !isNearExisting(spot.x, spot.z, 5.0)) {
       initialResources.push({
         kind: 'gold_mine',
         x: spot.x,
@@ -947,7 +1452,7 @@ export function generateMap(
   }
   for (const ss of topo.stoneSpots) {
     const spot = findValidSpotNear(ss.x, ss.z, 0.3, 7);
-    if (spot && !isNearExisting(spot.x, spot.z, 5.0)) {
+    if (spot && topo.riverDist(spot.x, spot.z) >= 10.5 && !isNearExisting(spot.x, spot.z, 5.0)) {
       initialResources.push({
         kind: 'stone_mine',
         x: spot.x,
@@ -960,7 +1465,7 @@ export function generateMap(
   }
   for (const bc of topo.berrySpots) {
     const center = findValidSpotNear(bc.x, bc.z, 0.28, 5);
-    if (center) {
+    if (center && topo.riverDist(center.x, center.z) >= 10.5) {
       for (const off of [
         { x: -1.5, z: -1.4 },
         { x: 1.5, z: -1.2 },
@@ -969,7 +1474,7 @@ export function generateMap(
       ]) {
         const bx = center.x + off.x;
         const bz = center.z + off.z;
-        if (isTerrainValidForSpawn(bx, bz, 0.2) && !isNearExisting(bx, bz, 1.8)) {
+        if (isTerrainValidForSpawn(bx, bz, 0.2) && topo.riverDist(bx, bz) >= 10.0 && !isNearExisting(bx, bz, 1.8)) {
           initialResources.push({
             kind: 'berry_bush',
             x: bx,
@@ -1016,49 +1521,42 @@ export function generateMap(
     return true;
   };
 
-  const ruralCandidateAnchors: Vec2[] = [
-    { x: -112, z: 32 },
-    { x: 112, z: -32 },
-    { x: -34, z: -112 },
-    { x: 34, z: 112 },
-    { x: -114, z: -48 },
-    { x: 114, z: 48 },
-    { x: 48, z: 114 },
-    { x: -48, z: -114 },
-    { x: -64, z: 54 },
-    { x: 64, z: -54 },
-    { x: -58, z: -56 },
-    { x: 58, z: 56 },
-    { x: -110, z: 108 },
-    { x: 110, z: -108 },
-    { x: -108, z: -110 },
-    { x: 108, z: 110 },
-    { x: -16, z: 74 },
-    { x: 16, z: -74 },
-    { x: -78, z: -6 },
-    { x: 78, z: 6 },
-    { x: -6, z: -78 },
-    { x: 6, z: 78 },
-  ];
+  // Generate randomized & rotated rural candidate anchors across the 300x300m valley
+  const ruralCandidateAnchors: Vec2[] = [];
+  const ruralRot = rng() * Math.PI * 2;
+  for (const rRing of [54, 82, 108]) {
+    const sectors = 10;
+    for (let s = 0; s < sectors; s++) {
+      const ang = ruralRot + (s / sectors) * Math.PI * 2 + (rng() - 0.5) * 0.4;
+      const rad = rRing + (rng() - 0.5) * 14;
+      const rx = clamp(Math.cos(ang) * rad, -MAP_HALF + 32, MAP_HALF - 32);
+      const rz = clamp(Math.sin(ang) * rad, -MAP_HALF + 32, MAP_HALF - 32);
+      ruralCandidateAnchors.push({ x: rx, z: rz });
+    }
+  }
+  shuffleInPlace(ruralCandidateAnchors, rng);
 
-  // Deterministic site plan: 5 Homesteads + 4 Isolated Cottages = 9 rural sites
+  // Deterministic randomized site plan: 5 Homesteads + 4 Isolated Cottages = 9 rural sites
   const siteTemplates: Array<{
     kind: 'homestead' | 'cottage';
     name: string;
     farmCount: number;
     hasMill: boolean;
     peasantCount: number;
-  }> = [
-    { kind: 'homestead', name: 'Хутор Тихой Реки', farmCount: 2, hasMill: true, peasantCount: 3 },
-    { kind: 'cottage', name: 'Лесная хижина Сакуры', farmCount: 0, hasMill: false, peasantCount: 2 },
-    { kind: 'homestead', name: 'Рисовая усадьба Долины', farmCount: 2, hasMill: false, peasantCount: 2 },
-    { kind: 'cottage', name: 'Уединённый домик у рощи', farmCount: 0, hasMill: false, peasantCount: 1 },
-    { kind: 'homestead', name: 'Дальнее хозяйство с амбаром', farmCount: 2, hasMill: true, peasantCount: 3 },
-    { kind: 'cottage', name: 'Хижина на тропе бамбука', farmCount: 0, hasMill: false, peasantCount: 2 },
-    { kind: 'homestead', name: 'Южная пашня крестьян', farmCount: 1, hasMill: false, peasantCount: 2 },
-    { kind: 'cottage', name: 'Скромный кров у холмов', farmCount: 0, hasMill: false, peasantCount: 1 },
-    { kind: 'homestead', name: 'Северное подворье долины', farmCount: 1, hasMill: false, peasantCount: 2 },
-  ];
+  }> = shuffleInPlace(
+    [
+      { kind: 'homestead', name: 'Хутор Тихой Реки', farmCount: 2, hasMill: true, peasantCount: 3 },
+      { kind: 'cottage', name: 'Лесная хижина Сакуры', farmCount: 0, hasMill: false, peasantCount: 2 },
+      { kind: 'homestead', name: 'Рисовая усадьба Долины', farmCount: 2, hasMill: false, peasantCount: 2 },
+      { kind: 'cottage', name: 'Уединённый домик у рощи', farmCount: 0, hasMill: false, peasantCount: 1 },
+      { kind: 'homestead', name: 'Дальнее хозяйство с амбаром', farmCount: 2, hasMill: true, peasantCount: 3 },
+      { kind: 'cottage', name: 'Хижина на тропе бамбука', farmCount: 0, hasMill: false, peasantCount: 2 },
+      { kind: 'homestead', name: 'Южная пашня крестьян', farmCount: 1, hasMill: false, peasantCount: 2 },
+      { kind: 'cottage', name: 'Скромный кров у холмов', farmCount: 0, hasMill: false, peasantCount: 1 },
+      { kind: 'homestead', name: 'Северное подворье долины', farmCount: 1, hasMill: false, peasantCount: 2 },
+    ],
+    rng,
+  );
 
   const findRuralSiteCenter = (kind: 'homestead' | 'cottage', startIdx: number): Vec2 | null => {
     const checkRad = kind === 'homestead' ? 6.2 : 3.2;
@@ -1107,14 +1605,14 @@ export function generateMap(
       for (const fo of farmOffsets) {
         const fx = center.x + fwdX * fo.f + rightX * fo.r;
         const fz = center.z + fwdZ * fo.f + rightZ * fo.r;
-        if (isTerrainValidForSpawn(fx, fz, 0.3, 0.82)) {
+        if (isTerrainValidForSpawn(fx, fz, 0.3, 0.82) && topo.riverDist(fx, fz) >= 10.5) {
           buildings.push({ kind: 'farm', x: fx, z: fz, rotation: rot });
         }
       }
       if (tpl.hasMill) {
         const mx = center.x - rightX * 5.6 - fwdX * 0.8;
         const mz = center.z - rightZ * 5.6 - fwdZ * 0.8;
-        if (isTerrainValidForSpawn(mx, mz, 0.3, 0.84)) {
+        if (isTerrainValidForSpawn(mx, mz, 0.3, 0.84) && topo.riverDist(mx, mz) >= 10.5) {
           buildings.push({ kind: 'mill', x: mx, z: mz, rotation: rot + Math.PI * 0.5 });
         }
       }
@@ -1126,7 +1624,7 @@ export function generateMap(
       const pRad = tpl.kind === 'homestead' ? 3.2 + (p % 2) * 1.1 : 2.9 + p * 0.7;
       const px = center.x + Math.cos(pAng) * pRad;
       const pz = center.z + Math.sin(pAng) * pRad;
-      const validP = findValidSpotNear(px, pz, 0.32, 3.5) ?? { x: center.x + 2.4, z: center.z + 2.4 };
+      const validP = findValidSpotNear(px, pz, 0.32, 3.5) ?? { x: center.x, z: center.z };
       peasantSpawns.push({ x: validP.x, z: validP.z, rotation: pAng + Math.PI });
     }
 
@@ -1140,19 +1638,56 @@ export function generateMap(
     });
   }
 
-  // 5. Scenic Forest Groves across the enlarged 300x300m Shinshu Valley
-  groveCenters.push(
-    { x: -29, z: 38, radius: 13, count: 18, weights: [0.55, 0.45, 0.0, 0.0] },
-    { x: 29, z: -38, radius: 13, count: 18, weights: [0.55, 0.45, 0.0, 0.0] },
-    { x: -114, z: 30, radius: 16, count: 24, weights: [0.15, 0.35, 0.35, 0.15] },
-    { x: 114, z: -30, radius: 16, count: 24, weights: [0.15, 0.35, 0.35, 0.15] },
-    { x: -30, z: -116, radius: 15, count: 22, weights: [0.2, 0.3, 0.35, 0.15] },
-    { x: 30, z: 116, radius: 15, count: 22, weights: [0.2, 0.3, 0.35, 0.15] },
-    { x: -116, z: 116, radius: 16, count: 24, weights: [0.05, 0.1, 0.35, 0.5] },
-    { x: 116, z: -116, radius: 16, count: 24, weights: [0.05, 0.1, 0.35, 0.5] },
-    { x: -116, z: -116, radius: 16, count: 22, weights: [0.05, 0.15, 0.35, 0.45] },
-    { x: 116, z: 116, radius: 16, count: 22, weights: [0.05, 0.15, 0.35, 0.45] },
-  );
+  // 5. Scenic Randomized Forest Groves across the enlarged 300x300m Shinshu Valley
+  const flavorWeights: [number, number, number, number][] =
+    biomeFlavor === 0
+      ? [
+          [0.55, 0.35, 0.08, 0.02],
+          [0.35, 0.45, 0.12, 0.08],
+          [0.45, 0.25, 0.2, 0.1],
+        ]
+      : biomeFlavor === 1
+        ? [
+            [0.08, 0.12, 0.48, 0.32],
+            [0.05, 0.15, 0.35, 0.45],
+            [0.18, 0.17, 0.45, 0.2],
+          ]
+        : [
+            [0.45, 0.4, 0.1, 0.05],
+            [0.15, 0.3, 0.35, 0.2],
+            [0.1, 0.15, 0.35, 0.4],
+          ];
+
+  let outerGrovesPlaced = 0;
+  for (let attempt = 0; attempt < 90 && outerGrovesPlaced < 10; attempt++) {
+    const gAng = rng() * Math.PI * 2;
+    const gDist = 34 + rng() * 94;
+    const gx = Math.cos(gAng) * gDist;
+    const gz = Math.sin(gAng) * gDist;
+    if (Math.abs(gx) > MAP_HALF - 18 || Math.abs(gz) > MAP_HALF - 18) continue;
+    if (topo.riverDist(gx, gz) < 11.5) continue;
+    if (isTooCloseToSettlement(gx, gz, 24, 18)) continue;
+    if (isOnRoadOrFord(gx, gz, 6.0)) continue;
+    if (!isTerrainValidForSpawn(gx, gz, 0.32, 0.82)) continue;
+
+    let tooCloseGrove = false;
+    for (const prev of groveCenters) {
+      if (dist2D(gx, gz, prev.x, prev.z) < 24) {
+        tooCloseGrove = true;
+        break;
+      }
+    }
+    if (tooCloseGrove) continue;
+
+    groveCenters.push({
+      x: gx,
+      z: gz,
+      radius: 12 + rng() * 5,
+      count: 18 + Math.floor(rng() * 8),
+      weights: flavorWeights[outerGrovesPlaced % flavorWeights.length]!,
+    });
+    outerGrovesPlaced++;
+  }
 
   // Tuck small bamboo/sakura groves right beside isolated cottages
   for (const ps of peasantSettlements) {
@@ -1164,6 +1699,7 @@ export function generateMap(
       const tz = ps.center.z + Math.sin(ang) * dist;
       if (isOnRoadOrFord(tx, tz, 4.2)) continue;
       if (!isTerrainValidForSpawn(tx, tz, 0.3, 0.85)) continue;
+      if (topo.riverDist(tx, tz) < 10.5) continue;
       if (isNearExisting(tx, tz, 2.5)) continue;
       initialResources.push({
         kind: t % 2 === 0 ? 'tree_sakura' : 'tree_bamboo',
@@ -1190,6 +1726,7 @@ export function generateMap(
       if (isTooCloseToSettlement(tx, tz, 14.5, 12.5)) continue;
       if (isOnRoadOrFord(tx, tz, 4.4)) continue;
       if (!isTerrainValidForSpawn(tx, tz, 0.3, 0.85)) continue;
+      if (topo.riverDist(tx, tz) < 10.5) continue;
       if (isNearExisting(tx, tz, 2.5)) continue;
 
       initialResources.push({
@@ -1207,13 +1744,14 @@ export function generateMap(
 
   // Fallback fill to ~360 trees proportional to enlarged 300x300m valley
   let fallbackAttempts = 0;
-  while (treeCount < 360 && fallbackAttempts < 1200) {
+  while (treeCount < 360 && fallbackAttempts < 1400) {
     fallbackAttempts++;
-    const tx = (rng() * 2 - 1) * (MAP_HALF - 8);
-    const tz = (rng() * 2 - 1) * (MAP_HALF - 8);
+    const tx = (rng() * 2 - 1) * (MAP_HALF - 10);
+    const tz = (rng() * 2 - 1) * (MAP_HALF - 10);
     if (isTooCloseToSettlement(tx, tz, 16, 14)) continue;
     if (isOnRoadOrFord(tx, tz, 5.2)) continue;
     if (!isTerrainValidForSpawn(tx, tz, 0.4, 0.85)) continue;
+    if (topo.riverDist(tx, tz) < 10.5) continue;
     if (isNearExisting(tx, tz, 3.0)) continue;
 
     const h = sampleHeight(tx, tz);
@@ -1230,35 +1768,44 @@ export function generateMap(
     treeCount++;
   }
 
-  // Kitsune Fox groups + Sacred White Wolf Amaterasu
-  for (const fc of [
-    { x: -68, z: -31 },
-    { x: 68, z: 31 },
-  ]) {
-    const center = findValidSpotNear(fc.x, fc.z, 0.25, 4);
+  // Kitsune Fox groups (2 randomized dry clearings) + Sacred White Wolf Amaterasu
+  let foxGroupsPlaced = 0;
+  for (let attempt = 0; attempt < 60 && foxGroupsPlaced < 2; attempt++) {
+    const fAng = rng() * Math.PI * 2;
+    const fRad = 40 + rng() * 62;
+    const fx0 = Math.cos(fAng) * fRad;
+    const fz0 = Math.sin(fAng) * fRad;
+    if (topo.riverDist(fx0, fz0) < 12) continue;
+    if (isTooCloseToSettlement(fx0, fz0, 26, 18)) continue;
+    const center = findValidSpotNear(fx0, fz0, 0.28, 4);
     if (!center) continue;
+    let groupAdded = 0;
     for (let i = 0; i < 3; i++) {
       const a = (i / 3) * Math.PI * 2 + 0.5;
       const fx = center.x + Math.cos(a) * 2.8;
       const fz = center.z + Math.sin(a) * 2.8;
       if (isTerrainValidForSpawn(fx, fz, 0.25, 0.82)) {
         initialAnimals.push({ kind: 'fox', team: null, x: fx, z: fz, rotation: rng() * Math.PI * 2 });
+        groupAdded++;
       }
     }
+    if (groupAdded > 0) foxGroupsPlaced++;
   }
 
-  const wolfSpot = findValidSpotNear(topo.shrineAnchor.x + 2.5, topo.shrineAnchor.z + 2.5, 0.28, 5) ?? {
-    x: topo.shrineAnchor.x + 2.5,
-    z: topo.shrineAnchor.z + 2.5,
-  };
-  initialAnimals.push({
-    kind: 'amaterasu_wolf',
-    team: null,
-    x: wolfSpot.x,
-    z: wolfSpot.z,
-    rotation: 0.55,
-    isSacred: true,
-  });
+  const wolfSpot =
+    findValidSpotNear(topo.shrineAnchor.x + 2.5, topo.shrineAnchor.z + 2.5, 0.28, 6) ??
+    findValidSpotNear(topo.shrineAnchor.x, topo.shrineAnchor.z, 0.25, 8) ??
+    topo.shrineAnchor;
+  if (!isWater(wolfSpot.x, wolfSpot.z)) {
+    initialAnimals.push({
+      kind: 'amaterasu_wolf',
+      team: null,
+      x: wolfSpot.x,
+      z: wolfSpot.z,
+      rotation: 0.55,
+      isSacred: true,
+    });
+  }
 
   return {
     seed,

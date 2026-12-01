@@ -2444,12 +2444,12 @@ export class HudController {
       return `${bStats.name} (строится)`;
     }
 
-    // Market trading deck
+    // Market trading deck (rows 1-2: Sell & Buy) + Market Era II-IV upgrades (row 3!)
     if (b.kind === 'market') {
-      const goods: Array<{ kind: 'wood' | 'food' | 'stone'; name: string; glyph: string }> = [
-        { kind: 'wood', name: 'Дерево', glyph: '🎋' },
-        { kind: 'food', name: 'Рис', glyph: '🍚' },
-        { kind: 'stone', name: 'Камень', glyph: '🪨' },
+      const goods: Array<{ kind: 'wood' | 'food' | 'stone'; name: string; glyph: string; iconPath: string }> = [
+        { kind: 'wood', name: 'Дерево', glyph: '🎋', iconPath: 'icons/tech_bamboo_forestry.png' },
+        { kind: 'food', name: 'Рис', glyph: '🍚', iconPath: 'icons/tech_rice_harvest.png' },
+        { kind: 'stone', name: 'Камень', glyph: '🪨', iconPath: 'icons/tech_stone_base.png' },
       ];
       for (let i = 0; i < goods.length; i++) {
         const g = goods[i];
@@ -2460,6 +2460,7 @@ export class HudController {
           title: `Продать ${g.name} (100)`,
           desc: `Продать 100 ед. ресурса «${RESOURCE_LABELS[g.kind]}» за золото по курсу рынка Итиба.`,
           hotkey: HOTKEYS[i] ?? '',
+          iconPath: g.iconPath,
           glyph: `💰${g.glyph}`,
           shortLabel: `−${RESOURCE_LABELS[g.kind].slice(0, 4)}`,
           disabled: !canSell,
@@ -2472,16 +2473,16 @@ export class HudController {
           title: `Купить ${g.name} (100)`,
           desc: `Купить 100 ед. ресурса «${RESOURCE_LABELS[g.kind]}» за золото по курсу рынка Итиба.`,
           hotkey: HOTKEYS[4 + i] ?? '',
+          iconPath: 'icons/tech_market_koban.png',
           glyph: `${g.glyph}⬆`,
           shortLabel: `+${RESOURCE_LABELS[g.kind].slice(0, 4)}`,
           disabled: !canBuy,
           onTrigger: () => this.callbacks.onMarketTrade('buy', g.kind),
         };
       }
-      return bStats.name;
     }
 
-    let cursor = 0;
+    let cursor = b.kind === 'market' ? 8 : 0;
     const isTraining = this.currentMode === 'training';
 
     // 1. Trainable units

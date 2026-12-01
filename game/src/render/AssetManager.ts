@@ -130,6 +130,9 @@ export const LANDMARK_PROP_PATHS: readonly string[] = [
   'models/prop_stone_lantern.glb',
   'models/prop_jizo_shrine.glb',
   'models/prop_chochin_stand.glb',
+  'models/era3_pagoda_tier.glb',
+  'models/era4_tenshu_crown.glb',
+  'models/era_forge_tatara.glb',
 ];
 
 export const SCAFFOLDING_MODEL_PATH = 'models/bldg_scaffolding.glb';
@@ -1232,7 +1235,7 @@ export class AssetManager {
     if (file.startsWith('unit_')) return `Самураи и войска: ${file.replace('unit_', '').replace('.glb', '')}`;
     if (file.startsWith('animal_')) return `Духи и звери: ${file.replace('animal_', '').replace('.glb', '')}`;
     if (file.startsWith('yokai_')) return `Мифические ёкаи: ${file.replace('yokai_', '').replace('.glb', '')}`;
-    if (file.startsWith('prop_')) return `Храмовые врата и мосты: ${file.replace('prop_', '').replace('.glb', '')}`;
+    if (file.startsWith('prop_') || file.startsWith('era')) return `Японское зодчество эпох: ${file.replace('.glb', '')}`;
     return `Природа Синсю: ${file.replace('.glb', '')}`;
   }
 
@@ -1243,6 +1246,7 @@ export class AssetManager {
         path.includes('res_') ||
         path.includes('scaffolding') ||
         path.includes('prop_') ||
+        path.includes('era') ||
         path.includes('yokai_')
       ) {
         continue;

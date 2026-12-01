@@ -1776,11 +1776,10 @@ body.is-menu-open #emakimono-decor {
 
 .cmd-btn-img,
 .cmd-btn img {
-  max-width: 82%;
-  max-height: 82%;
-  width: auto;
-  height: auto;
-  object-fit: contain;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 1px;
   display: block;
 }
 

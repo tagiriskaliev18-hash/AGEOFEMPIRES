@@ -22,10 +22,12 @@ import type {
 import {
   animateEraDecorBanners,
   animateTreasureShrine,
+  applyVillagerEraGear,
   buildEraBuildingDecor,
   createTreeStumpVisual,
   createTreasureShrineVisual,
   type TreasureShrineVisual,
+  type VillagerEraGearState,
 } from './MythicAndEraDecor.ts';
 import { UNITS } from '../data/units.ts';
 import {
@@ -125,6 +127,8 @@ interface UnitVisual {
   meshMaterials: UnitMeshMaterialEntry[];
   props: Record<VillagerPropKey, THREE.Object3D[]>;
   hasVillagerProps: boolean;
+  appliedEra: Age;
+  villagerGear: VillagerEraGearState | null;
   siegeCrew?: SiegeCrewMember[];
   selectionRing: THREE.Mesh;
   baseRingScale: number;
@@ -155,6 +159,9 @@ interface BuildingVisual {
   appliedEra: Age;
   eraDecorGroup: THREE.Group;
   eraBanners: THREE.Object3D[];
+  eraPlinthHeight: number;
+  eraScaleXZ: number;
+  eraScaleY: number;
   eraPopTimer: number;
   scaffoldingRoot: THREE.Object3D;
   selectionRing: THREE.Mesh;
@@ -1336,6 +1343,15 @@ export class WorldRenderer {
         if (!entry.isPropOutline) {
           entry.outline.visible = showUnit;
         }
+      }
+      if (vis.kind === 'villager') {
+        vis.villagerGear = applyVillagerEraGear(
+          vis.modelRoot,
+          vis.appliedEra,
+          vis.team,
+          vis.villagerGear,
+          showUnit,
+        );
       }
     }
     for (const vis of this.buildingVisuals.values()) {
@@ -3068,7 +3084,7 @@ export class WorldRenderer {
 
     if (snapshot) {
       let shadowCount = 0;
-      shadowCount = this.syncUnits(clampedDt, snapshot.units, fog, simAlpha, shadowCount);
+      shadowCount = this.syncUnits(clampedDt, snapshot.units, fog, simAlpha, shadowCount, snapshot.players);
       this.syncBuildings(clampedDt, snapshot.buildings, fog, snapshot.players);
       this.syncResources(clampedDt, snapshot.resources, fog);
       this.syncTreasures(snapshot.treasures ?? [], fog);
@@ -3112,6 +3128,7 @@ export class WorldRenderer {
     fog: FogLike | null,
     simAlpha: number,
     shadowCursor: number,
+    players: Record<TeamId, PlayerState>,
   ): number {
     this.seenUnitIds.clear();
     const posAlpha = 1 - Math.exp(-14 * dt);
@@ -3123,12 +3140,21 @@ export class WorldRenderer {
     for (let i = 0; i < units.length; i++) {
       const u = units[i]!;
       this.seenUnitIds.add(u.id);
+      const teamEra: Age = players[u.team]?.age ?? 1;
 
       let vis = this.unitVisuals.get(u.id);
       if (!vis) {
-        vis = this.createUnitVisual(u);
+        vis = this.createUnitVisual(u, teamEra);
         this.unitVisuals.set(u.id, vis);
         this.unitsGroup.add(vis.group);
+      } else if (u.kind === 'villager' && vis.appliedEra !== teamEra) {
+        this.applyVillagerEraVisuals(vis, teamEra, u.hp > 0);
+      }
+
+      // Flutter personal clan Sashimono guild flag on Era IV master villagers!
+      if (vis.villagerGear?.sashimonoCloth) {
+        vis.villagerGear.sashimonoCloth.rotation.y =
+          Math.PI / 2 + Math.sin(this.elapsedSeconds * 4.4 + vis.id * 1.1) * 0.22;
       }
 
       const fogState = this.sampleFogState(fog, u.x, u.z);
@@ -3217,6 +3243,15 @@ export class WorldRenderer {
           if (!entry.isPropOutline) {
             entry.outline.visible = showUnitOutline;
           }
+        }
+        if (vis.kind === 'villager') {
+          vis.villagerGear = applyVillagerEraGear(
+            vis.modelRoot,
+            vis.appliedEra,
+            vis.team,
+            vis.villagerGear,
+            showUnitOutline,
+          );
         }
       }
 
@@ -3361,7 +3396,24 @@ export class WorldRenderer {
     return shadowCursor;
   }
 
-  private createUnitVisual(u: UnitEntity): UnitVisual {
+  private applyVillagerEraVisuals(vis: UnitVisual, era: Age, celebrate: boolean): void {
+    vis.appliedEra = era;
+    const eraScale = era === 1 ? 0.96 : era === 2 ? 1.0 : era === 3 ? 1.04 : 1.08;
+    vis.baseScale = UNITS[vis.kind].scale * eraScale;
+    vis.modelRoot.scale.setScalar(vis.baseScale);
+    vis.villagerGear = applyVillagerEraGear(
+      vis.modelRoot,
+      era,
+      vis.team,
+      vis.villagerGear,
+      vis.outlineLodVisible,
+    );
+    if (celebrate) {
+      this.vfx.spawnSakuraSparkle(vis.x, vis.y + 1.1, vis.z);
+    }
+  }
+
+  private createUnitVisual(u: UnitEntity, initialEra: Age = 1): UnitVisual {
     const stats = UNITS[u.kind];
     const cloned = this.assetManager.cloneAnimatedModel(stats.modelPath, u.team);
     const group = new THREE.Group();
@@ -3483,6 +3535,31 @@ export class WorldRenderer {
       }
     }
 
+    if (u.kind === 'villager') {
+      modelRoot.traverse((obj) => {
+        const lower = obj.name.toLowerCase();
+        if (
+          lower.startsWith('chin_ricehat') ||
+          lower.startsWith('era1_gear') ||
+          lower.startsWith('era2_gear') ||
+          lower.startsWith('era3_gear') ||
+          lower.startsWith('era4_gear')
+        ) {
+          const directOutline = obj.userData?.mangaOutline as THREE.Object3D | undefined;
+          if (directOutline) {
+            directOutline.userData.isPropOutline = true;
+            directOutline.visible = false;
+          }
+          obj.traverse((child) => {
+            if (child.userData?.isMangaOutline) {
+              child.userData.isPropOutline = true;
+              child.visible = false;
+            }
+          });
+        }
+      });
+    }
+
     const outlineEntries = this.collectOutlineEntries(modelRoot);
 
     const mixer = new THREE.AnimationMixer(modelRoot);
@@ -3555,6 +3632,8 @@ export class WorldRenderer {
       meshMaterials,
       props,
       hasVillagerProps,
+      appliedEra: initialEra,
+      villagerGear: null,
       siegeCrew,
       selectionRing,
       baseRingScale,
@@ -3572,6 +3651,10 @@ export class WorldRenderer {
       rotation: u.rotation,
       dustTimer: Math.random() * 0.16,
     };
+
+    if (u.kind === 'villager') {
+      this.applyVillagerEraVisuals(vis, initialEra, false);
+    }
 
     this.updateUnitAnim(vis, u, true);
     return vis;
@@ -3744,28 +3827,28 @@ export class WorldRenderer {
       // Animate era-evolution pop & fluttering clan nobori banners
       if (vis.eraPopTimer > 0) {
         vis.eraPopTimer = Math.max(0, vis.eraPopTimer - dt);
-        const popT = vis.eraPopTimer / 0.55;
-        const bounce = 1 + Math.sin(popT * Math.PI) * 0.14;
-        const eraHeightMult =
-          vis.appliedEra === 1 ? 0.94 : vis.appliedEra === 2 ? 1.0 : vis.appliedEra === 3 ? 1.06 : 1.12;
+        const popT = vis.eraPopTimer / 0.6;
+        const bounce = 1 + Math.sin(popT * Math.PI) * 0.16;
         vis.modelRoot.scale.set(
-          vis.baseFitScale * (1 + (bounce - 1) * 0.45),
-          vis.baseFitScale * eraHeightMult * bounce,
-          vis.baseFitScale * (1 + (bounce - 1) * 0.45),
+          vis.baseFitScale * vis.eraScaleXZ * (1 + (bounce - 1) * 0.4),
+          vis.baseFitScale * vis.eraScaleY * bounce,
+          vis.baseFitScale * vis.eraScaleXZ * (1 + (bounce - 1) * 0.4),
         );
       }
       if (isVisible && vis.eraBanners.length > 0) {
         animateEraDecorBanners(vis.eraBanners, this.elapsedSeconds, vis.id * 0.7);
       }
 
-      // Rising construction scaffolding (no flat Y-squash!)
+      // Rising construction scaffolding (no flat Y-squash!) & Ishigaki plinth elevation when complete
       if (!b.isConstructed) {
         vis.scaffoldingRoot.visible = true;
+        vis.eraDecorGroup.visible = false;
         const p = Math.max(0.02, Math.min(1, b.buildProgress));
         vis.modelRoot.position.y = -vis.modelHeight * (1 - p);
       } else {
         vis.scaffoldingRoot.visible = false;
-        vis.modelRoot.position.y = 0;
+        vis.eraDecorGroup.visible = true;
+        vis.modelRoot.position.y = vis.eraPlinthHeight;
 
         // Rising temple incense & hearth smoke on Japanese settlements, forges & shrines
         if (
@@ -3964,24 +4047,51 @@ export class WorldRenderer {
   private applyBuildingEraVisuals(vis: BuildingVisual, era: Age, celebrate: boolean): void {
     vis.appliedEra = era;
     const stats = BUILDINGS[vis.kind];
-    const eraHeightMult = era === 1 ? 0.94 : era === 2 ? 1.0 : era === 3 ? 1.06 : 1.12;
-    vis.modelRoot.scale.set(vis.baseFitScale, vis.baseFitScale * eraHeightMult, vis.baseFitScale);
 
-    // Rebuild era architectural overlay (stakes -> vermilion lanterns/banner -> stone ishigaki -> Golden Shachihoko!)
+    // Rebuild dramatic organic architectural transformation using sculpted Blender pagoda/tenshu/tatara GLBs!
     vis.eraDecorGroup.clear();
     const decor = buildEraBuildingDecor(
       vis.kind,
       era,
       vis.team,
       stats.footprintRadius,
-      vis.modelHeight * eraHeightMult,
+      vis.modelHeight,
+      (modelPath) => {
+        try {
+          return this.assetManager.cloneAnimatedModel(modelPath, null).scene;
+        } catch {
+          return null;
+        }
+      },
     );
+    // Attach manga outlines only to procedural parts (cloned GLB modules already carry manga outlines!)
+    decor.group.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh && !m.userData?.isMangaOutline && !m.userData?.mangaOutline) {
+        this.assetManager.attachMangaOutlines(m, 1.05, false);
+      }
+    });
+    if (!this.outlinesEnabled) {
+      decor.group.traverse((obj) => {
+        if (obj.userData?.isMangaOutline) obj.visible = false;
+      });
+    }
     vis.eraDecorGroup.add(decor.group);
     vis.eraBanners = decor.banners;
+    vis.eraPlinthHeight = decor.plinthHeight;
+    vis.eraScaleXZ = decor.scaleXZ;
+    vis.eraScaleY = decor.scaleY;
+
+    vis.modelRoot.scale.set(
+      vis.baseFitScale * decor.scaleXZ,
+      vis.baseFitScale * decor.scaleY,
+      vis.baseFitScale * decor.scaleXZ,
+    );
+    vis.modelRoot.position.y = decor.plinthHeight;
 
     if (celebrate) {
-      vis.eraPopTimer = 0.55;
-      this.vfx.spawnSakuraSparkle(vis.group.position.x, vis.group.position.y + 1.4, vis.group.position.z);
+      vis.eraPopTimer = 0.6;
+      this.vfx.spawnSakuraSparkle(vis.group.position.x, vis.group.position.y + 1.6, vis.group.position.z);
     }
   }
 
@@ -4115,6 +4225,9 @@ export class WorldRenderer {
       appliedEra: initialEra,
       eraDecorGroup,
       eraBanners: [],
+      eraPlinthHeight: 0,
+      eraScaleXZ: 1,
+      eraScaleY: 1,
       eraPopTimer: 0,
       scaffoldingRoot,
       selectionRing,

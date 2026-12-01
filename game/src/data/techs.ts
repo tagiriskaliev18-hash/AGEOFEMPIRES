@@ -343,7 +343,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 22,
     ageReq: 2,
     researchedAt: 'town_center',
-    iconPath: 'icons/bldg_jp_tc.png',
+    iconPath: 'icons/tech_house_lantern.png',
     effects: { buildingLosBonus: 4, villagerCarryBonus: 4 },
   },
   tc_clan_banner: {
@@ -381,7 +381,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 18,
     ageReq: 1,
     researchedAt: 'house',
-    iconPath: 'icons/bldg_jp_house.png',
+    iconPath: 'icons/tech_house_lantern.png',
     effects: { houseHpMultiplier: 1.2, allGatherMultiplier: 1.08 },
   },
   house_tatami: {
@@ -393,7 +393,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 24,
     ageReq: 2,
     researchedAt: 'house',
-    iconPath: 'icons/bldg_jp_house.png',
+    iconPath: 'icons/age_heian.png',
     effects: { housePopBonus: 2 },
   },
   house_tile_roof: {
@@ -417,7 +417,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 30,
     ageReq: 4,
     researchedAt: 'house',
-    iconPath: 'icons/bldg_jp_house.png',
+    iconPath: 'icons/age_sengoku.png',
     effects: { housePopBonus: 2, allCombatMoveMultiplier: 1.06 },
   },
 
@@ -431,7 +431,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 18,
     ageReq: 1,
     researchedAt: 'mill',
-    iconPath: 'icons/bldg_jp_mill.png',
+    iconPath: 'icons/tech_rice_harvest.png',
     effects: { foodGatherMultiplier: 1.14 },
   },
   mill_terrace_paddy: {
@@ -443,7 +443,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 24,
     ageReq: 2,
     researchedAt: 'mill',
-    iconPath: 'icons/bldg_jp_farm.png',
+    iconPath: 'icons/tech_rice_harvest.png',
     effects: { farmFoodBonus: 80, foodGatherMultiplier: 1.12 },
   },
   mill_waterwheel: {
@@ -455,7 +455,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 28,
     ageReq: 3,
     researchedAt: 'mill',
-    iconPath: 'icons/bldg_jp_mill.png',
+    iconPath: 'icons/tech_rice_harvest.png',
     effects: { foodGatherMultiplier: 1.16, villagerCarryBonus: 4 },
   },
   mill_imperial_granary: {
@@ -467,7 +467,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 32,
     ageReq: 4,
     researchedAt: 'mill',
-    iconPath: 'icons/bldg_jp_mill.png',
+    iconPath: 'icons/tech_rice_harvest.png',
     effects: { foodGatherMultiplier: 1.2, farmFoodBonus: 120 },
   },
 
@@ -493,7 +493,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 28,
     ageReq: 3,
     researchedAt: 'lumber_camp',
-    iconPath: 'icons/bldg_jp_lumber.png',
+    iconPath: 'icons/tech_bamboo_forestry.png',
     effects: { woodGatherMultiplier: 1.18, villagerCarryBonus: 3 },
   },
   lumber_cedar_guild: {
@@ -505,7 +505,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 32,
     ageReq: 4,
     researchedAt: 'lumber_camp',
-    iconPath: 'icons/bldg_jp_lumber.png',
+    iconPath: 'icons/tech_bamboo_forestry.png',
     effects: { woodGatherMultiplier: 1.22, woodBuildingDiscount: 0.12 },
   },
 
@@ -519,7 +519,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 20,
     ageReq: 1,
     researchedAt: 'mining_camp',
-    iconPath: 'icons/bldg_jp_mining.png',
+    iconPath: 'icons/tech_mining_pick.png',
     effects: { goldGatherMultiplier: 1.15, stoneGatherMultiplier: 1.15 },
   },
   mining_gold_sluice: {
@@ -531,7 +531,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 24,
     ageReq: 2,
     researchedAt: 'mining_camp',
-    iconPath: 'icons/bldg_jp_mining.png',
+    iconPath: 'icons/tech_market_koban.png',
     effects: { goldGatherMultiplier: 1.2 },
   },
   mining_quarry_chisels: {
@@ -555,7 +555,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 32,
     ageReq: 4,
     researchedAt: 'mining_camp',
-    iconPath: 'icons/bldg_jp_mining.png',
+    iconPath: 'icons/tech_mining_pick.png',
     effects: { goldGatherMultiplier: 1.22, stoneGatherMultiplier: 1.22, villagerCarryBonus: 3 },
   },
 
@@ -569,7 +569,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 18,
     ageReq: 1,
     researchedAt: 'farm',
-    iconPath: 'icons/bldg_jp_farm.png',
+    iconPath: 'icons/tech_rice_harvest.png',
     effects: { farmFoodBonus: 60 },
   },
   farm_fertilizer: {
@@ -581,7 +581,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 22,
     ageReq: 2,
     researchedAt: 'farm',
-    iconPath: 'icons/bldg_jp_farm.png',
+    iconPath: 'icons/tech_rice_harvest.png',
     effects: { farmGatherMultiplier: 1.16 },
   },
   farm_double_crop: {
@@ -593,7 +593,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 26,
     ageReq: 3,
     researchedAt: 'farm',
-    iconPath: 'icons/bldg_jp_farm.png',
+    iconPath: 'icons/tech_rice_harvest.png',
     effects: { farmFoodBonus: 110 },
   },
   farm_golden_harvest: {
@@ -605,7 +605,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 30,
     ageReq: 4,
     researchedAt: 'farm',
-    iconPath: 'icons/bldg_jp_farm.png',
+    iconPath: 'icons/tech_rice_harvest.png',
     effects: { farmGatherMultiplier: 1.22, farmFoodBonus: 100 },
   },
 
@@ -619,7 +619,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 20,
     ageReq: 1,
     researchedAt: 'dojo',
-    iconPath: 'icons/bldg_jp_dojo.png',
+    iconPath: 'icons/age_kamakura.png',
     effects: { ashigaruHpBonus: 15, ashigaruAttackBonus: 1 },
   },
   dojo_kendo_stance: {
@@ -669,7 +669,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 30,
     ageReq: 3,
     researchedAt: 'archery',
-    iconPath: 'icons/bldg_jp_archery.png',
+    iconPath: 'icons/tech_castle_archers.png',
     effects: { rangedAttackBonus: 2, rangedBuildingBonus: 5 },
   },
 
@@ -683,7 +683,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 30,
     ageReq: 3,
     researchedAt: 'stable',
-    iconPath: 'icons/tech_takeda_steeds.png',
+    iconPath: 'icons/tech_oyoroi_armor.png',
     effects: { cavalryHpBonus: 25, cavalryArmorBonus: [2, 2] },
   },
   stable_shock_charge: {
@@ -695,7 +695,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 34,
     ageReq: 4,
     researchedAt: 'stable',
-    iconPath: 'icons/bldg_jp_stable.png',
+    iconPath: 'icons/tech_takeda_steeds.png',
     effects: { cavalryAttackBonus: 3, cavalryMoveMultiplier: 1.12 },
   },
 
@@ -747,7 +747,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 34,
     ageReq: 4,
     researchedAt: 'shrine',
-    iconPath: 'icons/bldg_jp_shrine.png',
+    iconPath: 'icons/age_heian.png',
     effects: { spiritGenMultiplier: 1.4, soheiHpBonus: 25, soheiAttackBonus: 3 },
   },
 
@@ -761,7 +761,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 24,
     ageReq: 2,
     researchedAt: 'market',
-    iconPath: 'icons/bldg_jp_market.png',
+    iconPath: 'icons/tech_straw_sandals.png',
     effects: { marketRateBonus: 0.15, villagerMoveMultiplier: 1.1 },
   },
   market_za_guilds: {
@@ -773,7 +773,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 28,
     ageReq: 3,
     researchedAt: 'market',
-    iconPath: 'icons/bldg_jp_market.png',
+    iconPath: 'icons/tech_market_koban.png',
     effects: { marketRateBonus: 0.15, marketGoldPerSec: 1.8 },
   },
   market_shogun_mint: {
@@ -785,7 +785,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 32,
     ageReq: 4,
     researchedAt: 'market',
-    iconPath: 'icons/bldg_jp_market.png',
+    iconPath: 'icons/tech_market_koban.png',
     effects: { marketGoldPerSec: 3.5 },
   },
 
@@ -799,7 +799,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 22,
     ageReq: 2,
     researchedAt: 'watch_tower',
-    iconPath: 'icons/bldg_jp_tower.png',
+    iconPath: 'icons/tech_castle_archers.png',
     effects: { towerRangeBonus: 2, buildingLosBonus: 3 },
   },
   tower_stone_base: {
@@ -837,7 +837,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 22,
     ageReq: 2,
     researchedAt: 'wall',
-    iconPath: 'icons/bldg_jp_wall.png',
+    iconPath: 'icons/tech_stone_base.png',
     effects: { wallHpMultiplier: 1.25, wallArmorBonus: [1, 2] },
   },
   wall_fortified_ishigaki: {
@@ -861,7 +861,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 34,
     ageReq: 4,
     researchedAt: 'wall',
-    iconPath: 'icons/bldg_jp_wall.png',
+    iconPath: 'icons/age_sengoku.png',
     effects: { wallHpMultiplier: 1.5, wallArmorBonus: [3, 4] },
   },
 
@@ -875,7 +875,7 @@ export const TECHS: Record<TechId, TechDefinition> = {
     researchTime: 36,
     ageReq: 4,
     researchedAt: 'castle',
-    iconPath: 'icons/bldg_jp_castle.png',
+    iconPath: 'icons/tech_siege_gunpowder.png',
     effects: { siegeAttackBonus: 4, siegeRangeBonus: 2, siegeMoveMultiplier: 1.15, daimyoHpBonus: 45 },
   },
 };

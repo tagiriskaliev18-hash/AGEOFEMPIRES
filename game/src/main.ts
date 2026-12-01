@@ -704,6 +704,10 @@ async function bootstrap(): Promise<void> {
       sim.sandboxSetRevealMap(next);
       hud.markDirty();
     },
+    onSandboxAdjustKarma: (delta: number) => {
+      sim.sandboxAdjustKarma(localTeam, delta);
+      hud.markDirty();
+    },
     onSelectBrushPower: (power: BrushPowerId | null) => {
       setActiveBrushPower(power);
     },
@@ -1284,6 +1288,32 @@ async function bootstrap(): Promise<void> {
             hud.triggerAttackPing(ev.pos.x, ev.pos.z);
           }
           break;
+        case 'farm_occupied':
+          if (ev.team === localTeam && isMatchActive) {
+            hud.showToast(
+              'Рисовое поле занято',
+              ev.detail ?? 'На одном рисовом поле может работать только 1 крестьянин',
+              'info'
+            );
+          }
+          break;
+        case 'karma_shift':
+          if (ev.team === localTeam && isMatchActive && ev.detail) {
+            const parts = ev.detail.split(':');
+            const kindTag = parts[0] ?? '';
+            const msg = parts.slice(2).join(':') || ev.detail;
+            if (kindTag === 'kitsune_up') {
+              hud.showToast('🦊 Благословение Богини Кицунэ!', msg, 'gold');
+            } else if (kindTag === 'kitsune_down') {
+              hud.showToast('⚠ Откат шкалы Кицунэ', msg, 'danger');
+            } else if (kindTag === 'oni_up') {
+              hud.showToast('👹 Дар Демона Они!', msg, 'danger');
+            } else if (kindTag === 'oni_down') {
+              hud.showToast('⚠ Откат шкалы Они', msg, 'info');
+            }
+            hud.markDirty();
+          }
+          break;
         case 'ozutsu_fired': {
           const camTarget = camera.getTarget();
           const dist = Math.hypot(ev.pos.x - camTarget.x, ev.pos.z - camTarget.z);
@@ -1593,6 +1623,13 @@ async function bootstrap(): Promise<void> {
 
   // 3. Start main render + fixed-timestep simulation loop
   let lastTimeMs = performance.now();
+  const reusableCorners = [
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+    { x: 0, z: 0 },
+  ];
+  const reusableCamBounds = { corners: reusableCorners };
 
   worldRenderer.renderer.setAnimationLoop((nowMs: number) => {
     const rawDt = Math.max(0, (nowMs - lastTimeMs) / 1000);
@@ -1604,6 +1641,7 @@ async function bootstrap(): Promise<void> {
       currentFps = fpsFrames / fpsAccum;
       fpsFrames = 0;
       fpsAccum = 0;
+      hud.setFps(currentFps);
 
       if (qaTelemetryEl) {
         const info = worldRenderer.renderer.info.render;
@@ -1660,12 +1698,19 @@ async function bootstrap(): Promise<void> {
     syncTimeOfDayHud(false);
 
     if (isMatchActive) {
-      const corners = camera.getFrustumGroundCorners().map(([x, z]) => ({ x, z }));
+      const rawCorners = camera.getFrustumGroundCorners();
+      for (let ci = 0; ci < 4; ci++) {
+        const pair = rawCorners[ci];
+        if (pair) {
+          reusableCorners[ci]!.x = pair[0];
+          reusableCorners[ci]!.z = pair[1];
+        }
+      }
       hud.update(
         snapshot,
         sim.getMap(),
         fog,
-        { corners },
+        reusableCamBounds,
         input.getBuildPlacementKind(),
         input.getActiveBrushPower(),
         {

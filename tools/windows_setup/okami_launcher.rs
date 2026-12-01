@@ -1296,6 +1296,10 @@ fn main() {
                             .arg(format!("--app={}", url))
                             .arg("--start-maximized")
                             .arg(format!("--user-data-dir={}", profile.display()))
+                            .arg("--ignore-gpu-blocklist")
+                            .arg("--enable-gpu-rasterization")
+                            .arg("--disable-gpu-vsync")
+                            .arg("--disable-frame-rate-limit")
                             .spawn();
                     } else {
                         let _ = Command::new("cmd")
@@ -1379,6 +1383,10 @@ fn main() {
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             .arg("--disable-features=msEdgeSidebarV2")
+            .arg("--ignore-gpu-blocklist")
+            .arg("--enable-gpu-rasterization")
+            .arg("--disable-gpu-vsync")
+            .arg("--disable-frame-rate-limit")
             .spawn()
         {
             let _ = child.wait();

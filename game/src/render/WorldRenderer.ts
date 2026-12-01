@@ -217,10 +217,16 @@ interface ResourceBatch {
 interface ResourceSlot {
   id: number;
   kind: ResourceNode['kind'];
+  batchKey: string;
   batchIndex: number;
   baseMatrix: THREE.Matrix4;
   visibleInMesh: boolean;
   depleted: boolean;
+}
+
+interface FoliageChunkEntry {
+  mesh: THREE.InstancedMesh;
+  maxCount: number;
 }
 
 type TreeResourceKind = 'tree_sakura' | 'tree_bamboo' | 'tree_maple' | 'tree_pine';
@@ -972,7 +978,10 @@ export class WorldRenderer {
   private readonly fogColorTarget = new THREE.Color(0xe6dcc4);
   private fogDensityTarget = 0.0026;
 
-  private shadowMapRes = 1536;
+  private shadowMapRes = 1280;
+  private lastShadowCamX = 1e9;
+  private lastShadowCamZ = 1e9;
+  private shadowFrameSkip = 0;
   private quality: GraphicsQuality = 'high';
   private outlinesEnabled = true;
 
@@ -1038,22 +1047,18 @@ export class WorldRenderer {
   }
   private readonly resourceLastAmountRatio = new Map<number, number>();
 
-  // Resource InstancedMesh batches + falling tree pool
-  private readonly resourceBatches = new Map<ResourceNode['kind'], ResourceBatch>();
+  // Resource InstancedMesh 3x3 spatial chunk batches + falling tree pool
+  private readonly resourceBatches = new Map<string, ResourceBatch>();
   private readonly resourceSlots = new Map<number, ResourceSlot>();
   private resourceLayoutKey = '';
   private readonly fallingTreePool: FallingTreeVisual[] = [];
   private readonly fallingTreeActive = new Map<number, FallingTreeVisual>();
 
-  // FoliageDecor 4 InstancedMeshes + Landmarks
-  private grassMesh: THREE.InstancedMesh | null = null;
-  private flowersMesh: THREE.InstancedMesh | null = null;
-  private reedsMesh: THREE.InstancedMesh | null = null;
-  private pebblesMesh: THREE.InstancedMesh | null = null;
-  private maxGrassCount = 0;
-  private maxFlowersCount = 0;
-  private maxReedsCount = 0;
-  private maxPebblesCount = 0;
+  // FoliageDecor 3x3 Spatial-Culled InstancedMesh Chunks + Landmarks
+  private readonly grassChunks: FoliageChunkEntry[] = [];
+  private readonly flowersChunks: FoliageChunkEntry[] = [];
+  private readonly reedsChunks: FoliageChunkEntry[] = [];
+  private readonly pebblesChunks: FoliageChunkEntry[] = [];
   private readonly decorDisposables: Array<{ dispose: () => void }> = [];
 
   // 240 Drifting Pink Sakura Petals (1 InstancedMesh draw call)
@@ -1145,18 +1150,20 @@ export class WorldRenderer {
       powerPreference: 'high-performance',
     });
     this.assetManager.setMaxAnisotropy(
-      Math.min(16, this.renderer.capabilities.getMaxAnisotropy()),
+      Math.min(8, this.renderer.capabilities.getMaxAnisotropy()),
     );
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.setSize(
       canvas.clientWidth || window.innerWidth,
       canvas.clientHeight || window.innerHeight,
       false,
     );
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.10;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
 
     this.scene = new THREE.Scene();
     // Warm golden washi atmospheric mist — zero gray fog!
@@ -1299,7 +1306,7 @@ export class WorldRenderer {
   public setQuality(level: GraphicsQuality): void {
     this.quality = level;
     const dpr = window.devicePixelRatio || 1;
-    const maxDpr = level === 'high' ? 2.0 : level === 'medium' ? 1.5 : 1.0;
+    const maxDpr = level === 'high' ? 1.5 : level === 'medium' ? 1.25 : 1.0;
     this.renderer.setPixelRatio(Math.min(dpr, maxDpr));
     this.renderer.setSize(
       this.renderer.domElement.clientWidth || window.innerWidth,
@@ -1311,7 +1318,7 @@ export class WorldRenderer {
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
     } else {
-      const targetRes = level === 'high' ? 1536 : 1024;
+      const targetRes = level === 'high' ? 1280 : 1024;
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       if (this.shadowMapRes !== targetRes) {
@@ -1319,23 +1326,21 @@ export class WorldRenderer {
         this.sunLight.shadow.mapSize.set(targetRes, targetRes);
         this.sunLight.shadow.map?.dispose();
         this.sunLight.shadow.map = null;
-        this.sunLight.shadow.needsUpdate = true;
       }
+      this.renderer.shadowMap.needsUpdate = true;
     }
 
-    const density = level === 'high' ? 1.0 : level === 'medium' ? 0.55 : 0.2;
-    if (this.grassMesh) {
-      this.grassMesh.count = Math.round(this.maxGrassCount * density);
-    }
-    if (this.flowersMesh) {
-      this.flowersMesh.count = Math.round(this.maxFlowersCount * density);
-    }
-    if (this.reedsMesh) {
-      this.reedsMesh.count = Math.round(this.maxReedsCount * density);
-    }
-    if (this.pebblesMesh) {
-      this.pebblesMesh.count = Math.round(this.maxPebblesCount * density);
-    }
+    const density = level === 'high' ? 1.0 : level === 'medium' ? 0.6 : 0.25;
+    const applyDensity = (chunks: FoliageChunkEntry[]): void => {
+      for (let i = 0; i < chunks.length; i++) {
+        const c = chunks[i]!;
+        c.mesh.count = Math.round(c.maxCount * density);
+      }
+    };
+    applyDensity(this.grassChunks);
+    applyDensity(this.flowersChunks);
+    applyDensity(this.reedsChunks);
+    applyDensity(this.pebblesChunks);
     this.sakuraPetalMesh.count =
       level === 'high' ? SAKURA_PETAL_COUNT : level === 'medium' ? 140 : 60;
 
@@ -2330,22 +2335,75 @@ export class WorldRenderer {
 
   private clearMapDecor(): void {
     this.decorGroup.clear();
-    this.grassMesh = null;
-    this.flowersMesh = null;
+    for (const arr of [this.grassChunks, this.flowersChunks, this.reedsChunks, this.pebblesChunks]) {
+      for (let i = 0; i < arr.length; i++) {
+        arr[i]!.mesh.dispose();
+      }
+      arr.length = 0;
+    }
     this.fogDecorItems.length = 0;
-    this.reedsMesh = null;
-    this.pebblesMesh = null;
     this.fireflyMesh = null;
     this.fireflyMat = null;
     this.fireflySlots.length = 0;
-    this.maxGrassCount = 0;
-    this.maxFlowersCount = 0;
-    this.maxReedsCount = 0;
-    this.maxPebblesCount = 0;
     for (const d of this.decorDisposables) {
       d.dispose();
     }
     this.decorDisposables.length = 0;
+  }
+
+  private buildChunkedFoliage(
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    items: Array<{ matrix: THREE.Matrix4; color: THREE.Color; x: number; y: number; z: number }>,
+    worldSize: number,
+    outChunks: FoliageChunkEntry[],
+  ): void {
+    const grid = 3;
+    const half = worldSize * 0.5;
+    const buckets: Array<typeof items> = Array.from({ length: grid * grid }, () => []);
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]!;
+      const cx = clamp(Math.floor(((it.x + half) / worldSize) * grid), 0, grid - 1);
+      const cz = clamp(Math.floor(((it.z + half) / worldSize) * grid), 0, grid - 1);
+      buckets[cz * grid + cx]!.push(it);
+    }
+    for (let b = 0; b < buckets.length; b++) {
+      const list = buckets[b]!;
+      if (list.length === 0) continue;
+      const im = new THREE.InstancedMesh(geo, mat, list.length);
+      im.castShadow = false;
+      im.receiveShadow = true;
+      im.frustumCulled = true;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const it = list[i]!;
+        im.setMatrixAt(i, it.matrix);
+        im.setColorAt(i, it.color);
+        if (it.x < minX) minX = it.x;
+        if (it.x > maxX) maxX = it.x;
+        if (it.y < minY) minY = it.y;
+        if (it.y > maxY) maxY = it.y;
+        if (it.z < minZ) minZ = it.z;
+        if (it.z > maxZ) maxZ = it.z;
+      }
+      im.count = list.length;
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      const centerX = (minX + maxX) * 0.5;
+      const centerY = (minY + maxY) * 0.5;
+      const centerZ = (minZ + maxZ) * 0.5;
+      const radius = Math.hypot(maxX - centerX, maxY - centerY, maxZ - centerZ) + 2.5;
+      im.boundingSphere = new THREE.Sphere(new THREE.Vector3(centerX, centerY, centerZ), radius);
+      im.matrixAutoUpdate = false;
+      im.updateMatrix();
+      this.decorGroup.add(im);
+      outChunks.push({ mesh: im, maxCount: list.length });
+    }
   }
 
   private createFoliageMaterial(
@@ -2492,21 +2550,16 @@ export class WorldRenderer {
       return false;
     };
 
-    // 1. ~2,200 Ōkami Tapered Painterly Grass Brush-Fans (cleaner meadow silhouette, zero distant shimmer)
+    // 1. ~2,200 Ōkami Tapered Painterly Grass Brush-Fans (3x3 spatial frustum-culled chunks!)
     const grassGeo = createGrassTuftGeometry();
     const grassMat = this.createFoliageMaterial(0.085, 52, 82);
 
     const grassTarget = 2200;
-    const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, grassTarget);
-    grassMesh.castShadow = false;
-    grassMesh.receiveShadow = true;
-
     const dummy = new THREE.Object3D();
-    const col = new THREE.Color();
-    let grassPlaced = 0;
+    const grassItems: Array<{ matrix: THREE.Matrix4; color: THREE.Color; x: number; y: number; z: number }> = [];
     let attempts = 0;
 
-    while (grassPlaced < grassTarget && attempts < grassTarget * 7) {
+    while (grassItems.length < grassTarget && attempts < grassTarget * 7) {
       attempts++;
       const x = (rng() * 2 - 1) * (half - 3.5);
       const z = (rng() * 2 - 1) * (half - 3.5);
@@ -2522,41 +2575,28 @@ export class WorldRenderer {
       dummy.rotation.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
       dummy.scale.set(s, s * (0.88 + rng() * 0.38), s);
       dummy.updateMatrix();
-      grassMesh.setMatrixAt(grassPlaced, dummy.matrix);
 
       const tintRoll = rng();
+      const c = new THREE.Color();
       if (tintRoll > 0.86) {
-        // Warm golden susuki meadow plume tint
-        col.setHex(0xdfd068);
+        c.setHex(0xdfd068);
       } else if (tintRoll > 0.45) {
-        // Sunlit spring matcha green
-        col.setHex(0xb4eb7c);
+        c.setHex(0xb4eb7c);
       } else {
-        // Deep Shinshu jade emerald
-        col.setHex(0x88cf74);
+        c.setHex(0x88cf74);
       }
-      grassMesh.setColorAt(grassPlaced, col);
-      grassPlaced++;
+      grassItems.push({ matrix: dummy.matrix.clone(), color: c, x, y: h, z });
     }
-    grassMesh.count = grassPlaced;
-    grassMesh.instanceMatrix.needsUpdate = true;
-    if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
-    this.grassMesh = grassMesh;
-    this.maxGrassCount = grassPlaced;
-    this.decorGroup.add(grassMesh);
+    this.buildChunkedFoliage(grassGeo, grassMat, grassItems, map.worldSize, this.grassChunks);
     this.decorDisposables.push(grassGeo, grassMat);
 
-    // 1b. ~480 Crimson Higanbana Spider Lilies (彼岸花) with Tapered Stems & Star-Petal Crowns
+    // 1b. ~480 Crimson Higanbana Spider Lilies (彼岸花) in 3x3 spatial frustum-culled chunks
     const flowerGeo = createHiganbanaFlowerGeometry();
     const flowerMat = this.createFoliageMaterial(0.085, 56, 90);
     const flowersTarget = 480;
-    const flowersMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, flowersTarget);
-    flowersMesh.castShadow = false;
-    flowersMesh.receiveShadow = true;
-
-    let flowersPlaced = 0;
+    const flowerItems: Array<{ matrix: THREE.Matrix4; color: THREE.Color; x: number; y: number; z: number }> = [];
     attempts = 0;
-    while (flowersPlaced < flowersTarget && attempts < flowersTarget * 12) {
+    while (flowerItems.length < flowersTarget && attempts < flowersTarget * 12) {
       attempts++;
       const x = (rng() * 2 - 1) * (half - 4.0);
       const z = (rng() * 2 - 1) * (half - 4.0);
@@ -2572,28 +2612,19 @@ export class WorldRenderer {
       dummy.rotation.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
       dummy.scale.set(s, s * (0.9 + rng() * 0.32), s);
       dummy.updateMatrix();
-      flowersMesh.setMatrixAt(flowersPlaced, dummy.matrix);
 
       const fRoll = rng();
+      const c = new THREE.Color();
       if (fRoll > 0.84) {
-        // Warm golden-amber spider lily / wildflower highlight
-        col.setHex(0xffe9b5);
+        c.setHex(0xffe9b5);
       } else if (fRoll > 0.50) {
-        // Pure crimson-vermilion Higanbana (stem stays lush emerald via vertex color)
-        col.setHex(0xffffff);
+        c.setHex(0xffffff);
       } else {
-        // Soft sakura-tinted Higanbana variant
-        col.setHex(0xffe0e8);
+        c.setHex(0xffe0e8);
       }
-      flowersMesh.setColorAt(flowersPlaced, col);
-      flowersPlaced++;
+      flowerItems.push({ matrix: dummy.matrix.clone(), color: c, x, y: h, z });
     }
-    flowersMesh.count = flowersPlaced;
-    flowersMesh.instanceMatrix.needsUpdate = true;
-    if (flowersMesh.instanceColor) flowersMesh.instanceColor.needsUpdate = true;
-    this.flowersMesh = flowersMesh;
-    this.maxFlowersCount = flowersPlaced;
-    this.decorGroup.add(flowersMesh);
+    this.buildChunkedFoliage(flowerGeo, flowerMat, flowerItems, map.worldSize, this.flowersChunks);
     this.decorDisposables.push(flowerGeo, flowerMat);
 
     // 2. ~750 Tapered Pointed Riverbank Reeds & Floating Lotus Flowers (zero rectangular quads)
@@ -2649,13 +2680,9 @@ export class WorldRenderer {
     const reedsMat = this.createFoliageMaterial(0.115, 62, 98);
 
     const reedsTarget = 750;
-    const reedsMesh = new THREE.InstancedMesh(reedsGeo, reedsMat, reedsTarget);
-    reedsMesh.castShadow = false;
-    reedsMesh.receiveShadow = true;
-
-    let reedsPlaced = 0;
+    const reedItems: Array<{ matrix: THREE.Matrix4; color: THREE.Color; x: number; y: number; z: number }> = [];
     attempts = 0;
-    while (reedsPlaced < reedsTarget && attempts < reedsTarget * 28) {
+    while (reedItems.length < reedsTarget && attempts < reedsTarget * 28) {
       attempts++;
       const x = (rng() * 2 - 1) * (half - 4);
       const z = (rng() * 2 - 1) * (half - 4);
@@ -2671,24 +2698,18 @@ export class WorldRenderer {
       dummy.rotation.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
       dummy.scale.set(s, s * (0.85 + rng() * 0.35), s);
       dummy.updateMatrix();
-      reedsMesh.setMatrixAt(reedsPlaced, dummy.matrix);
+      const c = new THREE.Color();
       if (rng() > 0.72) {
-        col.setHex(0xffdfeb);
+        c.setHex(0xffdfeb);
       } else {
-        col.setRGB(0.84 + rng() * 0.22, 0.94 + rng() * 0.18, 0.80 + rng() * 0.15);
+        c.setRGB(0.84 + rng() * 0.22, 0.94 + rng() * 0.18, 0.80 + rng() * 0.15);
       }
-      reedsMesh.setColorAt(reedsPlaced, col);
-      reedsPlaced++;
+      reedItems.push({ matrix: dummy.matrix.clone(), color: c, x, y: h, z });
     }
-    reedsMesh.count = reedsPlaced;
-    reedsMesh.instanceMatrix.needsUpdate = true;
-    if (reedsMesh.instanceColor) reedsMesh.instanceColor.needsUpdate = true;
-    this.reedsMesh = reedsMesh;
-    this.maxReedsCount = reedsPlaced;
-    this.decorGroup.add(reedsMesh);
+    this.buildChunkedFoliage(reedsGeo, reedsMat, reedItems, map.worldSize, this.reedsChunks);
     this.decorDisposables.push(reedsGeo, reedsMat);
 
-    // 3. ~550 Ink-Contoured Mossy River Stones & Pebbles
+    // 3. ~550 Ink-Contoured Mossy River Stones & Pebbles (3x3 spatial frustum-culled chunks)
     const pMain = new THREE.DodecahedronGeometry(0.18, 0);
     pMain.scale(1.2, 0.58, 0.95);
     const pSide = new THREE.DodecahedronGeometry(0.11, 0);
@@ -2701,13 +2722,9 @@ export class WorldRenderer {
     const pebbleMat = this.createFoliageMaterial(0.0, 60, 96);
 
     const pebblesTarget = 550;
-    const pebblesMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebblesTarget);
-    pebblesMesh.castShadow = false;
-    pebblesMesh.receiveShadow = true;
-
-    let pebblesPlaced = 0;
+    const pebbleItems: Array<{ matrix: THREE.Matrix4; color: THREE.Color; x: number; y: number; z: number }> = [];
     attempts = 0;
-    while (pebblesPlaced < pebblesTarget && attempts < pebblesTarget * 18) {
+    while (pebbleItems.length < pebblesTarget && attempts < pebblesTarget * 18) {
       attempts++;
       const x = (rng() * 2 - 1) * (half - 3.5);
       const z = (rng() * 2 - 1) * (half - 3.5);
@@ -2725,18 +2742,11 @@ export class WorldRenderer {
       dummy.rotation.set((rng() - 0.5) * 0.3, rng() * Math.PI * 2, (rng() - 0.5) * 0.3);
       dummy.scale.set(s, s * (0.7 + rng() * 0.45), s);
       dummy.updateMatrix();
-      pebblesMesh.setMatrixAt(pebblesPlaced, dummy.matrix);
       const v = 0.78 + rng() * 0.28;
-      col.setRGB(v * 0.92, v * 0.98, v * 1.02);
-      pebblesMesh.setColorAt(pebblesPlaced, col);
-      pebblesPlaced++;
+      const c = new THREE.Color().setRGB(v * 0.92, v * 0.98, v * 1.02);
+      pebbleItems.push({ matrix: dummy.matrix.clone(), color: c, x, y: h, z });
     }
-    pebblesMesh.count = pebblesPlaced;
-    pebblesMesh.instanceMatrix.needsUpdate = true;
-    if (pebblesMesh.instanceColor) pebblesMesh.instanceColor.needsUpdate = true;
-    this.pebblesMesh = pebblesMesh;
-    this.maxPebblesCount = pebblesPlaced;
-    this.decorGroup.add(pebblesMesh);
+    this.buildChunkedFoliage(pebbleGeo, pebbleMat, pebbleItems, map.worldSize, this.pebblesChunks);
     this.decorDisposables.push(pebbleGeo, pebbleMat);
 
     // 4. Vermilion Drum Bridges, Stone Lanterns & Sacred Torii Gates
@@ -2897,8 +2907,7 @@ export class WorldRenderer {
           jizoCount++;
         }
 
-        // Ink-contoured mossy riverside boulders flanking the bridge approaches
-        const boulderOutlineMat = this.assetManager.createMangaOutlineMaterial(1.08, false);
+        // Ink-contoured mossy riverside boulders flanking the bridge approaches (shader sumi-e ink rim, zero extra outline draw calls!)
         for (let b = 0; b < 6; b++) {
           const sideSign = b % 2 === 0 ? 1 : -1;
           const alongOff = (rng() - 0.5) * 9.5;
@@ -2911,18 +2920,10 @@ export class WorldRenderer {
           rock.position.set(bx, by + 0.12, bz);
           rock.scale.set(rs * 1.25, rs * 0.68, rs);
           rock.rotation.set(rng() * 0.4, rng() * Math.PI * 2, rng() * 0.4);
-          rock.castShadow = true;
+          rock.castShadow = false;
           rock.receiveShadow = true;
-
-          const rockOutline = new THREE.Mesh(rockGeo, boulderOutlineMat);
-          rockOutline.name = '__manga_outline';
-          rockOutline.userData.isMangaOutline = true;
-          rockOutline.castShadow = false;
-          rockOutline.receiveShadow = false;
-          rockOutline.raycast = () => {};
-          rockOutline.visible = this.outlinesEnabled;
-          rock.add(rockOutline);
-
+          rock.matrixAutoUpdate = false;
+          rock.updateMatrix();
           fordGroup.add(rock);
         }
 
@@ -3134,9 +3135,11 @@ export class WorldRenderer {
     if (this.terrainRenderer && fog) {
       this.terrainRenderer.updateFog(fog, clampedDt);
     }
-    for (let di = 0; di < this.fogDecorItems.length; di++) {
-      const item = this.fogDecorItems[di]!;
-      item.obj.visible = this.sampleFogState(fog, item.x, item.z) >= 1;
+    if (this.frameCounter <= 2 || (this.frameCounter & 3) === 0) {
+      for (let di = 0; di < this.fogDecorItems.length; di++) {
+        const item = this.fogDecorItems[di]!;
+        item.obj.visible = this.sampleFogState(fog, item.x, item.z) >= 1;
+      }
     }
     if (this.waterRenderer) {
       this.waterRenderer.update(this.elapsedSeconds);
@@ -3162,6 +3165,23 @@ export class WorldRenderer {
     }
 
     this.vfx.update(clampedDt, snapshot, (x, z) => this.sampleFogState(fog, x, z) === 2);
+
+    // Smart shadow-map cadence: halves GPU shadow-pass cost with zero visible stutter!
+    if (this.renderer.shadowMap.enabled) {
+      const target = this.cameraController.getTarget();
+      const camMoved =
+        Math.abs(target.x - this.lastShadowCamX) > 0.45 ||
+        Math.abs(target.z - this.lastShadowCamZ) > 0.45;
+      const stride = this.quality === 'high' ? 2 : 3;
+      this.shadowFrameSkip++;
+      if (camMoved || this.shadowFrameSkip >= stride || this.frameCounter <= 3) {
+        this.shadowFrameSkip = 0;
+        this.lastShadowCamX = target.x;
+        this.lastShadowCamZ = target.z;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
+
     this.renderer.render(this.scene, this.cameraController.camera);
   }
 
@@ -5225,22 +5245,50 @@ export class WorldRenderer {
   private buildResourceBatches(resources: ResourceNode[]): void {
     this.clearResourceBatches();
 
-    const byKind = new Map<ResourceNode['kind'], ResourceNode[]>();
+    const worldSize = this.map?.worldSize ?? 252;
+    const half = worldSize * 0.5;
+    const chunkGrid = 3;
+
+    const byKey = new Map<string, { kind: ResourceNode['kind']; list: ResourceNode[] }>();
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i]!;
-      let list = byKind.get(r.kind);
-      if (!list) {
-        list = [];
-        byKind.set(r.kind, list);
+      const cx = clamp(Math.floor(((r.x + half) / worldSize) * chunkGrid), 0, chunkGrid - 1);
+      const cz = clamp(Math.floor(((r.z + half) / worldSize) * chunkGrid), 0, chunkGrid - 1);
+      const batchKey = `${r.kind}_c${cx}_${cz}`;
+      let entry = byKey.get(batchKey);
+      if (!entry) {
+        entry = { kind: r.kind, list: [] };
+        byKey.set(batchKey, entry);
       }
-      list.push(r);
+      entry.list.push(r);
     }
 
-    for (const [kind, list] of byKind.entries()) {
+    for (const [batchKey, groupData] of byKey.entries()) {
+      const { kind, list } = groupData;
       if (list.length === 0) continue;
       const submeshes = this.assetManager.getStaticSubmeshes(RESOURCE_MODEL_PATHS[kind]);
       const instanceIds = list.map((r) => r.id);
       const isTree = isTreeResourceKind(kind);
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i]!;
+        if (r.x < minX) minX = r.x;
+        if (r.x > maxX) maxX = r.x;
+        if (r.y < minY) minY = r.y;
+        if (r.y > maxY) maxY = r.y;
+        if (r.z < minZ) minZ = r.z;
+        if (r.z > maxZ) maxZ = r.z;
+      }
+      const bCx = (minX + maxX) * 0.5;
+      const bCy = (minY + maxY) * 0.5 + (isTree ? 3.2 : 1.0);
+      const bCz = (minZ + maxZ) * 0.5;
+      const bRad = Math.hypot(maxX - bCx, maxY - minY + (isTree ? 6.5 : 3.0), maxZ - bCz) + 4.5;
 
       const batchMeshes: Array<{
         instancedMesh: THREE.InstancedMesh;
@@ -5252,8 +5300,9 @@ export class WorldRenderer {
       for (let s = 0; s < submeshes.length; s++) {
         const sub = submeshes[s]!;
         const im = new THREE.InstancedMesh(sub.geometry, sub.material, list.length);
-        im.castShadow = sub.castShadow;
+        im.castShadow = sub.castShadow && kind !== 'berry_bush';
         im.receiveShadow = sub.receiveShadow;
+        im.frustumCulled = true;
         im.userData.entityType = 'resource';
         im.userData.instanceIds = instanceIds;
 
@@ -5281,22 +5330,18 @@ export class WorldRenderer {
           if (isTree && sub.isCanopy) {
             const hCol = hashId(r.id, 3);
             if (kind === 'tree_sakura') {
-              // Pink / blush / ivory sakura Guardian Sapling blossoms
               if (hCol > 0.62) this.tmpColor.setRGB(1.12, 0.92, 0.98);
               else if (hCol > 0.28) this.tmpColor.setRGB(1.06, 0.84, 0.92);
               else this.tmpColor.setRGB(1.14, 0.98, 1.02);
             } else if (kind === 'tree_maple') {
-              // Crimson / vermilion / golden-amber autumn maples
               if (hCol > 0.62) this.tmpColor.setRGB(1.16, 0.78, 0.62);
               else if (hCol > 0.28) this.tmpColor.setRGB(1.12, 0.92, 0.64);
               else this.tmpColor.setRGB(1.04, 0.68, 0.68);
             } else if (kind === 'tree_bamboo') {
-              // Lush jade / sunlit lime emerald bamboo
               if (hCol > 0.58) this.tmpColor.setRGB(0.86, 1.12, 0.78);
               else if (hCol > 0.28) this.tmpColor.setRGB(0.98, 1.14, 0.72);
               else this.tmpColor.setRGB(0.74, 0.98, 0.80);
             } else {
-              // Lush Japanese cedar pine
               if (hCol > 0.5) this.tmpColor.setRGB(0.88, 1.06, 0.84);
               else this.tmpColor.setRGB(0.76, 0.96, 0.82);
             }
@@ -5310,24 +5355,13 @@ export class WorldRenderer {
 
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.boundingSphere = new THREE.Sphere(new THREE.Vector3(bCx, bCy, bCz), bRad);
+        im.matrixAutoUpdate = false;
+        im.updateMatrix();
         this.resourcesGroup.add(im);
 
-        let outlineMesh: THREE.InstancedMesh | undefined;
-        if (!sub.isCanopy) {
-          const outlineMat = this.assetManager.createMangaOutlineMaterial(1.10, false);
-          outlineMesh = new THREE.InstancedMesh(sub.geometry, outlineMat, list.length);
-          outlineMesh.instanceMatrix = im.instanceMatrix;
-          outlineMesh.count = im.count;
-          outlineMesh.castShadow = false;
-          outlineMesh.receiveShadow = false;
-          outlineMesh.name = '__manga_outline';
-          outlineMesh.userData.isMangaOutline = true;
-          outlineMesh.raycast = () => {};
-          outlineMesh.visible = this.outlinesEnabled;
-          this.resourcesGroup.add(outlineMesh);
-        }
-
-        batchMeshes.push({ instancedMesh: im, outlineMesh, localMatrix: sub.localMatrix, isCanopy: sub.isCanopy });
+        // No duplicate BackSide outlineMesh on chunked resources: applyOkamiMaterial already paints crisp sumi-e ink contours at 0 extra triangles!
+        batchMeshes.push({ instancedMesh: im, localMatrix: sub.localMatrix, isCanopy: sub.isCanopy });
       }
 
       for (let i = 0; i < list.length; i++) {
@@ -5348,6 +5382,7 @@ export class WorldRenderer {
         this.resourceSlots.set(r.id, {
           id: r.id,
           kind,
+          batchKey,
           batchIndex: i,
           baseMatrix,
           visibleInMesh: true,
@@ -5355,7 +5390,7 @@ export class WorldRenderer {
         });
       }
 
-      this.resourceBatches.set(kind, {
+      this.resourceBatches.set(batchKey, {
         kind,
         meshes: batchMeshes,
         instanceIds,
@@ -5451,7 +5486,7 @@ export class WorldRenderer {
         this.resourceLastAmountRatio.delete(rid);
         const slot = this.resourceSlots.get(rid);
         if (slot && slot.visibleInMesh) {
-          const batch = this.resourceBatches.get(slot.kind);
+          const batch = this.resourceBatches.get(slot.batchKey);
           if (batch) {
             for (let m = 0; m < batch.meshes.length; m++) {
               const entry = batch.meshes[m]!;
@@ -5463,6 +5498,13 @@ export class WorldRenderer {
         }
       }
     }
+
+    const scanAllResources =
+      this.frameCounter <= 3 ||
+      (this.frameCounter % 3) === 0 ||
+      this.resourceHitShakes.size > 0 ||
+      this.fallingTreeActive.size > 0;
+    if (!scanAllResources) return;
 
     this.seenFallingIds.clear();
 
@@ -5494,7 +5536,7 @@ export class WorldRenderer {
         slot.visibleInMesh = shouldShowInBatch;
         if (mineShrank) this.resourceLastAmountRatio.set(r.id, mineRatio);
         if (treeLeanChanged) this.resourceLastAmountRatio.set(r.id, remainRatio);
-        const batch = this.resourceBatches.get(slot.kind);
+        const batch = this.resourceBatches.get(slot.batchKey);
         if (batch) {
           const safeScale = clamp(r.scale, 0.6, 1.35);
           const treeXzScale = safeScale * (0.88 + hashId(r.id, 1) * 0.25);

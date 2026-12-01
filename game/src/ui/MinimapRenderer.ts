@@ -761,15 +761,20 @@ export class MinimapRenderer {
         const state = this.sampleFogAtWorld(fog, wx, wz);
 
         if (state === 0) {
-          data[idx] = 22;
-          data[idx + 1] = 18;
-          data[idx + 2] = 15;
-          data[idx + 3] = 240;
+          // Warm Ōkami unpainted Washi rice-paper scroll with gentle sumi-e cloud swirls!
+          const sw = Math.sin(px * 0.16 + py * 0.11) * 0.5 + 0.5;
+          const sw2 = Math.cos(px * 0.09 - py * 0.14 + sw * 1.4) * 0.5 + 0.5;
+          const cloud = Math.round(sw * 18 + sw2 * 14);
+          data[idx] = 216 - cloud;
+          data[idx + 1] = 198 - cloud;
+          data[idx + 2] = 160 - Math.round(cloud * 0.7);
+          data[idx + 3] = 242;
         } else if (state === 1) {
-          data[idx] = 24;
-          data[idx + 1] = 20;
-          data[idx + 2] = 16;
-          data[idx + 3] = 128;
+          // Explored memory: warm antiqued parchment wash
+          data[idx] = 68;
+          data[idx + 1] = 54;
+          data[idx + 2] = 38;
+          data[idx + 3] = 96;
         } else {
           data[idx + 3] = 0;
         }
@@ -843,17 +848,39 @@ export class MinimapRenderer {
 
   private drawDiamondBorder(ctx: CanvasRenderingContext2D): void {
     ctx.save();
-    this.traceDiamondPath(ctx);
-    ctx.strokeStyle = '#15110f';
-    ctx.lineWidth = 4;
+    // Subtle ukiyo-e golden cartographic grid hairline inside the scroll frame
+    ctx.strokeStyle = 'rgba(217, 164, 56, 0.20)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(this.cx, this.cy - this.ry);
+    ctx.lineTo(this.cx, this.cy + this.ry);
+    ctx.moveTo(this.cx - this.rx, this.cy);
+    ctx.lineTo(this.cx + this.rx, this.cy);
     ctx.stroke();
 
-    ctx.strokeStyle = '#d9a438';
-    ctx.lineWidth = 2.2;
+    // Outer sumi-e ink + burnished gold + vermilion lacquer triple diamond bezel
+    this.traceDiamondPath(ctx);
+    ctx.strokeStyle = '#15110f';
+    ctx.lineWidth = 5.5;
+    ctx.stroke();
+
+    ctx.strokeStyle = '#f5cc66';
+    ctx.lineWidth = 2.6;
     ctx.stroke();
 
     ctx.strokeStyle = '#c92b1d';
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+
+    // Inner recessed gold scroll hairline
+    ctx.beginPath();
+    ctx.moveTo(this.cx, this.cy - this.ry + 4);
+    ctx.lineTo(this.cx + this.rx - 5.5, this.cy);
+    ctx.lineTo(this.cx, this.cy + this.ry - 4);
+    ctx.lineTo(this.cx - this.rx + 5.5, this.cy);
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(245, 204, 102, 0.48)';
+    ctx.lineWidth = 0.9;
     ctx.stroke();
     ctx.restore();
   }

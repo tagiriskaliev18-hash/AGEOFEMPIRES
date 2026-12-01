@@ -147,6 +147,7 @@
         <button id="btn-reset-cam" class="top-btn" type="button" title="Сбросить угол камеры">Камера</button>
         <span class="top-divider"></span>
         <span id="hud-timer" class="match-timer">00:00</span>
+        <span id="hud-fps" class="fps-pill" title="Текущая частота кадров (FPS)">60 FPS</span>
         <button
           id="btn-time-of-day"
           class="top-btn top-btn-time phase-day"
@@ -247,6 +248,8 @@
             <button id="btn-sandbox-spirit" class="sandbox-action-btn" type="button" title="Восстановить Дух Ками до максимума">+Дух Ками</button>
             <button id="btn-sandbox-ai" class="sandbox-action-btn" type="button" title="Включить или выключить ИИ противника">ИИ: Выкл</button>
             <button id="btn-sandbox-reveal" class="sandbox-action-btn is-active" type="button" title="Открыть или скрыть туман войны">Туман: Откр</button>
+            <button id="btn-sandbox-kitsune" class="sandbox-action-btn sandbox-kitsune-btn" type="button" title="Добавить +100 к шкале Богини Кицунэ">🦊 +100 Кицунэ</button>
+            <button id="btn-sandbox-oni" class="sandbox-action-btn sandbox-oni-btn" type="button" title="Добавить +100 к шкале Демона Они">👹 +100 Они</button>
           </div>
         </div>
 
@@ -331,6 +334,52 @@
           <div class="minimap-corner mc-bottom"></div>
           <div class="minimap-corner mc-left"></div>
         </div>
+      </section>
+
+      <!-- Karma Art Dock: Dual Kitsune & Oni Fine-Art Cards + Live Vertical Column Gauges -->
+      <section id="hud-karma-dock" class="aoe-panel hud-karma-dock" title="Нажмите, чтобы открыть Свиток Пути Кицунэ ↔ Они (все отметки и бонусы)">
+        <button id="btn-open-karma" class="karma-dock-btn" type="button">
+          <div class="karma-dock-pair">
+            <!-- Kitsune Side -->
+            <div class="karma-mini-card karma-mini-kitsune">
+              <div class="karma-mini-art-wrap">
+                <img src="./assets/branding/art_kitsune.png" alt="Богиня Кицунэ" class="karma-mini-art" />
+                <span class="karma-mini-seal seal-kitsune">狐</span>
+              </div>
+              <div class="karma-mini-col-track" aria-hidden="true">
+                <div id="karma-dock-k-fill" class="karma-mini-col-fill fill-kitsune" style="height: 0%"></div>
+                <span class="km-tick" style="bottom: 20%"></span>
+                <span class="km-tick" style="bottom: 40%"></span>
+                <span class="km-tick" style="bottom: 60%"></span>
+                <span class="km-tick" style="bottom: 80%"></span>
+              </div>
+              <div class="karma-mini-label">
+                <span class="km-name km-name-k">Кицунэ</span>
+                <span id="karma-dock-k-val" class="km-val">0</span>
+              </div>
+            </div>
+
+            <!-- Oni Side -->
+            <div class="karma-mini-card karma-mini-oni">
+              <div class="karma-mini-col-track" aria-hidden="true">
+                <div id="karma-dock-o-fill" class="karma-mini-col-fill fill-oni" style="height: 0%"></div>
+                <span class="km-tick" style="bottom: 20%"></span>
+                <span class="km-tick" style="bottom: 40%"></span>
+                <span class="km-tick" style="bottom: 60%"></span>
+                <span class="km-tick" style="bottom: 80%"></span>
+              </div>
+              <div class="karma-mini-art-wrap">
+                <img src="./assets/branding/art_oni.png" alt="Демон Они" class="karma-mini-art" />
+                <span class="karma-mini-seal seal-oni">鬼</span>
+              </div>
+              <div class="karma-mini-label">
+                <span class="km-name km-name-o">Они</span>
+                <span id="karma-dock-o-val" class="km-val">0</span>
+              </div>
+            </div>
+          </div>
+          <div class="karma-dock-footer">Свиток Кармы · 狐 ↔ 鬼</div>
+        </button>
       </section>
 
       <!-- Center: Portrait & Selection / Queue -->
@@ -730,6 +779,156 @@
             </div>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Kitsune vs Oni Visual Vertical-Bar Fine-Art Scroll Modal (狐 ↔ 鬼) -->
+    <div id="karma-modal-overlay" class="overlay-backdrop karma-modal-backdrop" hidden>
+      <div class="karma-modal-card washi-scroll-card">
+        <header class="karma-modal-head">
+          <div class="karma-modal-title-group">
+            <span class="hanko-stamp-sm">狐</span>
+            <div>
+              <h2 class="karma-modal-title">
+                БОГИНЯ КИЦУНЭ (<span id="karma-modal-k-num">0</span> / 500)
+                <span class="karma-vs-sep">↔</span>
+                ДЕМОН ОНИ (<span id="karma-modal-o-num">0</span> / 500)
+              </h2>
+              <p class="karma-modal-sub">Два противоположных пути: возвышая одну силу, вы ослабляете другую</p>
+            </div>
+            <span class="hanko-stamp-sm karma-oni-hanko">鬼</span>
+          </div>
+          <button id="btn-karma-close" class="menu-secondary-btn karma-close-btn" type="button">✕ Закрыть [Esc]</button>
+        </header>
+
+        <div class="karma-triptych">
+          <!-- Left: Goddess Kitsune Fine-Art Hanging Portrait -->
+          <figure class="karma-art-frame frame-kitsune">
+            <img src="./assets/branding/art_kitsune.png" alt="Девятихвостая Богиня Кицунэ" />
+            <figcaption>
+              <span class="kaf-kanji">九尾の狐</span>
+              <span class="kaf-title">Богиня Кицунэ · Путь Света</span>
+            </figcaption>
+          </figure>
+
+          <!-- Center: TWO TRUE VERTICAL COLUMN SCALES (0..500) WITH MILESTONE BONUS PLAQUES -->
+          <div class="karma-columns-stage">
+            <!-- Kitsune Vertical Scale -->
+            <div class="karma-scale-block scale-kitsune">
+              <div class="karma-col-wrapper">
+                <div class="karma-col-rail rail-kitsune">
+                  <div id="karma-modal-k-fill" class="karma-col-fill fill-kitsune" style="height: 0%"></div>
+                </div>
+                <span class="karma-zero-tag">0</span>
+              </div>
+              <div id="karma-k-tiers" class="karma-tier-stack">
+                <div class="karma-tier-row" data-side="kitsune" data-tier="500">
+                  <span class="kt-connector"></span>
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">500</span><span class="kt-title">+400 Золота + 2 Ямабуси</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Откат &lt;500: золото в долг + уход отрядов врагу</div>
+                  </div>
+                </div>
+                <div class="karma-tier-row" data-side="kitsune" data-tier="400">
+                  <span class="kt-connector"></span>
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">400</span><span class="kt-title">+20% урон и реген 2 HP/с</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Священная аура · отключается ниже 400</div>
+                  </div>
+                </div>
+                <div class="karma-tier-row" data-side="kitsune" data-tier="300">
+                  <span class="kt-connector"></span>
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">300</span><span class="kt-title">3 Монаха Сохэя в дар</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Откат &lt;300: переходят врагу (даже павшие!)</div>
+                  </div>
+                </div>
+                <div class="karma-tier-row" data-side="kitsune" data-tier="200">
+                  <span class="kt-connector"></span>
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">200</span><span class="kt-title">+28% скорость добычи</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Благодать урожая · отключается ниже 200</div>
+                  </div>
+                </div>
+                <div class="karma-tier-row" data-side="kitsune" data-tier="100">
+                  <span class="kt-connector"></span>
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">100</span><span class="kt-title">+250 Пищи и +200 Дерева</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Откат &lt;100: изъятие ресурсов даже в минус</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Oni Vertical Scale -->
+            <div class="karma-scale-block scale-oni">
+              <div id="karma-o-tiers" class="karma-tier-stack stack-right">
+                <div class="karma-tier-row" data-side="oni" data-tier="500">
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">500</span><span class="kt-title">+450 Золота + 2 Акадзонаэ</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Откат &lt;500: золото в долг + переход врагу</div>
+                  </div>
+                  <span class="kt-connector"></span>
+                </div>
+                <div class="karma-tier-row" data-side="oni" data-tier="400">
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">400</span><span class="kt-title">+30% урон и ярость Они</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Кровавая мощь · отключается ниже 400</div>
+                  </div>
+                  <span class="kt-connector"></span>
+                </div>
+                <div class="karma-tier-row" data-side="oni" data-tier="300">
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">300</span><span class="kt-title">3 Багровых Самурая</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Откат &lt;300: уходят врагу (даже мёртвые!)</div>
+                  </div>
+                  <span class="kt-connector"></span>
+                </div>
+                <div class="karma-tier-row" data-side="oni" data-tier="200">
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">200</span><span class="kt-title">Печать Войны Они</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Усиленный натиск клана · блок ниже 200</div>
+                  </div>
+                  <span class="kt-connector"></span>
+                </div>
+                <div class="karma-tier-row" data-side="oni" data-tier="100">
+                  <div class="kt-plaque">
+                    <div class="kt-head"><span class="kt-mark">100</span><span class="kt-title">+250 Золота и +150 Камня</span><span class="kt-check">✓</span></div>
+                    <div class="kt-sub">Откат &lt;100: изъятие ресурсов даже в минус</div>
+                  </div>
+                  <span class="kt-connector"></span>
+                </div>
+              </div>
+              <div class="karma-col-wrapper">
+                <div class="karma-col-rail rail-oni">
+                  <div id="karma-modal-o-fill" class="karma-col-fill fill-oni" style="height: 0%"></div>
+                </div>
+                <span class="karma-zero-tag">0</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Demon Oni Fine-Art Hanging Portrait -->
+          <figure class="karma-art-frame frame-oni">
+            <img src="./assets/branding/art_oni.png" alt="Демон Они" />
+            <figcaption>
+              <span class="kaf-kanji">鬼王の道</span>
+              <span class="kaf-title">Демон Они · Путь Тьмы</span>
+            </figcaption>
+          </figure>
+        </div>
+
+        <footer class="karma-rules-strip">
+          <div>
+            <strong>🦊 Как растить Кицунэ:</strong> выполнение квестов долины (+100..+120), постройка Святилищ Дзиндзя (+35), найм Сохэев/Ямабуси (+15) и Дзумамото (+50).
+          </div>
+          <div>
+            <strong>👹 Как растить Они:</strong> убийство вражеских крестьян (+18), призыв Демона Онидзюцу (+55) и жестокая война.
+          </div>
+          <div>
+            <strong>⚖ Кара отступничества:</strong> рост одной шкалы снижает другую. При падении ниже рубежа дары изымаются обратно (ресурсы — вплоть до отрицательного долга, отряды — переходят врагу).
+          </div>
+        </footer>
       </div>
     </div>
 

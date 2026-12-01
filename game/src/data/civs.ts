@@ -202,10 +202,10 @@ export const BRUSH_POWERS: Record<BrushPowerId, BrushPowerDef> = {
     nameEn: 'Thunderstorm',
     kanji: '迅雷',
     description:
-      'Кисть Грозы обрушивает разряд с небес, поражая вражеские отряды и укрепления сокрушительным духовным уроном.',
+      'Кисть Грозы обрушивает разряд с небес (откат 2 мин), нанося умеренный духовный урон вражеским отрядам и укреплениям в области.',
     spiritCost: 65,
-    cooldown: 25,
-    radius: 8.5,
+    cooldown: 120,
+    radius: 6.0,
     hotkey: '2',
     iconPath: 'icons/brush_thunder.png',
     color: '#e5b83b',

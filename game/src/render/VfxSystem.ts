@@ -2194,6 +2194,24 @@ export class VfxSystem {
             );
           }
         }
+      } else if (p.kind === 'hunting_spear') {
+        if (vis.trailTimer >= 0.036) {
+          vis.trailTimer = 0;
+          this.spawnParticle(
+            p.pos.x,
+            p.pos.y,
+            p.pos.z,
+            0,
+            0.08,
+            0,
+            0.16,
+            0.08,
+            0.015,
+            0,
+            1.4,
+            0xe8d5a8,
+          );
+        }
       } else if (p.kind === 'shiro_arrow') {
         if (vis.trailTimer >= 0.022) {
           vis.trailTimer = 0;
@@ -2454,6 +2472,32 @@ export class VfxSystem {
         ringA.castShadow = false;
         ringB.castShadow = false;
         g.add(core, shell, ringA, ringB);
+        root = g;
+        break;
+      }
+      case 'hunting_spear': {
+        const g = new THREE.Group();
+        const shaft = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.028, 0.036, 1.55, 6),
+          new THREE.MeshStandardMaterial({ color: 0x7c5328, roughness: 0.78 }),
+        );
+        shaft.rotation.x = Math.PI * 0.5;
+        const head = new THREE.Mesh(
+          new THREE.ConeGeometry(0.068, 0.34, 5),
+          new THREE.MeshStandardMaterial({ color: 0xd0d6de, metalness: 0.72, roughness: 0.28 }),
+        );
+        head.rotation.x = Math.PI * 0.5;
+        head.position.z = 0.90;
+        const tassel = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.048, 0.048, 0.12, 6),
+          new THREE.MeshBasicMaterial({ color: 0xd62d20 }),
+        );
+        tassel.rotation.x = Math.PI * 0.5;
+        tassel.position.z = 0.66;
+        shaft.castShadow = false;
+        head.castShadow = false;
+        tassel.castShadow = false;
+        g.add(shaft, head, tassel);
         root = g;
         break;
       }

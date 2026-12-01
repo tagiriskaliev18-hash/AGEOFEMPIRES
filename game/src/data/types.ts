@@ -28,7 +28,7 @@ export interface Resources {
   stone: number;
 }
 
-export type VillagerTool = 'axe' | 'pick' | 'hoe' | 'hammer' | 'knife' | 'basket';
+export type VillagerTool = 'axe' | 'pick' | 'hoe' | 'hammer' | 'knife' | 'basket' | 'spear';
 
 export type BrushPowerId = 'bloom' | 'thunder' | 'gale';
 
@@ -194,7 +194,8 @@ export type ProjectileKind =
   | 'kappa_water_orb'
   | 'solar_orb'
   | 'dragon_fireball'
-  | 'shiro_arrow';
+  | 'shiro_arrow'
+  | 'hunting_spear';
 
 export type TechId =
   | 'straw_sandals'
@@ -607,7 +608,9 @@ export type SimEventType =
   | 'quest_samurai_depart'
   | 'shumon_raid'
   | 'sunmo_gift'
-  | 'shinobi_stealth';
+  | 'shinobi_stealth'
+  | 'farm_occupied'
+  | 'karma_shift';
 
 export interface SimEvent {
   type: SimEventType;
@@ -639,6 +642,12 @@ export interface PlayerState {
   /** Unlocked by completing the Edoia Tribe quest (destroying Shumon Nomads): 30s Global Ceasefire, 180s CD */
   sunmoGiftUnlocked?: boolean;
   sunmoGiftCooldown?: number;
+  /** Opposing Karma Scale: -500 (Demon Oni 500) .. 0 .. +500 (Goddess Kitsune 500) */
+  alignment: number;
+  kitsuneGrantedTiers: number[];
+  oniGrantedTiers: number[];
+  kitsuneBonusUnitIds: number[];
+  oniBonusUnitIds: number[];
   stats: {
     unitsTrained: number;
     unitsLost: number;

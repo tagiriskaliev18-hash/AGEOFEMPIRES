@@ -496,7 +496,8 @@ export class AssetManager {
       const geo = mesh.geometry;
       if (!geo || !geo.attributes?.position) continue;
       const triCount = geo.index ? geo.index.count / 3 : geo.attributes.position.count / 3;
-      if (triCount < 55) continue;
+      // Skip tiny meshes AND ultra-high-poly sculpted meshes (>10k tris already get crisp shader sumi-e ink rims for 0 extra tris!)
+      if (triCount < 55 || triCount > 10000) continue;
 
       const firstMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
       const stdMat = firstMat instanceof THREE.MeshStandardMaterial ? firstMat : null;
@@ -732,10 +733,10 @@ export class AssetManager {
 
         // Soft sumi-e calligraphy ink rim + warm sunlit ivory brush highlight along silhouette
         float rim = 1.0 - clamp( abs( dot( nF, normalize( vViewPosition ) ) ), 0.0, 1.0 );
-        float ink = smoothstep( 0.62, 0.86, rim );
-        float sunRim = smoothstep( 0.46, 0.70, rim ) * ( 1.0 - ink ) * smoothstep( 0.24, 0.80, okamiLightLvl ) * max( 0.25, nF.y );
-        outgoingLight += vec3( 1.0, 0.96, 0.84 ) * sunRim * ${(sunRimStrength * 1.15).toFixed(3)};
-        outgoingLight = mix( outgoingLight, vec3( 0.020, 0.016, 0.028 ), ink * ${(inkStrength * 0.82).toFixed(3)} );
+        float ink = smoothstep( 0.58, 0.84, rim );
+        float sunRim = smoothstep( 0.44, 0.68, rim ) * ( 1.0 - ink ) * smoothstep( 0.24, 0.80, okamiLightLvl ) * max( 0.25, nF.y );
+        outgoingLight += vec3( 1.0, 0.96, 0.84 ) * sunRim * ${(sunRimStrength * 1.25).toFixed(3)};
+        outgoingLight = mix( outgoingLight, vec3( 0.018, 0.014, 0.024 ), ink * ${(inkStrength * 0.92).toFixed(3)} );
 
         // Soft watercolor petal/leaf rim ink on tree canopies (clean painted foliage clouds, no harsh black speckle)
         ${

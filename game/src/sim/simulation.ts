@@ -415,6 +415,11 @@ export class GameSimulation implements SimCommandHost {
       maxPopCap: this.config.populationLimit,
       researchedTechs: [],
       techsInProgress: [],
+      alignment: 0,
+      kitsuneGrantedTiers: [],
+      oniGrantedTiers: [],
+      kitsuneBonusUnitIds: [],
+      oniBonusUnitIds: [],
       stats: {
         unitsTrained: 0,
         unitsLost: 0,
@@ -466,7 +471,7 @@ export class GameSimulation implements SimCommandHost {
       const y = this.map.sampleHeight(a.x, a.z);
       const isAmaterasu = a.kind === 'amaterasu_wolf';
       const hp = isAmaterasu ? 999 : a.kind === 'deer' ? 14 : 12;
-      const food = a.kind === 'deer' ? 140 : 0;
+      const food = a.kind === 'deer' ? 280 : 0;
       this.animals.push({
         id: this.nextId++,
         kind: a.kind,
@@ -1175,6 +1180,160 @@ export class GameSimulation implements SimCommandHost {
     player.brushCooldowns = { bloom: 0, thunder: 0, gale: 0 };
   }
 
+  public sandboxAdjustKarma(team: TeamId, delta: number): void {
+    this.adjustAlignment(team, delta, delta > 0 ? `Дар Кицунэ (+${delta})` : `Гнев Они (+${Math.abs(delta)})`);
+  }
+
+  /**
+   * Opposing Karma System: Goddess Kitsune (alignment 0..+500) vs Demon Oni (alignment 0..-500).
+   * Raising one strictly lowers the other. Dropping below a tier revokes passives, reclaims
+   * gifted resources even into NEGATIVE DEBT, and defects gifted units (even dead ones!) to an enemy clan.
+   */
+  public adjustAlignment(team: TeamId, delta: number, reason = ''): void {
+    if (!isPlayableTeam(team)) return;
+    const player = this.players[team];
+    if (!player || player.defeated) return;
+
+    const prev = player.alignment ?? 0;
+    const next = clamp(prev + delta, -500, 500);
+    player.alignment = next;
+
+    const kitsuneScore = Math.max(0, next);
+    const oniScore = Math.max(0, -next);
+
+    const basePos = this.map.playerBases[team] ?? this.map.playerBase;
+    const spawnBonusUnits = (kind: UnitKind, count: number, bucket: number[]): void => {
+      for (let i = 0; i < count; i++) {
+        const ang = (i / Math.max(1, count)) * Math.PI * 2 + this.rng() * 0.5;
+        const sx = clamp(basePos.x + Math.cos(ang) * 6.5, -MAP_HALF + 3, MAP_HALF - 3);
+        const sz = clamp(basePos.z + Math.sin(ang) * 6.5, -MAP_HALF + 3, MAP_HALF - 3);
+        const spawned = this.spawnUnitEntity(team, kind, sx, sz, ang);
+        bucket.push(spawned.id);
+      }
+      this.recomputePopulation(team);
+    };
+
+    const pickEnemyTeam = (): PlayableTeamId => {
+      for (const other of this.activeTeams) {
+        if (other !== team && !this.players[other].defeated) return other;
+      }
+      return team === 0 ? 1 : 0;
+    };
+
+    const defectUnits = (bucket: number[], fallbackKind: UnitKind): void => {
+      const enemy = pickEnemyTeam();
+      const enemyBase = this.map.playerBases[enemy] ?? this.map.aiBase;
+      for (let i = 0; i < bucket.length; i++) {
+        const uid = bucket[i]!;
+        const existing = this.units.find((u) => u.id === uid && u.hp > 0);
+        if (existing) {
+          existing.team = enemy;
+          existing.selected = false;
+          existing.order = { kind: 'attack_move', targetPos: { x: basePos.x, z: basePos.z } };
+        } else {
+          const ang = i * 1.3;
+          const ex = clamp(enemyBase.x + Math.cos(ang) * 5.5, -MAP_HALF + 3, MAP_HALF - 3);
+          const ez = clamp(enemyBase.z + Math.sin(ang) * 5.5, -MAP_HALF + 3, MAP_HALF - 3);
+          this.spawnUnitEntity(enemy, fallbackKind, ex, ez, ang);
+        }
+      }
+      bucket.length = 0;
+      this.recomputePopulation(team);
+      this.recomputePopulation(enemy);
+    };
+
+    // --- KITSUNE TIERS (100 / 200 / 300 / 400 / 500) ---
+    const kTiers = [100, 200, 300, 400, 500];
+    for (const tier of kTiers) {
+      const has = player.kitsuneGrantedTiers.includes(tier);
+      if (kitsuneScore >= tier && !has) {
+        player.kitsuneGrantedTiers.push(tier);
+        if (tier === 100) {
+          player.resources.food += 250;
+          player.resources.wood += 200;
+        } else if (tier === 300) {
+          spawnBonusUnits('sohei', 3, player.kitsuneBonusUnitIds);
+        } else if (tier === 500) {
+          player.resources.gold += 400;
+          spawnBonusUnits('uesugi_yamabushi', 2, player.kitsuneBonusUnitIds);
+        }
+        this.events.push({
+          type: 'karma_shift',
+          team,
+          pos: { x: basePos.x, y: this.map.sampleHeight(basePos.x, basePos.z) + 1.5, z: basePos.z },
+          detail: `kitsune_up:${tier}:Богиня Кицунэ (${tier}/500) · Благословение открыто!`,
+        });
+      } else if (kitsuneScore < tier && has) {
+        player.kitsuneGrantedTiers = player.kitsuneGrantedTiers.filter((t) => t !== tier);
+        if (tier === 100) {
+          player.resources.food -= 250;
+          player.resources.wood -= 200;
+        } else if (tier === 300) {
+          defectUnits(player.kitsuneBonusUnitIds, 'sohei');
+        } else if (tier === 500) {
+          player.resources.gold -= 400;
+          defectUnits(player.kitsuneBonusUnitIds, 'uesugi_yamabushi');
+        }
+        this.events.push({
+          type: 'karma_shift',
+          team,
+          pos: { x: basePos.x, y: this.map.sampleHeight(basePos.x, basePos.z) + 1.5, z: basePos.z },
+          detail: `kitsune_down:${tier}:Кара отступничества Кицунэ (<${tier}) · Дары изъяты!`,
+        });
+      }
+    }
+
+    // --- ONI TIERS (100 / 200 / 300 / 400 / 500) ---
+    const oTiers = [100, 200, 300, 400, 500];
+    for (const tier of oTiers) {
+      const has = player.oniGrantedTiers.includes(tier);
+      if (oniScore >= tier && !has) {
+        player.oniGrantedTiers.push(tier);
+        if (tier === 100) {
+          player.resources.gold += 250;
+          player.resources.stone += 150;
+        } else if (tier === 300) {
+          spawnBonusUnits('samurai', 3, player.oniBonusUnitIds);
+        } else if (tier === 500) {
+          player.resources.gold += 450;
+          spawnBonusUnits('takeda_akazonae', 2, player.oniBonusUnitIds);
+        }
+        this.events.push({
+          type: 'karma_shift',
+          team,
+          pos: { x: basePos.x, y: this.map.sampleHeight(basePos.x, basePos.z) + 1.5, z: basePos.z },
+          detail: `oni_up:${tier}:Демон Они (${tier}/500) · Тёмный дар пробуждён!`,
+        });
+      } else if (oniScore < tier && has) {
+        player.oniGrantedTiers = player.oniGrantedTiers.filter((t) => t !== tier);
+        if (tier === 100) {
+          player.resources.gold -= 250;
+          player.resources.stone -= 150;
+        } else if (tier === 300) {
+          defectUnits(player.oniBonusUnitIds, 'samurai');
+        } else if (tier === 500) {
+          player.resources.gold -= 450;
+          defectUnits(player.oniBonusUnitIds, 'takeda_akazonae');
+        }
+        this.events.push({
+          type: 'karma_shift',
+          team,
+          pos: { x: basePos.x, y: this.map.sampleHeight(basePos.x, basePos.z) + 1.5, z: basePos.z },
+          detail: `oni_down:${tier}:Кара Они (<${tier}) · Тёмные дары отозваны!`,
+        });
+      }
+    }
+
+    if (reason && Math.abs(delta) >= 15) {
+      this.events.push({
+        type: 'karma_shift',
+        team,
+        pos: { x: basePos.x, y: this.map.sampleHeight(basePos.x, basePos.z) + 1.0, z: basePos.z },
+        detail: `${delta > 0 ? 'kitsune_info' : 'oni_info'}:${Math.round(Math.abs(next))}:${reason}`,
+      });
+    }
+  }
+
   /**
    * Cast one of the 3 Ōkami Celestial Brush powers:
    * - bloom (桜花): 40 Spirit, 18s CD, 12m radius -> +70 HP & 12s buff to allies
@@ -1207,7 +1366,6 @@ export class GameSimulation implements SimCommandHost {
     const cx = clamp(x, -MAP_HALF + 1, MAP_HALF - 1);
     const cz = clamp(z, -MAP_HALF + 1, MAP_HALF - 1);
     const cy = this.map.sampleHeight(cx, cz);
-    const enemyTeam: TeamId = team === 0 ? 1 : 0;
 
     if (powerId === 'bloom') {
       const rSq = power.radius * power.radius;
@@ -1232,18 +1390,18 @@ export class GameSimulation implements SimCommandHost {
     if (powerId === 'thunder') {
       const rSq = power.radius * power.radius;
       for (const u of this.units) {
-        if (u.team !== enemyTeam || u.hp <= 0 || u.garrisonedInId !== null) continue;
+        if (u.team === team || !this.areTeamsHostile(team, u.team) || u.hp <= 0 || u.garrisonedInId !== null) continue;
         const dx = u.x - cx;
         const dz = u.z - cz;
         if (dx * dx + dz * dz <= rSq) {
-          this.applyDamageToUnit(u, 95, 'spirit', team, 0.28);
+          this.applyDamageToUnit(u, 50, 'spirit', team, 0.24);
         }
       }
       for (const b of this.buildings) {
-        if (b.team !== enemyTeam || b.hp <= 0) continue;
+        if (b.team === team || !this.areTeamsHostile(team, b.team) || b.hp <= 0) continue;
         const dist = Math.hypot(b.x - cx, b.z - cz);
         if (dist <= power.radius + b.radius * 0.5) {
-          this.applyDamageToBuilding(b, 95, 'spirit', team);
+          this.applyDamageToBuilding(b, 65, 'spirit', team);
         }
       }
       this.events.push({
@@ -2377,26 +2535,110 @@ export class GameSimulation implements SimCommandHost {
     }
   }
 
+  private getAssignedFarmWorker(farmId: number, excludeUnitId?: number): UnitEntity | undefined {
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (u.hp <= 0 || u.garrisonedInId !== null || u.id === excludeUnitId) continue;
+      if (u.order.kind === 'gather' && u.order.targetId === farmId) return u;
+      if (u.order.kind === 'return_resource' && u.lastGatherNodeId === farmId) return u;
+    }
+    return undefined;
+  }
+
+  private findFreeOwnFarm(team: TeamId, nearX: number, nearZ: number, excludeIds: Set<number>): BuildingEntity | null {
+    let best: BuildingEntity | null = null;
+    let bestDist = 34;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (
+        b.team !== team ||
+        b.kind !== 'farm' ||
+        b.hp <= 0 ||
+        !b.isConstructed ||
+        (b.foodRemaining ?? 0) <= 0 ||
+        excludeIds.has(b.id)
+      ) {
+        continue;
+      }
+      if (this.getAssignedFarmWorker(b.id)) continue;
+      const d = Math.hypot(b.x - nearX, b.z - nearZ);
+      if (d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
   public issueGatherFarm(unitIds: number[], farmId: number): void {
     const farm = this.buildings.find(
       (b) => b.id === farmId && b.kind === 'farm' && b.hp > 0 && (b.foodRemaining ?? 0) > 0
     );
     if (!farm) return;
     const units = this.getAliveUnitsByIds(unitIds).filter((u) => UNITS[u.kind].canGather);
+    if (units.length === 0) return;
+
+    // Unconstructed farms can still be built by multiple villagers; once built, STRICTLY 1 villager per rice paddy!
+    if (!farm.isConstructed) {
+      for (const u of units) {
+        this.cancelPendingAttack(u);
+        u.gatherTool = null;
+        if (u.carryKind !== null && u.carryKind !== 'food' && u.carryAmount > 0) {
+          u.carryAmount = 0;
+        }
+        u.carryKind = 'food';
+        u.lastGatherNodeId = farm.id;
+        u.order = { kind: 'build', targetId: farm.id, targetPos: { x: farm.x, z: farm.z } };
+        u.waypoints = this.findUnitPath(u, farm.x, farm.z);
+      }
+      return;
+    }
+
+    const claimedFarms = new Set<number>();
+    const existingWorker = this.getAssignedFarmWorker(farm.id);
+    if (existingWorker && !units.some((u) => u.id === existingWorker.id)) {
+      claimedFarms.add(farm.id);
+    }
+
+    let warnedBusy = false;
     for (const u of units) {
+      let targetFarm: BuildingEntity | null = null;
+      if (!claimedFarms.has(farm.id)) {
+        targetFarm = farm;
+        claimedFarms.add(farm.id);
+      } else if (existingWorker && existingWorker.id === u.id) {
+        targetFarm = farm;
+        claimedFarms.add(farm.id);
+      } else {
+        targetFarm = this.findFreeOwnFarm(u.team, farm.x, farm.z, claimedFarms);
+        if (targetFarm) {
+          claimedFarms.add(targetFarm.id);
+        }
+      }
+
+      if (!targetFarm) {
+        if (!warnedBusy) {
+          warnedBusy = true;
+          this.events.push({
+            type: 'farm_occupied',
+            team: u.team,
+            pos: { x: farm.x, y: farm.y + 1.0, z: farm.z },
+            entityId: farm.id,
+            detail: 'На одном рисовом поле может работать только 1 крестьянин',
+          });
+        }
+        continue;
+      }
+
       this.cancelPendingAttack(u);
       u.gatherTool = null;
       if (u.carryKind !== null && u.carryKind !== 'food' && u.carryAmount > 0) {
         u.carryAmount = 0;
       }
       u.carryKind = 'food';
-      u.lastGatherNodeId = farm.id;
-      if (!farm.isConstructed) {
-        u.order = { kind: 'build', targetId: farm.id, targetPos: { x: farm.x, z: farm.z } };
-      } else {
-        u.order = { kind: 'gather', targetId: farm.id, targetPos: { x: farm.x, z: farm.z } };
-      }
-      u.waypoints = this.findUnitPath(u, farm.x, farm.z);
+      u.lastGatherNodeId = targetFarm.id;
+      u.order = { kind: 'gather', targetId: targetFarm.id, targetPos: { x: targetFarm.x, z: targetFarm.z } };
+      u.waypoints = this.findUnitPath(u, targetFarm.x, targetFarm.z);
     }
   }
 
@@ -3174,6 +3416,16 @@ export class GameSimulation implements SimCommandHost {
       player.brushCooldowns.bloom = Math.max(0, player.brushCooldowns.bloom - dt);
       player.brushCooldowns.thunder = Math.max(0, player.brushCooldowns.thunder - dt);
       player.brushCooldowns.gale = Math.max(0, player.brushCooldowns.gale - dt);
+
+      // Kitsune Tier 400 passive: gentle sacred regeneration (+2 HP/s) for all clan units
+      if ((player.alignment ?? 0) >= 400) {
+        for (let ui = 0; ui < this.units.length; ui++) {
+          const u = this.units[ui]!;
+          if (u.team === team && u.hp > 0 && u.hp < u.maxHp) {
+            u.hp = Math.min(u.maxHp, u.hp + 2.0 * dt);
+          }
+        }
+      }
       if (player.sunmoGiftCooldown && player.sunmoGiftCooldown > 0) {
         player.sunmoGiftCooldown = Math.max(0, player.sunmoGiftCooldown - dt);
       }
@@ -3411,6 +3663,17 @@ export class GameSimulation implements SimCommandHost {
 
     const spawned = this.spawnUnitEntity(bldg.team, unitKind, sx, sz, bldg.rotation);
     player.stats.unitsTrained++;
+
+    // Karma shifts on training sacred monks / heroes
+    if (isPlayableTeam(bldg.team)) {
+      if (unitKind === 'sohei' || unitKind === 'uesugi_yamabushi') {
+        this.adjustAlignment(bldg.team, 15, 'Найм священного воина (+15 Кицунэ)');
+      } else if (unitKind === 'hero_dzumamoto') {
+        this.adjustAlignment(bldg.team, 50, 'Призыв Дзумамото (+50 Кицунэ)');
+      } else if (unitKind === 'hero_onijutsu') {
+        this.adjustAlignment(bldg.team, -55, 'Призыв Демона Онидзюцу (+55 Они)');
+      }
+    }
 
     if (bldg.rallyPoint) {
       this.issueMove([spawned.id], bldg.rallyPoint.x, bldg.rallyPoint.z, false);
@@ -4260,12 +4523,25 @@ export class GameSimulation implements SimCommandHost {
       return;
     }
 
-    // Rice Paddy (Farm)
+    // Rice Paddy (Farm) — STRICTLY 1 villager per farm!
     const farm = this.buildings.find((b) => b.id === targetId && b.kind === 'farm');
     if (farm) {
       if (farm.hp <= 0 || (farm.foodRemaining ?? 0) <= 0) {
         if (u.carryAmount > 0) {
           this.switchToReturnResource(u);
+        } else {
+          u.gatherTool = null;
+          u.order = { kind: 'idle' };
+          u.animState = 'Idle';
+        }
+        return;
+      }
+
+      const rival = this.getAssignedFarmWorker(farm.id, u.id);
+      if (rival && rival.id < u.id) {
+        const freeFarm = this.findFreeOwnFarm(u.team, farm.x, farm.z, new Set([farm.id]));
+        if (freeFarm) {
+          this.issueGatherFarm([u.id], freeFarm.id);
         } else {
           u.gatherTool = null;
           u.order = { kind: 'idle' };
@@ -4637,8 +4913,17 @@ export class GameSimulation implements SimCommandHost {
           detail: bldg.kind,
         });
 
+        if (bldg.kind === 'shrine' && isPlayableTeam(bldg.team)) {
+          this.adjustAlignment(bldg.team, 35, 'Построено Святилище Дзиндзя (+35 Кицунэ)');
+        }
         if (bldg.kind === 'farm') {
-          this.issueGatherFarm([u.id], bldg.id);
+          if (!this.getAssignedFarmWorker(bldg.id, u.id)) {
+            this.issueGatherFarm([u.id], bldg.id);
+          } else {
+            u.gatherTool = null;
+            u.order = { kind: 'idle' };
+            u.animState = 'Idle';
+          }
         } else if (bldg.kind === 'wall') {
           // Auto-chain builder to the next unconstructed wall segment along the fortification line
           let nextWall: BuildingEntity | null = null;
@@ -4788,7 +5073,10 @@ export class GameSimulation implements SimCommandHost {
       return;
     }
 
-    const effRange = this.getEffectiveUnitRange(u) + animal.radius + u.radius + 0.4;
+    const isVillagerHunter = u.kind === 'villager';
+    const effRange = isVillagerHunter
+      ? 7.6 + animal.radius + u.radius
+      : this.getEffectiveUnitRange(u) + animal.radius + u.radius + 0.4;
     const dist = Math.hypot(animal.x - u.x, animal.z - u.z);
     if (dist > effRange) {
       this.moveUnitTowardPoint(u, animal.x, animal.z, dt, true);
@@ -4796,21 +5084,21 @@ export class GameSimulation implements SimCommandHost {
     }
 
     const stats = UNITS[u.kind];
-    const rate = this.getEffectiveAttackRate(u);
+    const rate = isVillagerHunter ? 1.35 : this.getEffectiveAttackRate(u);
     u.vx = 0;
     u.vz = 0;
-    u.gatherTool = u.kind === 'villager' ? 'knife' : null;
+    u.gatherTool = isVillagerHunter ? 'spear' : null;
     u.rotation = Math.atan2(animal.x - u.x, animal.z - u.z);
 
     if (u.attackCooldown <= 0) {
       u.attackSeq++;
-      u.animState = !stats.projectileKind && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+      u.animState = !stats.projectileKind && !isVillagerHunter && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
       u.attackCooldown = rate;
-      u.pendingAttackTimer = rate * (stats.hitTiming ?? 0.35);
+      u.pendingAttackTimer = isVillagerHunter ? 0.34 : rate * (stats.hitTiming ?? 0.35);
       u.pendingAttackTargetId = animal.id;
       u.pendingAttackTargetType = 'animal';
     } else {
-      u.animState = !stats.projectileKind && u.attackSeq > 0 && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+      u.animState = !stats.projectileKind && !isVillagerHunter && u.attackSeq > 0 && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
     }
   }
 
@@ -4960,6 +5248,7 @@ export class GameSimulation implements SimCommandHost {
   private getProjectileArcHeight(kind: ProjectileKind, isBuildingTarget: boolean): number {
     if (kind === 'boulder') return isBuildingTarget ? 8.5 : 7.5;
     if (kind === 'arrow' || kind === 'shiro_arrow') return isBuildingTarget ? 2.0 : 1.7;
+    if (kind === 'hunting_spear') return 1.35;
     if (kind === 'dragon_fireball') return 1.1;
     return 0;
   }
@@ -4977,6 +5266,32 @@ export class GameSimulation implements SimCommandHost {
       const animal = this.animals.find((a) => a.id === targetId && !a.dead);
       if (!animal || animal.isSacred) return;
       const { damage } = this.computeUnitAttackOutput(u, null);
+
+      if (u.kind === 'villager') {
+        // Villagers throw hunting spears at wildlife from range!
+        this.spawnProjectile({
+          kind: 'hunting_spear',
+          team: u.team,
+          damage: Math.max(8, damage),
+          damageType: 'pierce',
+          bonusVsBuilding: 0,
+          splashRadius: 0,
+          startPos: { x: u.x, y: u.y + 1.45, z: u.z },
+          targetPos: { x: animal.x, y: animal.y + 0.85, z: animal.z },
+          targetId: animal.id,
+          targetType: 'animal',
+          speed: 22,
+          arcHeight: 1.35,
+        });
+        this.events.push({
+          type: 'arrow_fired',
+          team: u.team,
+          pos: { x: u.x, y: u.y + 1.45, z: u.z },
+          entityId: u.id,
+          detail: 'hunting_spear',
+        });
+        return;
+      }
 
       if (stats.projectileKind) {
         this.spawnProjectile({
@@ -6654,6 +6969,12 @@ export class GameSimulation implements SimCommandHost {
     if (attacker.solarBuffTimer && attacker.solarBuffTimer > 0) {
       atk = Math.round(atk * 1.4); // Dzumamoto Solar Zenith +40% damage!
     }
+    // Karma Tier 400 damage bonuses: Kitsune +20%, Oni +30%
+    if ((player.alignment ?? 0) >= 400) {
+      atk = Math.round(atk * 1.20);
+    } else if ((player.alignment ?? 0) <= -400) {
+      atk = Math.round(atk * 1.30);
+    }
     if (attacker.curseTimer && attacker.curseTimer > 0) {
       atk = Math.max(1, Math.round(atk * 0.62)); // Dzumamoto Eclipse Curse -38% damage!
     }
@@ -6758,6 +7079,10 @@ export class GameSimulation implements SimCommandHost {
     this.maybeEmitUnderAttack(target.team, target.x, target.y, target.z, target.id);
 
     if (target.hp <= 0) {
+      // Slaughtering enemy villagers raises Demon Oni karma (+18 Oni)
+      if (target.kind === 'villager' && isPlayableTeam(attackerTeam) && attackerTeam !== target.team) {
+        this.adjustAlignment(attackerTeam, -18, 'Убийство крестьянина (+18 Они)');
+      }
       this.cancelPendingAttack(target);
       target.gatherTool = null;
       target.animState = 'Death';
@@ -6978,6 +7303,9 @@ export class GameSimulation implements SimCommandHost {
     }
     if (unit.buffTimer && unit.buffTimer > 0) {
       mult *= 1.25;
+    }
+    if ((player.alignment ?? 0) >= 200) {
+      mult *= 1.28; // Kitsune Tier 200: +28% gathering speed
     }
     if (unit.team === 1) {
       mult *= getAIDifficultyEcoMultiplier(this.config.difficulty);
@@ -7453,6 +7781,7 @@ export class GameSimulation implements SimCommandHost {
           pos: { x: targetHome.x, y: this.map.sampleHeight(targetHome.x, targetHome.z) + 1.2, z: targetHome.z },
           detail: 'samurai_wife',
         });
+        this.adjustAlignment(winTeam, 100, 'Спасение жены самурая (+100 Кицунэ)');
 
         // Cleanly remove both Samurai & Wife so the mounted pair rides away smoothly!
         if (samurai) {
@@ -7578,6 +7907,7 @@ export class GameSimulation implements SimCommandHost {
           pos: { x: eq.edoiaCenter.x, y: this.map.sampleHeight(eq.edoiaCenter.x, eq.edoiaCenter.z) + 1.6, z: eq.edoiaCenter.z },
           detail: 'edoia_sunmo_gift',
         });
+        this.adjustAlignment(winTeam, 120, 'Освобождение племени Эдуя (+120 Кицунэ)');
       }
     }
 

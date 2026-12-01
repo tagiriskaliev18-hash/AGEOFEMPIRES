@@ -90,6 +90,7 @@ export interface HudCallbacks {
   onSandboxAddSpirit: () => void;
   onSandboxToggleAi: () => void;
   onSandboxToggleReveal: () => void;
+  onSandboxAdjustKarma?: (delta: number) => void;
   onSelectBrushPower: (power: BrushPowerId | null) => void;
   onCastBrushPower?: (power: BrushPowerId, x: number, z: number) => void;
   onBuildSelect: (kind: BuildingKind) => void;
@@ -519,6 +520,19 @@ export class HudController {
   private endgameSubtitle = this.reqEl('endgame-subtitle');
   private endgameStats = this.reqEl('endgame-stats');
 
+  // FPS pill & Kitsune vs Oni Visual Vertical-Bar Karma UI
+  private hudFpsEl = document.getElementById('hud-fps');
+  private karmaModalOverlay = document.getElementById('karma-modal-overlay');
+  private karmaDockKFill = document.getElementById('karma-dock-k-fill');
+  private karmaDockOFill = document.getElementById('karma-dock-o-fill');
+  private karmaDockKVal = document.getElementById('karma-dock-k-val');
+  private karmaDockOVal = document.getElementById('karma-dock-o-val');
+  private karmaModalKNum = document.getElementById('karma-modal-k-num');
+  private karmaModalONum = document.getElementById('karma-modal-o-num');
+  private karmaModalKFill = document.getElementById('karma-modal-k-fill');
+  private karmaModalOFill = document.getElementById('karma-modal-o-fill');
+  private lastKarmaSig = '';
+
   // Internal state & DOM-diff signatures
   private currentMode: GameMode = 'skirmish';
   private sandboxSpawnTeam: TeamId = 0;
@@ -576,9 +590,76 @@ export class HudController {
     this.initTrainingPanel();
     this.initTitleScreen();
     this.initQuestUi();
+    this.initKarmaUi();
     this.initMultiplayerUi();
     this.initEndgameModal();
     this.initHotkeys();
+  }
+
+  public setFps(fps: number): void {
+    if (!this.hudFpsEl) return;
+    const rounded = Math.max(1, Math.round(fps));
+    this.hudFpsEl.textContent = `${rounded} FPS`;
+    this.hudFpsEl.classList.toggle('fps-high', rounded >= 55);
+    this.hudFpsEl.classList.toggle('fps-mid', rounded >= 35 && rounded < 55);
+    this.hudFpsEl.classList.toggle('fps-low', rounded < 35);
+  }
+
+  private initKarmaUi(): void {
+    const openBtn = document.getElementById('btn-open-karma');
+    const closeBtn = document.getElementById('btn-karma-close');
+    openBtn?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      if (this.karmaModalOverlay) {
+        this.karmaModalOverlay.hidden = false;
+        this.lastKarmaSig = '';
+        this.markDirty();
+      }
+    });
+    closeBtn?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      if (this.karmaModalOverlay) this.karmaModalOverlay.hidden = true;
+    });
+    this.karmaModalOverlay?.addEventListener('click', (e) => {
+      if (this.karmaModalOverlay && e.target === this.karmaModalOverlay) {
+        this.sound?.playUiClick();
+        this.karmaModalOverlay.hidden = true;
+      }
+    });
+  }
+
+  private updateKarmaUi(player: PlayerState): void {
+    const align = Math.round(player.alignment ?? 0);
+    const kVal = Math.max(0, align);
+    const oVal = Math.max(0, -align);
+    const modalOpen = this.karmaModalOverlay ? !this.karmaModalOverlay.hidden : false;
+    const sig = `${kVal}|${oVal}|${modalOpen}`;
+    if (sig === this.lastKarmaSig) return;
+    this.lastKarmaSig = sig;
+
+    const kPct = `${Math.min(100, (kVal / 500) * 100).toFixed(1)}%`;
+    const oPct = `${Math.min(100, (oVal / 500) * 100).toFixed(1)}%`;
+
+    if (this.karmaDockKFill) this.karmaDockKFill.style.height = kPct;
+    if (this.karmaDockOFill) this.karmaDockOFill.style.height = oPct;
+    if (this.karmaDockKVal) this.karmaDockKVal.textContent = `${kVal}`;
+    if (this.karmaDockOVal) this.karmaDockOVal.textContent = `${oVal}`;
+
+    if (modalOpen && this.karmaModalOverlay) {
+      if (this.karmaModalKNum) this.karmaModalKNum.textContent = `${kVal}`;
+      if (this.karmaModalONum) this.karmaModalONum.textContent = `${oVal}`;
+      if (this.karmaModalKFill) this.karmaModalKFill.style.height = kPct;
+      if (this.karmaModalOFill) this.karmaModalOFill.style.height = oPct;
+
+      const rows = this.karmaModalOverlay.querySelectorAll<HTMLElement>('.karma-tier-row');
+      rows.forEach((row) => {
+        const side = row.dataset['side'];
+        const tier = Number(row.dataset['tier'] ?? '0');
+        const active = side === 'kitsune' ? kVal >= tier : oVal >= tier;
+        row.classList.toggle('is-reached', active);
+      });
+    }
   }
 
   public setLocalTeam(team: TeamId): void {
@@ -612,6 +693,7 @@ export class HudController {
     if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
     if (this.questTracker) this.questTracker.hidden = true;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
+    if (this.karmaModalOverlay) this.karmaModalOverlay.hidden = true;
     this.bottomHud.hidden = true;
     this.trainingPanel.hidden = true;
     this.activeBrushPower = null;
@@ -631,6 +713,7 @@ export class HudController {
     if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
     if (this.questTracker) this.questTracker.hidden = true;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
+    if (this.karmaModalOverlay) this.karmaModalOverlay.hidden = true;
     this.bottomHud.hidden = true;
     this.trainingPanel.hidden = true;
     this.activeBrushPower = null;
@@ -650,6 +733,7 @@ export class HudController {
     if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
     if (this.questTracker) this.questTracker.hidden = true;
     if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
+    if (this.karmaModalOverlay) this.karmaModalOverlay.hidden = true;
     this.bottomHud.hidden = true;
     this.trainingPanel.hidden = true;
     this.activeBrushPower = null;
@@ -884,6 +968,7 @@ export class HudController {
     this.hudDirty = false;
 
     this.updateTopBar(snapshot, player);
+    this.updateKarmaUi(player);
     this.updateBrushBar(snapshot, player);
     this.updateSunmoPeaceBanner(snapshot);
     this.updateQuestTracker(snapshot);
@@ -1568,6 +1653,20 @@ export class HudController {
       this.markDirty();
     });
 
+    document.getElementById('btn-sandbox-kitsune')?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playBrushSelect();
+      this.callbacks.onSandboxAdjustKarma?.(100);
+      this.markDirty();
+    });
+
+    document.getElementById('btn-sandbox-oni')?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playBrushSelect();
+      this.callbacks.onSandboxAdjustKarma?.(-100);
+      this.markDirty();
+    });
+
     // 6. Time of Day controls (4 phase buttons + Auto-cycle toggle)
     this.sandboxTimeBtns.clear();
     const timeBtns = this.sandboxTimeRow.querySelectorAll<HTMLButtonElement>('.sandbox-time-btn');
@@ -1914,6 +2013,12 @@ export class HudController {
       }
 
       if (e.key === 'Escape') {
+        if (this.karmaModalOverlay && !this.karmaModalOverlay.hidden) {
+          e.preventDefault();
+          this.sound?.playUiClick();
+          this.karmaModalOverlay.hidden = true;
+          return;
+        }
         if (this.activeBrushPower !== null) {
           e.preventDefault();
           this.sound?.playUiClick();
@@ -2011,9 +2116,13 @@ export class HudController {
     this.lastTopBarSig = sig;
 
     this.resWood.textContent = `${wood}`;
+    this.resWood.classList.toggle('is-debt', wood < 0);
     this.resFood.textContent = `${food}`;
+    this.resFood.classList.toggle('is-debt', food < 0);
     this.resGold.textContent = `${gold}`;
+    this.resGold.classList.toggle('is-debt', gold < 0);
     this.resStone.textContent = `${stone}`;
+    this.resStone.classList.toggle('is-debt', stone < 0);
     this.resPop.textContent = `${pop}/${popCap}`;
     this.resSpirit.textContent = `${spirit}/${maxSpirit}`;
     if (this.popChip) {

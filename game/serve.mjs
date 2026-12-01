@@ -213,6 +213,16 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (method === 'GET' && pathname === '/api/rooms') {
+    sendJson(res, 200, { ok: true, rooms: [] });
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/mp/mode') {
+    sendJson(res, 200, { ok: true, mode: 'local', wsPath: '/ws' });
+    return;
+  }
+
   if (method !== 'GET' && method !== 'HEAD') {
     sendError(res, 405, 'Method Not Allowed');
     return;

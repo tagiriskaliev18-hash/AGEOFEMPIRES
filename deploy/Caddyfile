@@ -1,0 +1,14 @@
+# ŌKAMI: Эпоха Сёгуната — Caddy 2 Reverse Proxy
+# Set DOMAIN env var (e.g. DOMAIN=okami.example.com) for automatic Let's Encrypt HTTPS.
+# Without DOMAIN, Caddy serves HTTP immediately on port 80.
+
+{$DOMAIN::80} {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:7777 {
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

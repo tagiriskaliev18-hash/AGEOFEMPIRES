@@ -2829,7 +2829,6 @@ export class GameSimulation implements SimCommandHost {
         b.kind !== 'farm' ||
         b.hp <= 0 ||
         !b.isConstructed ||
-        (b.foodRemaining ?? 0) <= 0 ||
         excludeIds.has(b.id)
       ) {
         continue;
@@ -2846,7 +2845,7 @@ export class GameSimulation implements SimCommandHost {
 
   public issueGatherFarm(unitIds: number[], farmId: number): void {
     const farm = this.buildings.find(
-      (b) => b.id === farmId && b.kind === 'farm' && b.hp > 0 && (b.foodRemaining ?? 0) > 0
+      (b) => b.id === farmId && b.kind === 'farm' && b.hp > 0
     );
     if (!farm) return;
     const units = this.getAliveUnitsByIds(unitIds).filter((u) => UNITS[u.kind].canGather);
@@ -3079,15 +3078,18 @@ export class GameSimulation implements SimCommandHost {
       const newIsWallOrGate = kind === 'wall' || kind === 'gate';
       const existingIsWallOrGate = b.kind === 'wall' || b.kind === 'gate';
       const wallToWall = kind === 'wall' && b.kind === 'wall';
-      const wallGatePair = newIsWallOrGate && existingIsWallOrGate && !wallToWall;
+      const gateToGate = kind === 'gate' && b.kind === 'gate';
+      const wallGatePair = newIsWallOrGate && existingIsWallOrGate && !wallToWall && !gateToGate;
       const wallToDefense = newIsWallOrGate && (b.kind === 'watch_tower' || b.kind === 'castle');
       const minSep = wallToWall
-        ? 2.05
-        : wallGatePair
-          ? 2.65
-          : wallToDefense
-            ? stats.footprintRadius + b.radius - 0.55
-            : stats.footprintRadius + b.radius + 0.6;
+        ? 1.88
+        : gateToGate
+          ? 3.65
+          : wallGatePair
+            ? 3.15
+            : wallToDefense
+              ? stats.footprintRadius + b.radius - 0.55
+              : stats.footprintRadius + b.radius + 0.6;
       if (Math.hypot(x - b.x, z - b.z) < minSep) {
         return { valid: false, reason: 'Blocked by existing building' };
       }
@@ -5092,8 +5094,8 @@ export class GameSimulation implements SimCommandHost {
           const dirZ = -Math.sin(b.rotation);
           const perpX = -dirZ;
           const perpZ = dirX;
-          const halfLen = b.kind === 'gate' ? 2.45 : 1.78;
-          const halfThick = 0.92 + u.radius;
+          const halfLen = b.kind === 'gate' ? 2.35 : 1.85;
+          const halfThick = 0.85 + u.radius;
 
           const rx = u.x - b.x;
           const rz = u.z - b.z;
@@ -5722,7 +5724,7 @@ export class GameSimulation implements SimCommandHost {
     // Rice Paddy (Farm) — STRICTLY 1 villager per farm!
     const farm = this.buildings.find((b) => b.id === targetId && b.kind === 'farm');
     if (farm) {
-      if (farm.hp <= 0 || (farm.foodRemaining ?? 0) <= 0) {
+      if (farm.hp <= 0) {
         if (u.carryAmount > 0) {
           this.switchToReturnResource(u);
         } else {
@@ -5774,11 +5776,13 @@ export class GameSimulation implements SimCommandHost {
       }
 
       const rate = this.computeGatherRate(u, 'food', 'farm');
-      const harvested = Math.min(rate * dt, cap - u.carryAmount, farm.foodRemaining ?? 0);
+      const harvested = Math.min(rate * dt, cap - u.carryAmount);
       u.carryAmount += harvested;
-      farm.foodRemaining = Math.max(0, (farm.foodRemaining ?? 0) - harvested);
+      if ((farm.foodRemaining ?? 0) < 999999) {
+        farm.foodRemaining = 999999;
+      }
 
-      if (u.carryAmount >= cap - 1e-4 || (farm.foodRemaining ?? 0) <= 0) {
+      if (u.carryAmount >= cap - 1e-4) {
         this.switchToReturnResource(u);
       }
       return;
@@ -6013,7 +6017,7 @@ export class GameSimulation implements SimCommandHost {
 
     if (u.lastGatherNodeId !== null) {
       const farm = this.buildings.find(
-        (b) => b.id === u.lastGatherNodeId && b.kind === 'farm' && b.hp > 0 && (b.foodRemaining ?? 0) > 0
+        (b) => b.id === u.lastGatherNodeId && b.kind === 'farm' && b.hp > 0
       );
       if (farm) {
         this.issueGatherFarm([u.id], farm.id);
@@ -8194,13 +8198,8 @@ export class GameSimulation implements SimCommandHost {
     return Math.round(base * ageMult * techMult);
   }
 
-  private computeFarmFoodAmount(team: TeamId): number {
-    const player = this.players[team];
-    let amount = BUILDINGS.farm.farmFoodAmount ?? 260;
-    for (const tid of player.researchedTechs) {
-      amount += TECHS[tid]?.effects.farmFoodBonus ?? 0;
-    }
-    return amount;
+  private computeFarmFoodAmount(_team: TeamId): number {
+    return 999999;
   }
 
   private getEffectiveUnitSpeed(u: UnitEntity): number {
@@ -9364,7 +9363,7 @@ export class GameSimulation implements SimCommandHost {
           targetEntityId: null,
           selected: false,
           controlGroup: null,
-          foodRemaining: bSpec.kind === 'farm' ? 350 : undefined,
+          foodRemaining: bSpec.kind === 'farm' ? 999999 : undefined,
         };
         this.buildings.push(b);
         buildingIds.push(b.id);

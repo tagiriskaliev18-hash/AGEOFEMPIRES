@@ -881,6 +881,34 @@ namespace OkamiLauncher
                         BroadcastLocked(raw, peerId);
                         break;
                     }
+
+                    case "net_ping":
+                    {
+                        string tRaw;
+                        long tVal = 0;
+                        if (fields.TryGetValue("t", out tRaw) && !string.IsNullOrEmpty(tRaw))
+                        {
+                            long.TryParse(tRaw, out tVal);
+                        }
+                        peer.SendText("{\"type\":\"net_pong\",\"t\":" + tVal.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}");
+                        break;
+                    }
+
+                    case "client_rtt":
+                    {
+                        if (_hostId < 0 || _hostId == peerId || peer.Team < 0) return;
+                        MpPeer hostPeer;
+                        if (_peers.TryGetValue(_hostId, out hostPeer))
+                        {
+                            int rtt = Clamp(JsonMini.GetInt(fields, "rtt", 0), 0, 2000);
+                            string fwd = string.Format(
+                                "{{\"type\":\"client_rtt\",\"team\":{0},\"rtt\":{1}}}",
+                                peer.Team,
+                                rtt);
+                            hostPeer.SendText(fwd);
+                        }
+                        break;
+                    }
                 }
             }
         }

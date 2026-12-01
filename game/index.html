@@ -153,6 +153,7 @@
         <span class="top-divider"></span>
         <span id="hud-timer" class="match-timer">00:00</span>
         <span id="hud-fps" class="fps-pill" title="Текущая частота кадров (FPS)">60 FPS</span>
+        <span id="hud-ping" class="fps-pill ping-pill" hidden title="Задержка сети (пинг)">🟢 0 мс</span>
         <button
           id="btn-time-of-day"
           class="top-btn top-btn-time phase-day"
@@ -766,7 +767,7 @@
                   <span>Имя хоста</span>
                   <input id="mp-host-name" type="text" value="Сёгун-Хост" maxlength="20" />
                 </label>
-                <label class="form-field">
+                <label id="mp-host-port-wrap" class="form-field">
                   <span>Порт сервера</span>
                   <input id="mp-host-port" type="number" value="7777" min="1024" max="65535" />
                 </label>
@@ -794,10 +795,13 @@
                 <button id="btn-mp-stop-host" class="menu-secondary-btn" type="button" hidden>■ Остановить сервер</button>
               </div>
               <div id="mp-host-address-box" class="mp-address-box" hidden>
-                <div class="mp-address-label">Адрес для подключения друзей (LAN / Radmin / ZeroTier):</div>
+                <div class="mp-address-head">
+                  <div id="mp-host-address-label" class="mp-address-label">Адрес для подключения друзей (LAN / Radmin / ZeroTier):</div>
+                  <span id="mp-room-code-badge" class="mp-room-code-badge" hidden></span>
+                </div>
                 <div class="mp-address-row">
                   <code id="mp-host-address-val">127.0.0.1:7777</code>
-                  <button id="btn-mp-copy-addr" class="menu-secondary-btn" type="button">📋 Копировать</button>
+                  <button id="btn-mp-copy-addr" class="menu-secondary-btn" type="button">📋 Копировать ссылку</button>
                 </div>
                 <div id="mp-host-browser-hint" class="mp-address-hint"></div>
               </div>
@@ -813,10 +817,23 @@
                   <span>Адрес хоста (IP:Порт)</span>
                   <input id="mp-join-addr" type="text" value="127.0.0.1:7777" placeholder="192.168.1.10:7777" />
                 </label>
+                <label class="form-field mp-join-room-field">
+                  <span>Код комнаты</span>
+                  <input id="mp-join-room" type="text" placeholder="Код (например ODA42) — необязательно" maxlength="16" />
+                </label>
               </div>
               <div class="mp-host-btns">
                 <button id="btn-mp-connect" class="gold-cta-btn" type="button">⚡ Подключиться к хосту</button>
                 <button id="btn-mp-disconnect" class="menu-secondary-btn" type="button" hidden>✕ Отключиться</button>
+              </div>
+              <div id="mp-open-rooms-wrap" class="mp-open-rooms-wrap">
+                <div class="mp-open-rooms-head">
+                  <span class="mp-open-rooms-title">Открытые комнаты онлайн</span>
+                  <button id="btn-mp-refresh-rooms" class="menu-secondary-btn mp-refresh-rooms-btn" type="button">↻ Обновить</button>
+                </div>
+                <div id="mp-open-rooms-list" class="mp-open-rooms-list">
+                  <div class="mp-open-rooms-empty">Нажмите «Обновить», чтобы найти открытые комнаты.</div>
+                </div>
               </div>
             </div>
 

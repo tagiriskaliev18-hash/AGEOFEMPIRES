@@ -105,9 +105,9 @@ export class NavGrid {
         // Seal EVERY diagonal and straight 1.5m cell along the oriented wall/locked-gate axis so A* NEVER leaks through!
         const dirX = Math.cos(b.rotation);
         const dirZ = -Math.sin(b.rotation);
-        this.markCircle(b.x, b.z, 1.45, true);
-        this.markCircle(b.x + dirX * 1.15, b.z + dirZ * 1.15, 1.35, true);
-        this.markCircle(b.x - dirX * 1.15, b.z - dirZ * 1.15, 1.35, true);
+        this.markCircle(b.x, b.z, 1.35, true);
+        this.markCircle(b.x + dirX * 1.35, b.z + dirZ * 1.35, 1.35, true);
+        this.markCircle(b.x - dirX * 1.35, b.z - dirZ * 1.35, 1.35, true);
         continue;
       }
       const blockRadius = Math.max(0.8, stats.footprintRadius - 0.35);

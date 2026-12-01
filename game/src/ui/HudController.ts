@@ -35,6 +35,7 @@ import {
   UnitStance,
 } from '../data/types';
 import type { SoundEngine } from '../audio/SoundEngine';
+import type { MpOpenRoom } from '../net/MultiplayerClient';
 import {
   MinimapRenderer,
   type MinimapCameraBounds,
@@ -64,6 +65,9 @@ export interface MpLobbyView {
   slots: MpLobbySlot[];
   hostAddress?: string;
   browserUrl?: string;
+  roomCode?: string;
+  inviteUrl?: string;
+  isCloudMode?: boolean;
   canLaunch: boolean;
 }
 
@@ -79,7 +83,8 @@ export interface HudCallbacks {
   onDeclinePeasantQuest?: (questId: number) => void;
   onMpHostStart?: (hostName: string, port: number, playerCount: PlayerCount, startAge: Age) => void;
   onMpHostStop?: () => void;
-  onMpJoin?: (name: string, address: string) => void;
+  onMpJoin?: (playerName: string, address: string, roomCode?: string) => void;
+  onMpRefreshRooms?: () => Promise<MpOpenRoom[]>;
   onMpLeave?: () => void;
   onMpSelectCiv?: (team: PlayableTeamId, civ: CivId) => void;
   onMpToggleSlotAi?: (team: PlayableTeamId, enabled: boolean) => void;
@@ -552,8 +557,9 @@ export class HudController {
   private endgameSubtitle = this.reqEl('endgame-subtitle');
   private endgameStats = this.reqEl('endgame-stats');
 
-  // FPS pill & Kitsune vs Oni Visual Vertical-Bar Karma UI
+  // FPS & Ping pills + Kitsune vs Oni Visual Vertical-Bar Karma UI
   private hudFpsEl = document.getElementById('hud-fps');
+  private hudPingEl = document.getElementById('hud-ping');
   private karmaModalOverlay = document.getElementById('karma-modal-overlay');
   private karmaDockKFill = document.getElementById('karma-dock-k-fill');
   private karmaDockOFill = document.getElementById('karma-dock-o-fill');
@@ -599,6 +605,8 @@ export class HudController {
   private introAutoTimerId: number | null = null;
   private introLeaveTimerId: number | null = null;
   private introCleanupListeners: (() => void) | null = null;
+  private lastMpLobbyView: MpLobbyView | null = null;
+  private switchMpTab: ((mode: 'host' | 'join') => void) | null = null;
 
   constructor(callbacks: HudCallbacks, sound?: SoundEngine) {
     this.callbacks = callbacks;
@@ -638,6 +646,28 @@ export class HudController {
     this.hudFpsEl.classList.toggle('fps-high', rounded >= 55);
     this.hudFpsEl.classList.toggle('fps-mid', rounded >= 35 && rounded < 55);
     this.hudFpsEl.classList.toggle('fps-low', rounded < 35);
+  }
+
+  public setNetworkPing(rttMs: number | null, syncHz?: number): void {
+    if (!this.hudPingEl) return;
+    if (rttMs === null || !Number.isFinite(rttMs)) {
+      this.hudPingEl.hidden = true;
+      return;
+    }
+    const rounded = Math.max(1, Math.round(rttMs));
+    this.hudPingEl.hidden = false;
+    const isGood = rounded <= 70;
+    const isMid = rounded > 70 && rounded <= 160;
+    const isHigh = rounded > 160;
+    this.hudPingEl.classList.toggle('fps-high', isGood);
+    this.hudPingEl.classList.toggle('fps-mid', isMid);
+    this.hudPingEl.classList.toggle('fps-low', isHigh);
+    const icon = isGood ? '🟢' : isMid ? '🟡' : '🔴';
+    const suffix = isHigh ? ' · Авто' : '';
+    this.hudPingEl.textContent = `${icon} ${rounded} мс${suffix}`;
+    this.hudPingEl.title = syncHz
+      ? `Пинг сети: ${rounded} мс · Синхронизация: ${syncHz} Гц`
+      : `Пинг сети: ${rounded} мс`;
   }
 
   private initKarmaUi(): void {
@@ -878,6 +908,32 @@ export class HudController {
     this.hideTooltip();
     this.prefillJoinAddressIfRemote();
     if (this.mpOverlay) this.mpOverlay.hidden = false;
+    void this.refreshOpenRooms();
+  }
+
+  public openMultiplayerInvite(roomCode: string): void {
+    const cleanCode = roomCode.trim();
+    this.showMultiplayerModal();
+    this.switchMpTab?.('join');
+
+    const joinAddrInput = document.getElementById('mp-join-addr') as HTMLInputElement | null;
+    const joinRoomInput = document.getElementById('mp-join-room') as HTMLInputElement | null;
+    const joinNameInput = document.getElementById('mp-join-name') as HTMLInputElement | null;
+
+    if (joinAddrInput) {
+      joinAddrInput.value = window.location.origin;
+    }
+    if (joinRoomInput) {
+      joinRoomInput.value = cleanCode;
+    }
+    if (joinNameInput) {
+      joinNameInput.focus();
+      joinNameInput.select();
+    }
+    this.setMpStatus(
+      `Вас пригласили в комнату ${cleanCode}! Введите имя и нажмите «Подключиться».`,
+      'ok'
+    );
   }
 
   private prefillJoinAddressIfRemote(): void {
@@ -2755,7 +2811,8 @@ export class HudController {
         : `${CIVS[b.civ].name} ${CIVS[b.civ].kanji}`
       : `Строится (${Math.floor(b.buildProgress * 100)}%)`;
 
-    const foodCeil = b.foodRemaining !== undefined ? Math.ceil(b.foodRemaining) : '';
+    const foodCeil =
+      b.kind === 'farm' ? 'inf' : b.foodRemaining !== undefined ? Math.ceil(b.foodRemaining) : '';
     const statsSig = `sb:${b.id}:${b.kind}:${b.team}:${b.garrisonedUnitIds.length}:${foodCeil}:${techSig}`;
     if (statsSig !== this.lastSelStatsSig) {
       this.lastSelStatsSig = statsSig;
@@ -2786,7 +2843,11 @@ export class HudController {
           `<span class="stat-badge">Гарнизон: <strong>${b.garrisonedUnitIds.length}/${stats.garrisonCap}</strong></span>`
         );
       }
-      if (b.foodRemaining !== undefined) {
+      if (b.kind === 'farm') {
+        badges.push(
+          `<span class="stat-badge">Запас риса: <strong>∞ Бесконечно</strong></span>`
+        );
+      } else if (b.foodRemaining !== undefined) {
         badges.push(
           `<span class="stat-badge">Запас риса: <strong>${Math.ceil(b.foodRemaining)}</strong></span>`
         );
@@ -4319,7 +4380,11 @@ export class HudController {
       tabJoin?.classList.toggle('is-active', mode === 'join');
       if (hostPane) hostPane.hidden = mode !== 'host';
       if (joinPane) joinPane.hidden = mode !== 'join';
+      if (mode === 'join') {
+        void this.refreshOpenRooms();
+      }
     };
+    this.switchMpTab = switchTab;
 
     tabHost?.addEventListener('click', () => {
       this.sound?.playUiClick();
@@ -4336,6 +4401,7 @@ export class HudController {
     const mpStartAgeSel = document.getElementById('mp-start-age') as HTMLSelectElement | null;
     const joinNameInput = document.getElementById('mp-join-name') as HTMLInputElement | null;
     const joinAddrInput = document.getElementById('mp-join-addr') as HTMLInputElement | null;
+    const joinRoomInput = document.getElementById('mp-join-room') as HTMLInputElement | null;
     this.prefillJoinAddressIfRemote();
 
     document.getElementById('btn-mp-start-host')?.addEventListener('click', () => {
@@ -4355,10 +4421,19 @@ export class HudController {
 
     document.getElementById('btn-mp-copy-addr')?.addEventListener('click', () => {
       this.sound?.playUiClick();
-      const addr = document.getElementById('mp-host-address-val')?.textContent?.trim() ?? '';
-      if (addr && navigator.clipboard) {
-        void navigator.clipboard.writeText(addr).catch(() => {});
-        this.setMpStatus(`Адрес ${addr} скопирован в буфер обмена!`, 'ok');
+      const inviteOrAddr =
+        this.lastMpLobbyView?.inviteUrl ||
+        this.lastMpLobbyView?.hostAddress ||
+        document.getElementById('mp-host-address-val')?.textContent?.trim() ||
+        '';
+      if (inviteOrAddr && navigator.clipboard) {
+        void navigator.clipboard.writeText(inviteOrAddr).catch(() => {});
+        this.setMpStatus(
+          this.lastMpLobbyView?.inviteUrl
+            ? `Ссылка ${inviteOrAddr} скопирована в буфер обмена!`
+            : `Адрес ${inviteOrAddr} скопирован в буфер обмена!`,
+          'ok'
+        );
       }
     });
 
@@ -4377,8 +4452,15 @@ export class HudController {
       this.sound?.unlock();
       this.sound?.playUiClick();
       const name = (joinNameInput?.value.trim() || 'Самурай').slice(0, 20);
-      const addr = (joinAddrInput?.value.trim() || '127.0.0.1:7777');
-      this.callbacks.onMpJoin?.(name, addr);
+      const fallbackAddr = this.lastMpLobbyView?.isCloudMode ? window.location.origin : '127.0.0.1:7777';
+      const addr = joinAddrInput?.value.trim() || fallbackAddr;
+      const roomCode = joinRoomInput?.value.trim() || undefined;
+      this.callbacks.onMpJoin?.(name, addr, roomCode);
+    });
+
+    document.getElementById('btn-mp-refresh-rooms')?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      void this.refreshOpenRooms();
     });
 
     document.getElementById('btn-mp-disconnect')?.addEventListener('click', () => {
@@ -4428,10 +4510,80 @@ export class HudController {
     log.scrollTop = log.scrollHeight;
   }
 
+  public async refreshOpenRooms(): Promise<void> {
+    const listEl = document.getElementById('mp-open-rooms-list');
+    if (!listEl || !this.callbacks.onMpRefreshRooms) return;
+    listEl.innerHTML = '<div class="mp-open-rooms-empty">Поиск открытых комнат...</div>';
+
+    let rooms: MpOpenRoom[] = [];
+    try {
+      rooms = await this.callbacks.onMpRefreshRooms();
+    } catch {
+      rooms = [];
+    }
+
+    listEl.innerHTML = '';
+    if (rooms.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'mp-open-rooms-empty';
+      empty.textContent = 'Открытых комнат пока нет. Создайте комнату во вкладке «Хост»!';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    const joinNameInput = document.getElementById('mp-join-name') as HTMLInputElement | null;
+    const joinAddrInput = document.getElementById('mp-join-addr') as HTMLInputElement | null;
+    const joinRoomInput = document.getElementById('mp-join-room') as HTMLInputElement | null;
+
+    for (const room of rooms) {
+      const row = document.createElement('div');
+      row.className = 'mp-open-room-row';
+
+      const info = document.createElement('div');
+      info.className = 'mp-open-room-info';
+
+      const title = document.createElement('div');
+      title.className = 'mp-open-room-host';
+      title.textContent = room.hostName || 'Хост';
+
+      const codeSpan = document.createElement('span');
+      codeSpan.className = 'mp-room-code-badge';
+      codeSpan.textContent = room.roomCode;
+      title.appendChild(codeSpan);
+
+      const meta = document.createElement('div');
+      meta.className = 'mp-open-room-meta';
+      meta.textContent = `${room.humanCount}/${room.playerCount} игр. · Эпоха ${room.startingAge}${room.started ? ' · В бою' : ''}`;
+
+      info.append(title, meta);
+
+      const joinBtn = document.createElement('button');
+      joinBtn.type = 'button';
+      joinBtn.className = 'mp-open-room-join-btn';
+      joinBtn.textContent = room.started ? 'Идёт бой' : 'Войти';
+      joinBtn.disabled = room.started;
+      joinBtn.addEventListener('click', () => {
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        const name = (joinNameInput?.value.trim() || 'Самурай').slice(0, 20);
+        const addr = joinAddrInput?.value.trim() || window.location.origin;
+        if (joinRoomInput) joinRoomInput.value = room.roomCode;
+        this.callbacks.onMpJoin?.(name, addr, room.roomCode);
+      });
+
+      row.append(info, joinBtn);
+      listEl.appendChild(row);
+    }
+  }
+
   public updateMultiplayerLobby(view: MpLobbyView): void {
+    this.lastMpLobbyView = view;
+    const portWrap = document.getElementById('mp-host-port-wrap');
     const btnStartHost = document.getElementById('btn-mp-start-host') as HTMLButtonElement | null;
     const btnStopHost = document.getElementById('btn-mp-stop-host') as HTMLButtonElement | null;
     const addrBox = document.getElementById('mp-host-address-box');
+    const addrLabel = document.getElementById('mp-host-address-label');
+    const roomBadge = document.getElementById('mp-room-code-badge');
     const addrVal = document.getElementById('mp-host-address-val');
     const browserHint = document.getElementById('mp-host-browser-hint');
     const btnConnect = document.getElementById('btn-mp-connect') as HTMLButtonElement | null;
@@ -4441,13 +4593,45 @@ export class HudController {
 
     const isHost = view.role === 'host';
     const isClient = view.role === 'client';
+    const isCloud = Boolean(view.isCloudMode);
 
-    if (btnStartHost) btnStartHost.hidden = isHost;
-    if (btnStopHost) btnStopHost.hidden = !isHost;
-    if (addrBox) addrBox.hidden = !isHost || !view.hostAddress;
-    if (addrVal && view.hostAddress) addrVal.textContent = view.hostAddress;
-    if (browserHint && view.browserUrl) {
-      browserHint.textContent = `Или откройте в браузере другого ПК: ${view.browserUrl}`;
+    if (portWrap) portWrap.hidden = isCloud;
+    if (btnStartHost) {
+      btnStartHost.hidden = isHost;
+      btnStartHost.textContent = isCloud
+        ? '🌐 Создать комнату и получить ссылку'
+        : '▶ Создать сервер на этом ПК';
+    }
+    if (btnStopHost) {
+      btnStopHost.hidden = !isHost;
+      btnStopHost.textContent = isCloud ? '■ Закрыть комнату' : '■ Остановить сервер';
+    }
+    if (addrBox) addrBox.hidden = !isHost || (!view.inviteUrl && !view.hostAddress);
+    if (addrLabel) {
+      addrLabel.textContent = isCloud
+        ? 'Ссылка-приглашение для друзей (Telegram / Discord):'
+        : 'Адрес для подключения друзей (LAN / Radmin / ZeroTier):';
+    }
+    if (roomBadge) {
+      roomBadge.hidden = !isHost || !view.roomCode;
+      if (view.roomCode) roomBadge.textContent = `Код: ${view.roomCode}`;
+    }
+    if (addrVal) {
+      const displayVal = isCloud
+        ? (view.inviteUrl || view.hostAddress || '')
+        : (view.inviteUrl || view.hostAddress || '');
+      if (displayVal) addrVal.textContent = displayVal;
+    }
+    if (browserHint) {
+      if (isCloud && view.inviteUrl) {
+        browserHint.textContent = view.roomCode
+          ? `Друзья могут перейти по этой ссылке или ввести код ${view.roomCode} во вкладке «Подключиться».`
+          : 'Отправьте эту ссылку друзьям для входа в комнату в 1 клик.';
+      } else if (view.browserUrl) {
+        browserHint.textContent = `Или откройте в браузере другого ПК: ${view.browserUrl}`;
+      } else {
+        browserHint.textContent = '';
+      }
     }
 
     if (btnConnect) btnConnect.hidden = isClient;

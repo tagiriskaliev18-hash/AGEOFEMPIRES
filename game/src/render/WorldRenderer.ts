@@ -192,6 +192,8 @@ interface BuildingVisual {
   modelRoot: THREE.Object3D;
   modelHeight: number;
   baseFitScale: number;
+  baseFitScaleY: number;
+  baseFitScaleZ: number;
   appliedEra: Age;
   eraDecorGroup: THREE.Group;
   eraBanners: THREE.Object3D[];
@@ -5458,10 +5460,12 @@ export class WorldRenderer {
         vis.eraPopTimer = Math.max(0, vis.eraPopTimer - dt);
         const popT = vis.eraPopTimer / 0.6;
         const bounce = 1 + Math.sin(popT * Math.PI) * 0.16;
+        const isWallOrGate = vis.kind === 'wall' || vis.kind === 'gate';
+        const xzFactor = isWallOrGate ? 1 : 1 + (bounce - 1) * 0.4;
         vis.modelRoot.scale.set(
-          vis.baseFitScale * vis.eraScaleXZ * (1 + (bounce - 1) * 0.4),
-          vis.baseFitScale * vis.eraScaleY * bounce,
-          vis.baseFitScale * vis.eraScaleXZ * (1 + (bounce - 1) * 0.4),
+          vis.baseFitScale * vis.eraScaleXZ * xzFactor,
+          vis.baseFitScaleY * vis.eraScaleY * bounce,
+          vis.baseFitScaleZ * vis.eraScaleXZ * xzFactor,
         );
       }
       if (isVisible && vis.eraBanners.length > 0) {
@@ -5669,24 +5673,39 @@ export class WorldRenderer {
   private fitBuildingModelToFootprint(modelRoot: THREE.Object3D, kind: BuildingKind): number {
     const stats = BUILDINGS[kind];
     const rawBox = new THREE.Box3().setFromObject(modelRoot);
-    const span = Math.max(0.5, rawBox.max.x - rawBox.min.x, rawBox.max.z - rawBox.min.z);
-    const kindStr = String(kind);
+    const rawX = Math.max(0.5, rawBox.max.x - rawBox.min.x);
+    const rawZ = Math.max(0.5, rawBox.max.z - rawBox.min.z);
+    if (kind === 'wall') {
+      const sx = 3.65 / rawX;
+      const sy = rawX > 10 ? 0.56 : sx;
+      const sz = rawX > 10 ? 1.52 / rawZ : sx;
+      modelRoot.scale.set(sx, sy, sz);
+      modelRoot.updateMatrixWorld(true);
+      const bbox = new THREE.Box3().setFromObject(modelRoot);
+      return Math.max(2.2, bbox.max.y);
+    }
+    if (kind === 'gate') {
+      const fitScale = Math.max(0.25, Math.min(2.2, 4.65 / rawX));
+      modelRoot.scale.setScalar(fitScale);
+      modelRoot.updateMatrixWorld(true);
+      const bbox = new THREE.Box3().setFromObject(modelRoot);
+      return Math.max(2.2, bbox.max.y);
+    }
+    const span = Math.max(0.5, rawX, rawZ);
     const mult =
-      kindStr === 'wall' || kindStr === 'gate'
-        ? 2.38
-        : kind === 'farm'
-          ? 2.22
-          : kind === 'watch_tower'
-            ? 2.50
-            : kind === 'town_center' || kind === 'castle'
-              ? 3.05
-              : kind === 'dojo' ||
-                  kind === 'archery' ||
-                  kind === 'stable' ||
-                  kind === 'hero_altar' ||
-                  kind === 'demon_barracks'
-                ? 2.72
-                : 2.82;
+      kind === 'farm'
+        ? 2.22
+        : kind === 'watch_tower'
+          ? 2.50
+          : kind === 'town_center' || kind === 'castle'
+            ? 3.05
+            : kind === 'dojo' ||
+                kind === 'archery' ||
+                kind === 'stable' ||
+                kind === 'hero_altar' ||
+                kind === 'demon_barracks'
+              ? 2.72
+              : 2.82;
     const targetSpan = stats.footprintRadius * mult;
     const fitScale = Math.max(0.45, Math.min(2.20, targetSpan / span));
     modelRoot.scale.setScalar(fitScale);
@@ -5759,14 +5778,20 @@ export class WorldRenderer {
     vis.eraDecorGroup.add(decor.group);
     vis.eraBanners = decor.banners;
     vis.eraPlinthHeight = decor.plinthHeight;
-    vis.eraScaleXZ = decor.scaleXZ;
-    vis.eraScaleY = decor.scaleY;
-
-    vis.modelRoot.scale.set(
-      vis.baseFitScale * decor.scaleXZ,
-      vis.baseFitScale * decor.scaleY,
-      vis.baseFitScale * decor.scaleXZ,
-    );
+    if (vis.kind === 'wall' || vis.kind === 'gate') {
+      // Keep exact glued wall/gate dimensions invariant across Eras so seams never drift!
+      vis.eraScaleXZ = 1;
+      vis.eraScaleY = 1;
+      vis.modelRoot.scale.set(vis.baseFitScale, vis.baseFitScaleY, vis.baseFitScaleZ);
+    } else {
+      vis.eraScaleXZ = decor.scaleXZ;
+      vis.eraScaleY = decor.scaleY;
+      vis.modelRoot.scale.set(
+        vis.baseFitScale * decor.scaleXZ,
+        vis.baseFitScaleY * decor.scaleY,
+        vis.baseFitScaleZ * decor.scaleXZ,
+      );
+    }
     vis.modelRoot.position.y = decor.plinthHeight;
 
     if (celebrate) {
@@ -5783,6 +5808,8 @@ export class WorldRenderer {
     const modelRoot = this.instantiateBuildingModel(b.civ, b.kind, b.team);
     const roofHeight = this.fitBuildingModelToFootprint(modelRoot, b.kind);
     const baseFitScale = modelRoot.scale.x;
+    const baseFitScaleY = modelRoot.scale.y;
+    const baseFitScaleZ = modelRoot.scale.z;
     const modelHeight = roofHeight;
     modelRoot.rotation.y = b.rotation;
     group.add(modelRoot);
@@ -5915,6 +5942,8 @@ export class WorldRenderer {
       modelRoot,
       modelHeight,
       baseFitScale,
+      baseFitScaleY,
+      baseFitScaleZ,
       appliedEra: initialEra,
       eraDecorGroup,
       eraBanners: [],
@@ -6759,7 +6788,11 @@ export class WorldRenderer {
       }
 
       const fogState = this.sampleFogState(fog, a.x, a.z);
-      const isVisible = a.team === this.localTeam || a.kind === 'amaterasu_wolf' || fogState === 2;
+      const isCarcassWithFood = a.dead && a.foodRemaining > 0;
+      const isVisible =
+        a.team === this.localTeam ||
+        a.kind === 'amaterasu_wolf' ||
+        (isCarcassWithFood ? fogState >= 1 : fogState === 2);
       vis.group.visible = isVisible;
 
       const targetX = a.x + a.vx * lead;
@@ -6786,7 +6819,7 @@ export class WorldRenderer {
       this.updateAnimalAnim(vis, a.animState);
       if (inFrustum) {
         const distSq = camPos.distanceToSquared(this.tmpVec3);
-        const isSelected = !a.dead && this.selectedAnimalId === vis.id;
+        const isSelected = (!a.dead || a.foodRemaining > 0) && this.selectedAnimalId === vis.id;
         vis.selectionRing.visible = isSelected;
         if (isSelected) {
           const pulse = 1 + Math.sin(this.elapsedSeconds * 5.0) * 0.05;
@@ -7381,19 +7414,31 @@ export class WorldRenderer {
       }
     }
 
-    // b. Animals & Mythic creatures (priority bonus 1.5)
+    // b. Animals & Mythic creatures (including dead carcasses lying flat; priority bonus 1.8)
     for (const vis of this.animalVisuals.values()) {
       if (!vis.group.visible) continue;
-      const r = vis.isMythic ? 2.0 : 1.15;
-      const cy = vis.y + (vis.isMythic ? 1.5 : 0.8);
-      const t = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, cy, vis.z, r);
-      if (t > 0) {
-        const score = t - 1.5;
+      const r = vis.isMythic ? 2.0 : 1.4;
+      const cy = vis.y + (vis.isMythic ? 1.5 : 0.55);
+      const tMain = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, cy, vis.z, r);
+      if (tMain > 0) {
+        const score = tMain - 1.8;
         if (score < bestScore) {
           bestScore = score;
           bestType = 'animal';
           bestId = vis.id;
-          bestT = t;
+          bestT = tMain;
+        }
+      }
+      if (!vis.isMythic) {
+        const tLow = intersectRaySphereT(ox, oy, oz, dx, dy, dz, vis.x, vis.y + 0.35, vis.z, 1.45);
+        if (tLow > 0) {
+          const score = tLow - 1.8;
+          if (score < bestScore) {
+            bestScore = score;
+            bestType = 'animal';
+            bestId = vis.id;
+            bestT = tLow;
+          }
         }
       }
     }
@@ -7564,12 +7609,12 @@ export class WorldRenderer {
       };
     }
 
-    // Screen-space fallback for creatures (mythic yokai & wildlife) so clicking them is effortless
+    // Screen-space fallback for creatures (mythic yokai, wildlife, & carcasses) so clicking them is effortless
     let bestAnimalId: number | null = null;
     let bestAnimalDistSq = 0.044 * 0.044;
     for (const vis of this.animalVisuals.values()) {
       if (!vis.group.visible) continue;
-      const aimY = vis.isMythic ? 1.25 : 0.65;
+      const aimY = vis.isMythic ? 1.25 : 0.55;
       this.tmpVec3.set(vis.x, vis.y + aimY, vis.z).project(cam);
       if (this.tmpVec3.z > 1) continue;
       const dx = this.tmpVec3.x - ndcX;

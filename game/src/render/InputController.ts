@@ -13,6 +13,11 @@ import {
 import { UNITS } from '../data/units.ts';
 import { WorldRenderer, type PickResult } from './WorldRenderer.ts';
 
+const WALL_STEP = 3.45;
+const WALL_GATE_STEP = 3.95;
+const GATE_GATE_STEP = 4.45;
+const WALL_CORNER_OFFSET = 1.45;
+
 export type CursorModeClass = 'cursor-default' | 'cursor-attack' | 'cursor-gather' | 'cursor-build' | 'cursor-brush';
 
 export type SelectionTarget =
@@ -74,8 +79,9 @@ export class InputController {
   private buildKind: BuildingKind | null = null;
   private isDraggingWall = false;
   private wallDragStart: { x: number; z: number } | null = null;
+  private wallDragBaseRot: number | null = null;
   private wallManualRotation = 0;
-  private lastSnapWallId: number | null = null;
+  private lastSnapKey = '';
   private wallPreviewSegments: Array<{ x: number; z: number; rotation: number; valid: boolean }> = [];
   private brushPower: BrushPowerId | null = null;
   private attackMoveMode = false;
@@ -174,6 +180,16 @@ export class InputController {
         this.emitSelection();
       }
     }
+
+    if (this.selectedAnimalId !== null) {
+      const stillAvailable = snapshot.animals.some(
+        (a) => a.id === this.selectedAnimalId && (!a.dead || a.foodRemaining > 0),
+      );
+      if (!stillAvailable) {
+        this.selectedAnimalId = null;
+        this.emitSelection();
+      }
+    }
   }
 
   public setEnabled(enabled: boolean): void {
@@ -197,7 +213,8 @@ export class InputController {
     this.attackMoveMode = false;
     this.world.setHoveredTarget(null);
     this.buildKind = kind;
-    this.lastSnapWallId = null;
+    this.lastSnapKey = '';
+    this.wallDragBaseRot = null;
     this.world.cameraController.setRotationKeysLocked(kind === 'wall' || kind === 'gate');
     this.sink.onBuildModeChanged?.(kind);
     this.setCursorClass('cursor-build');
@@ -209,7 +226,8 @@ export class InputController {
     this.buildKind = null;
     this.isDraggingWall = false;
     this.wallDragStart = null;
-    this.lastSnapWallId = null;
+    this.wallDragBaseRot = null;
+    this.lastSnapKey = '';
     this.wallPreviewSegments = [];
     this.world.setBuildGhost(null);
     this.world.setWallLineGhost(null);
@@ -272,6 +290,14 @@ export class InputController {
     this.selectedBuildingId = buildingId;
     this.selectedResourceId = null;
     this.selectedAnimalId = null;
+    this.emitSelection();
+  }
+
+  public selectAnimal(animalId: number): void {
+    this.selectedUnitIds = [];
+    this.selectedBuildingId = null;
+    this.selectedResourceId = null;
+    this.selectedAnimalId = animalId;
     this.emitSelection();
   }
 
@@ -370,6 +396,7 @@ export class InputController {
             const snapped = this.snapWallPoint(wp.x, wp.z, 'wall');
             this.isDraggingWall = true;
             this.wallDragStart = snapped;
+            this.wallDragBaseRot = this.lastSnapKey ? this.wallManualRotation : null;
             this.updateWallDragPreview(snapped.x, snapped.z);
             return;
           }
@@ -496,6 +523,7 @@ export class InputController {
         .filter((s) => s.valid)
         .map((s) => ({ x: s.x, z: s.z, rotation: s.rotation }));
       this.wallDragStart = null;
+      this.wallDragBaseRot = null;
       this.wallPreviewSegments = [];
       this.world.setWallLineGhost(null);
       if (validSegs.length > 0) {
@@ -601,11 +629,10 @@ export class InputController {
     }
 
     if (pick.type === 'animal') {
-      this.selectedUnitIds = [];
-      this.selectedBuildingId = null;
-      this.selectedResourceId = null;
-      this.selectedAnimalId = pick.id;
-      this.emitSelection();
+      const animal = this.snapshot?.animals.find((a) => a.id === pick.id);
+      if (!animal || !animal.dead || animal.foodRemaining > 0) {
+        this.selectAnimal(pick.id);
+      }
     }
   }
 
@@ -800,6 +827,13 @@ export class InputController {
             this.world.vfx.spawnAttackMarker(animal.x, animal.y, animal.z);
           }
           return;
+        } else if (animal && animal.dead && animal.foodRemaining > 0) {
+          const villagers = this.filterVillagers(playerUnitIds);
+          if (villagers.length > 0) {
+            this.sink.onAttackAnimal?.(villagers, animal.id);
+            this.world.vfx.spawnMoveMarker(animal.x, animal.y, animal.z);
+            return;
+          }
         }
       }
     }
@@ -820,7 +854,7 @@ export class InputController {
       return;
     }
 
-    if (b.kind === 'farm' && b.isConstructed && (b.foodRemaining ?? 0) > 0 && villagers.length > 0) {
+    if (b.kind === 'farm' && b.isConstructed && villagers.length > 0) {
       this.sink.onWorkFarm?.(villagers, b.id);
       this.world.flashBuildingHighlight(b.id);
       this.world.vfx.spawnMoveMarker(b.x, b.y, b.z);
@@ -868,63 +902,130 @@ export class InputController {
     this.world.setBrushTargetRing(this.brushPower, wp.x, wp.z);
   }
 
-  private snapWallPoint(x: number, z: number, forKind: BuildingKind = 'wall'): { x: number; z: number } {
-    const WALL_STEP = 2.55;
-    if (!this.snapshot) return { x, z };
-    let best: { x: number; z: number; bId: number; rot: number } | null = null;
-    let bestScore = 4.4;
+  private isWallSnapOccupied(px: number, pz: number, forKind: BuildingKind): boolean {
+    if (!this.snapshot) return false;
+    const newRadius = BUILDINGS[forKind].footprintRadius;
+    for (const ob of this.snapshot.buildings) {
+      if (ob.hp <= 0) continue;
+      if (ob.kind === 'wall' || ob.kind === 'gate') {
+        const minSep =
+          forKind === 'wall' && ob.kind === 'wall'
+            ? 1.88
+            : forKind === 'gate' && ob.kind === 'gate'
+              ? 3.65
+              : 3.15;
+        if (Math.hypot(px - ob.x, pz - ob.z) < minSep) return true;
+      } else if (ob.kind === 'watch_tower' || ob.kind === 'castle') {
+        if (Math.hypot(px - ob.x, pz - ob.z) < newRadius + ob.radius - 0.55) return true;
+      }
+    }
+    return false;
+  }
+
+  private findBestWallSnap(
+    x: number,
+    z: number,
+    forKind: BuildingKind = 'wall',
+    snapRadius = 5.2,
+    useEndpointReach = false,
+  ): { x: number; z: number; bId: number; candIdx: number; rot: number } | null {
+    if (!this.snapshot) return null;
+    let best: { x: number; z: number; bId: number; candIdx: number; rot: number } | null = null;
+    let bestScore = snapRadius;
     for (const b of this.snapshot.buildings) {
       if (b.hp <= 0 || b.team !== this.localTeam) continue;
       if (b.kind !== 'wall' && b.kind !== 'gate' && b.kind !== 'watch_tower' && b.kind !== 'castle') continue;
       const dx = x - b.x;
       const dz = z - b.z;
       const d = Math.hypot(dx, dz);
-      if (d < 4.4 && d > 0.1) {
+      const isDefense = b.kind === 'watch_tower' || b.kind === 'castle';
+      const broadLimit = isDefense
+        ? b.radius + (useEndpointReach ? 2.2 + snapRadius : snapRadius)
+        : useEndpointReach
+          ? 4.6 + snapRadius
+          : snapRadius;
+      if (d < broadLimit && d > 0.1) {
         if (b.kind === 'wall' || b.kind === 'gate') {
-          const targetDist = b.kind === 'gate' || forKind === 'gate' ? 3.35 : WALL_STEP;
+          const lineDist =
+            b.kind === 'gate' && forKind === 'gate'
+              ? GATE_GATE_STEP
+              : b.kind === 'gate' || forKind === 'gate'
+                ? WALL_GATE_STEP
+                : WALL_STEP;
           const ax = Math.cos(b.rotation);
           const az = -Math.sin(b.rotation);
-          const candidates = [
-            { px: b.x + ax * targetDist, pz: b.z + az * targetDist, rot: b.rotation, bias: 0 },
-            { px: b.x - ax * targetDist, pz: b.z - az * targetDist, rot: b.rotation, bias: 0 },
-            { px: b.x - az * targetDist, pz: b.z + ax * targetDist, rot: (b.rotation + Math.PI * 0.5) % (Math.PI * 2), bias: 0.45 },
-            { px: b.x + az * targetDist, pz: b.z - ax * targetDist, rot: (b.rotation + Math.PI * 0.5) % (Math.PI * 2), bias: 0.45 },
+          const pxVec = -az;
+          const pzVec = ax;
+          const candidates: Array<{ px: number; pz: number; rot: number; bias: number; candIdx: number }> = [
+            { px: b.x + ax * lineDist, pz: b.z + az * lineDist, rot: b.rotation, bias: 0, candIdx: 0 },
+            { px: b.x - ax * lineDist, pz: b.z - az * lineDist, rot: b.rotation, bias: 0, candIdx: 1 },
           ];
+          if (forKind === 'wall' && b.kind === 'wall') {
+            const cornerRot = (b.rotation + Math.PI * 0.5) % (Math.PI * 2);
+            let cIdx = 2;
+            for (const sA of [1, -1]) {
+              for (const sP of [1, -1]) {
+                candidates.push({
+                  px: b.x + sA * ax * WALL_CORNER_OFFSET + sP * pxVec * WALL_CORNER_OFFSET,
+                  pz: b.z + sA * az * WALL_CORNER_OFFSET + sP * pzVec * WALL_CORNER_OFFSET,
+                  rot: cornerRot,
+                  bias: 0.35,
+                  candIdx: cIdx++,
+                });
+              }
+            }
+          }
           for (const cand of candidates) {
+            if (this.isWallSnapOccupied(cand.px, cand.pz, forKind)) continue;
             const cDist = Math.hypot(x - cand.px, z - cand.pz) + cand.bias;
             if (cDist < bestScore) {
               bestScore = cDist;
-              best = { x: cand.px, z: cand.pz, bId: b.id, rot: cand.rot };
+              best = { x: cand.px, z: cand.pz, bId: b.id, candIdx: cand.candIdx, rot: cand.rot };
             }
           }
         } else {
-          const targetDist = b.radius + (forKind === 'gate' ? BUILDINGS.gate.footprintRadius : BUILDINGS.wall.footprintRadius) - 0.15;
+          const targetDist = b.radius + (forKind === 'gate' ? 2.0 : 1.45);
           const rawAng = Math.atan2(dz, dx);
-          const snapAng = Math.round(rawAng / (Math.PI / 4)) * (Math.PI / 4);
+          const snapStep = Math.round(rawAng / (Math.PI / 4));
+          const snapAng = snapStep * (Math.PI / 4);
           const px = b.x + Math.cos(snapAng) * targetDist;
           const pz = b.z + Math.sin(snapAng) * targetDist;
-          const cDist = Math.hypot(x - px, z - pz);
-          if (cDist < bestScore) {
-            bestScore = cDist;
-            best = { x: px, z: pz, bId: b.id, rot: Math.atan2(-Math.sin(snapAng), Math.cos(snapAng)) };
+          if (!this.isWallSnapOccupied(px, pz, forKind)) {
+            const cDist = Math.hypot(x - px, z - pz);
+            if (cDist < bestScore) {
+              bestScore = cDist;
+              const candIdx = ((snapStep % 8) + 8) % 8;
+              best = {
+                x: px,
+                z: pz,
+                bId: b.id,
+                candIdx,
+                rot: Math.atan2(-Math.sin(snapAng), Math.cos(snapAng)),
+              };
+            }
           }
         }
       }
     }
+    return best;
+  }
+
+  private snapWallPoint(x: number, z: number, forKind: BuildingKind = 'wall'): { x: number; z: number } {
+    const best = this.findBestWallSnap(x, z, forKind, 5.2, false);
     if (best) {
-      if (this.lastSnapWallId !== best.bId) {
-        this.lastSnapWallId = best.bId;
+      const key = `${best.bId}:${best.candIdx}`;
+      if (this.lastSnapKey !== key) {
+        this.lastSnapKey = key;
         this.wallManualRotation = best.rot;
       }
       return { x: best.x, z: best.z };
     }
-    this.lastSnapWallId = null;
+    this.lastSnapKey = '';
     return { x, z };
   }
 
   private updateWallDragPreview(endX: number, endZ: number): void {
     if (!this.wallDragStart) return;
-    const WALL_STEP = 2.55;
     const MAX_WALL_SEGMENTS = 28;
     const sx = this.wallDragStart.x;
     const sz = this.wallDragStart.z;
@@ -937,23 +1038,53 @@ export class InputController {
     const stonePerSeg = BUILDINGS.wall.cost.stone;
     let validCount = 0;
 
-    if (rawDist < 1.35) {
+    if (rawDist < 1.75) {
       const canPlace = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding('wall', sx, sz) : true;
       segments.push({ x: sx, z: sz, rotation: this.wallManualRotation, valid: canPlace });
     } else {
-      // Snap drag direction cleanly to 15-degree increments (locks 0/45/90 straight walls effortlessly)
-      const rawAng = Math.atan2(dz, dx);
-      const stepRad = Math.PI / 12;
-      const snappedAng = Math.round(rawAng / stepRad) * stepRad;
-      const dirX = Math.cos(snappedAng);
-      const dirZ = Math.sin(snappedAng);
-      const wallRot = Math.atan2(-dirZ, dirX);
-      const count = Math.max(1, Math.min(MAX_WALL_SEGMENTS, Math.floor(rawDist / WALL_STEP) + 1));
+      const endSnap = this.findBestWallSnap(endX, endZ, 'wall', 2.4, true);
+      const snappedToEnd = Boolean(endSnap && Math.hypot(endSnap.x - sx, endSnap.z - sz) >= 1.75);
+      let dirX: number;
+      let dirZ: number;
+      let wallRot: number;
+      let count: number;
+
+      if (snappedToEnd && endSnap) {
+        dx = endSnap.x - sx;
+        dz = endSnap.z - sz;
+        const snapDist = Math.hypot(dx, dz);
+        dirX = dx / snapDist;
+        dirZ = dz / snapDist;
+        wallRot = Math.atan2(-dirZ, dirX);
+        count = Math.max(1, Math.min(MAX_WALL_SEGMENTS, Math.floor((snapDist + 0.35) / WALL_STEP) + 1));
+      } else {
+        // Snap drag direction cleanly to 15-degree increments (or exact 0°/90° relative to snapped start wall)
+        const rawAng = Math.atan2(dz, dx);
+        const stepRad = Math.PI / 12;
+        let snappedAng = Math.round(rawAng / stepRad) * stepRad;
+        if (this.wallDragBaseRot !== null) {
+          const baseAng = -this.wallDragBaseRot;
+          let rel = rawAng - baseAng;
+          while (rel > Math.PI) rel -= Math.PI * 2;
+          while (rel < -Math.PI) rel += Math.PI * 2;
+          const nearest90 = Math.round(rel / (Math.PI * 0.5)) * (Math.PI * 0.5);
+          if (Math.abs(rel - nearest90) < (12 * Math.PI) / 180) {
+            snappedAng = baseAng + nearest90;
+          }
+        }
+        dirX = Math.cos(snappedAng);
+        dirZ = Math.sin(snappedAng);
+        wallRot = Math.atan2(-dirZ, dirX);
+        count = Math.max(1, Math.min(MAX_WALL_SEGMENTS, Math.floor(rawDist / WALL_STEP) + 1));
+      }
 
       for (let i = 0; i < count; i++) {
         const px = sx + dirX * i * WALL_STEP;
         const pz = sz + dirZ * i * WALL_STEP;
         const geomOk = this.sink.canPlaceBuilding ? this.sink.canPlaceBuilding('wall', px, pz) : true;
+        if (snappedToEnd && i > 0 && i === count - 1 && !geomOk) {
+          break;
+        }
         const stoneOk = stonePerSeg <= 0 || (validCount + 1) * stonePerSeg <= availableStone;
         const valid = geomOk && stoneOk;
         if (valid) validCount++;
@@ -1057,7 +1188,6 @@ export class InputController {
         b.team === this.localTeam &&
         b.kind === 'farm' &&
         b.isConstructed &&
-        (b.foodRemaining ?? 0) > 0 &&
         this.filterVillagers(playerUnitIds).length > 0
       ) {
         this.setCursorClass('cursor-gather');
@@ -1072,7 +1202,9 @@ export class InputController {
     }
     if (pick.type === 'animal') {
       const a = this.snapshot?.animals.find((item) => item.id === pick.id);
-      if (a && (a.isHostile || a.team === 1)) {
+      if (a && a.dead && a.foodRemaining > 0) {
+        this.setCursorClass(this.filterVillagers(playerUnitIds).length > 0 ? 'cursor-gather' : 'cursor-default');
+      } else if (a && (a.isHostile || a.team === 1)) {
         this.setCursorClass('cursor-attack');
       } else {
         this.setCursorClass(this.filterVillagers(playerUnitIds).length > 0 ? 'cursor-gather' : 'cursor-attack');

@@ -7,7 +7,9 @@ import { TECHS } from './data/techs';
 import type {
   Age,
   AgeTechId,
+  AnimalEntity,
   BrushPowerId,
+  BuildingEntity,
   BuildingKind,
   CivId,
   DifficultyLevel,
@@ -238,6 +240,8 @@ async function bootstrap(): Promise<void> {
   let selectedResourceId: number | null = null;
   let localTeam: PlayableTeamId = 0;
   let remoteSnapshot: SimSnapshot | null = null;
+  let lastRemoteSyncMs = performance.now();
+  let lastClientFogMs = 0;
   let localSelectedUnitIds: number[] = [];
   let localSelectedBuildingIds: number[] = [];
   let clientDismissedDialogId: number | null = null;
@@ -436,6 +440,13 @@ async function bootstrap(): Promise<void> {
   };
 
   const applyRemoteStateSync = (state: CompactStateSync): void => {
+    const nowMs = performance.now();
+    const isFirstSync = !remoteSnapshot || lastClientFogMs === 0;
+    const fogDt = isFirstSync ? 0.26 : Math.min(0.5, Math.max(0.016, (nowMs - lastClientFogMs) / 1000));
+    lastClientFogMs = nowMs;
+    lastRemoteSyncMs = nowMs;
+
+    const prevDialogId = remoteSnapshot?.activeDialog?.id ?? null;
     const baseSnap = remoteSnapshot ?? sim.getSnapshot();
     if (state.resourceDeltas.length > 0) {
       const resById = new Map(baseSnap.resources.map((r) => [r.id, r]));
@@ -447,6 +458,66 @@ async function bootstrap(): Promise<void> {
           r.depleted = d.depleted;
         }
       }
+    }
+
+    let nextBuildings: BuildingEntity[];
+    if (state.isDelta && remoteSnapshot) {
+      const removedSet =
+        state.removedBuildingIds && state.removedBuildingIds.length > 0
+          ? new Set(state.removedBuildingIds)
+          : null;
+      const updatedById = new Map<number, BuildingEntity>();
+      for (let i = 0; i < state.buildings.length; i++) {
+        const b = state.buildings[i]!;
+        updatedById.set(b.id, b);
+      }
+      nextBuildings = [];
+      for (let i = 0; i < remoteSnapshot.buildings.length; i++) {
+        const prevB = remoteSnapshot.buildings[i]!;
+        if (removedSet?.has(prevB.id)) continue;
+        const upd = updatedById.get(prevB.id);
+        if (upd) {
+          nextBuildings.push(upd);
+          updatedById.delete(prevB.id);
+        } else {
+          nextBuildings.push(prevB);
+        }
+      }
+      for (const addedB of updatedById.values()) {
+        nextBuildings.push(addedB);
+      }
+    } else {
+      nextBuildings = state.buildings;
+    }
+
+    let nextAnimals: AnimalEntity[];
+    if (state.isDelta && remoteSnapshot) {
+      const removedSet =
+        state.removedAnimalIds && state.removedAnimalIds.length > 0
+          ? new Set(state.removedAnimalIds)
+          : null;
+      const updatedById = new Map<number, AnimalEntity>();
+      for (let i = 0; i < state.animals.length; i++) {
+        const a = state.animals[i]!;
+        updatedById.set(a.id, a);
+      }
+      nextAnimals = [];
+      for (let i = 0; i < remoteSnapshot.animals.length; i++) {
+        const prevA = remoteSnapshot.animals[i]!;
+        if (removedSet?.has(prevA.id)) continue;
+        const upd = updatedById.get(prevA.id);
+        if (upd) {
+          nextAnimals.push(upd);
+          updatedById.delete(prevA.id);
+        } else {
+          nextAnimals.push(prevA);
+        }
+      }
+      for (const addedA of updatedById.values()) {
+        nextAnimals.push(addedA);
+      }
+    } else {
+      nextAnimals = state.animals;
     }
 
     const dlg =
@@ -464,14 +535,14 @@ async function bootstrap(): Promise<void> {
       playerCount: state.playerCount,
       players: state.players,
       units: state.units,
-      buildings: state.buildings,
-      animals: state.animals,
+      buildings: nextBuildings,
+      animals: nextAnimals,
       projectiles: state.projectiles,
-      treasures: state.treasures,
+      treasures: state.treasures ?? baseSnap.treasures,
       lavaFissures: state.lavaFissures,
       solarSuns: state.solarSuns,
-      samuraiQuest: state.samuraiQuest,
-      edoiaQuest: state.edoiaQuest,
+      samuraiQuest: state.samuraiQuest ?? baseSnap.samuraiQuest,
+      edoiaQuest: state.edoiaQuest ?? baseSnap.edoiaQuest,
       peasantQuests: state.peasantQuests ?? baseSnap.peasantQuests,
       sunmoPeaceTimer: state.sunmoPeaceTimer,
       activeDialog: dlg,
@@ -479,15 +550,22 @@ async function bootstrap(): Promise<void> {
     };
 
     applyLocalSelectionFlags(remoteSnapshot);
-    sim.getFog().update(0.066, remoteSnapshot.units, remoteSnapshot.buildings, true);
+    sim.getFog().update(fogDt, remoteSnapshot.units, remoteSnapshot.buildings, false);
     if (state.events.length > 0) {
       handleSimEvents(state.events);
     }
-    hud.markDirty();
+    if (state.events.length > 0 || state.winner !== null || state.activeDialog?.id !== prevDialogId) {
+      hud.markDirty();
+    }
   };
 
   const mp = new MultiplayerSession({
-    onLobbyUpdated: (view) => hud.updateMultiplayerLobby(view),
+    onLobbyUpdated: (view) => {
+      hud.updateMultiplayerLobby(view);
+      if (view.role === 'idle') {
+        hud.setNetworkPing(null);
+      }
+    },
     onStatus: (msg, tone) => hud.setMpStatus(msg, tone),
     onChat: (sender, text) => hud.appendMpChat(sender, text),
     onMatchStart: (cfg, myTeam, isHost) => {
@@ -502,8 +580,13 @@ async function bootstrap(): Promise<void> {
     onHostClosed: (reason) => {
       isMatchActive = false;
       remoteSnapshot = null;
+      lastClientFogMs = 0;
+      hud.setNetworkPing(null);
       hud.showMainMenu();
       hud.showToast('Сервер закрыт', reason, 'danger');
+    },
+    onPingUpdated: (rttMs, syncHz) => {
+      hud.setNetworkPing(rttMs, syncHz);
     },
   });
 
@@ -666,9 +749,10 @@ async function bootstrap(): Promise<void> {
     onMpHostStop: () => {
       void mp.stopHost();
     },
-    onMpJoin: (name, address) => {
-      mp.joinHost(name, address);
+    onMpJoin: (name, address, roomCode) => {
+      mp.joinHost(name, address, roomCode);
     },
+    onMpRefreshRooms: () => mp.fetchOpenRooms(),
     onMpLeave: () => {
       if (mp.getRole() === 'host') {
         void mp.stopHost();
@@ -1390,6 +1474,7 @@ async function bootstrap(): Promise<void> {
     isHost: boolean
   ): Promise<void> {
     remoteSnapshot = null;
+    lastClientFogMs = 0;
     const nextSim = new GameSimulation({ ...config, localTeam: myTeam });
     if (!isHost) {
       nextSim.setPaused(true);
@@ -1771,6 +1856,7 @@ async function bootstrap(): Promise<void> {
   });
 
   // 1. Preload all .glb models & textures while showing #loading-screen
+  void mp.probeServerMode();
   hud.setLoadingProgress(0, 'Растирание туши и загрузка моделей...');
   await worldRenderer.loadAssets((pct, label) => {
     hud.setLoadingProgress(pct, label);
@@ -1784,6 +1870,7 @@ async function bootstrap(): Promise<void> {
   const closeupParam = params.get('closeup') === '1';
   const qaParam = params.get('qa') === '1';
   const introParam = params.get('intro') === '1';
+  const inviteRoomParam = params.get('room')?.trim();
   const civParam = parseCivParam(params.get('civ'));
   const difficultyParam = parseDifficultyParam(params.get('difficulty'));
   const ageParam = parseAgeParam(params.get('age'));
@@ -1861,7 +1948,10 @@ async function bootstrap(): Promise<void> {
     await applySimulation(previewSim, false);
     hud.hideLoading();
     hud.showMainMenu();
-    if (introParam || !qaParam) {
+    if (inviteRoomParam) {
+      hud.updateMultiplayerLobby(mp.getLobbyView());
+      hud.openMultiplayerInvite(inviteRoomParam);
+    } else if (introParam || !qaParam) {
       hud.showIntroSplash();
     }
   }
@@ -1956,7 +2046,12 @@ async function bootstrap(): Promise<void> {
 
     const snapshot = getActiveSnapshot();
     const fog = sim.getFog();
-    const simAlpha = isMatchActive && !isRemoteClient() ? Math.max(0, Math.min(1, simAccumulator / FIXED_DT)) : 0;
+    const simAlpha =
+      isMatchActive && !isRemoteClient()
+        ? Math.max(0, Math.min(1, simAccumulator / FIXED_DT))
+        : isMatchActive && isRemoteClient() && remoteSnapshot && !remoteSnapshot.paused
+          ? Math.min(2.6, Math.max(0, (nowMs - lastRemoteSyncMs) / 50))
+          : 0;
 
     input.syncSnapshot(snapshot, (snapshot.players[localTeam] ?? snapshot.players[0]).civ);
     extRenderer.render(Math.min(rawDt, 0.05), snapshot, fog, simAlpha);

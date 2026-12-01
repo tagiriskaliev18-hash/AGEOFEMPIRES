@@ -195,7 +195,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingStats> = {
     kind: 'farm',
     name: 'Рисовое поле',
     nameEn: 'Rice Paddy',
-    description: 'Плодородная рисовая чека на 260 ед. пищи. Обрабатывается одним крестьянином.',
+    description: 'Плодородная рисовая чека с бесконечным урожаем риса. Обрабатывается одним крестьянином.',
     hp: 400,
     meleeArmor: 0,
     pierceArmor: 0,

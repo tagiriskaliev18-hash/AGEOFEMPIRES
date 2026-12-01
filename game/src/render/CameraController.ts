@@ -48,6 +48,7 @@ export class CameraController {
 
   private isMiddlePanning = false;
   private isAltOrbiting = false;
+  private rotationKeysLocked = false;
   private lastDragX = 0;
   private lastDragY = 0;
 
@@ -80,7 +81,7 @@ export class CameraController {
   constructor(options: CameraControllerOptions) {
     this.canvas = options.canvas;
     this.getGroundHeight = options.getGroundHeight ?? (() => 1.8);
-    this.worldHalf = options.worldHalf ?? 96;
+    this.worldHalf = options.worldHalf ?? 126;
     this.edgeScrollEnabled = options.edgeScrollEnabled ?? true;
 
     const aspect = Math.max(1, this.canvas.clientWidth) / Math.max(1, this.canvas.clientHeight);
@@ -229,11 +230,13 @@ export class CameraController {
       this.panLocal(nr * panSpeed * clampedDt, nf * panSpeed * clampedDt);
     }
 
-    if (this.keysDown.has('KeyQ')) {
-      this.targetYaw += 1.45 * clampedDt;
-    }
-    if (this.keysDown.has('KeyE')) {
-      this.targetYaw -= 1.45 * clampedDt;
+    if (!this.rotationKeysLocked) {
+      if (this.keysDown.has('KeyQ')) {
+        this.targetYaw += 1.45 * clampedDt;
+      }
+      if (this.keysDown.has('KeyE')) {
+        this.targetYaw -= 1.45 * clampedDt;
+      }
     }
 
     // 2. Critically-damped exponential smoothing
@@ -389,6 +392,14 @@ export class CameraController {
     }
     if (!e.altKey || e.button === 0 || e.button === 2) {
       this.isAltOrbiting = false;
+    }
+  }
+
+  public setRotationKeysLocked(locked: boolean): void {
+    this.rotationKeysLocked = locked;
+    if (locked) {
+      this.keysDown.delete('KeyQ');
+      this.keysDown.delete('KeyE');
     }
   }
 

@@ -508,7 +508,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingStats> = {
     arrowCount: 0,
     garrisonCap: 0,
     dropoffKinds: [],
-    trainableUnits: ['hero_onijutsu'],
+    trainableUnits: ['hero_onijutsu', 'hero_dzumamoto', 'hero_shiro'],
     researchableTechs: [],
     modelKey: 'hero_altar',
     iconPath: 'icons/bldg_jp_hero_altar.png',

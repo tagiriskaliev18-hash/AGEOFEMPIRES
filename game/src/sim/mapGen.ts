@@ -1,9 +1,19 @@
-import type { BuildingKind, CivId, NatureKind, TeamId, UnitKind, Vec2 } from '../data/types.ts';
+import type {
+  BuildingKind,
+  CivId,
+  NatureKind,
+  PlayableTeamId,
+  PlayerCount,
+  TeamId,
+  UnitKind,
+  Vec2,
+} from '../data/types.ts';
 
-export const MAP_HALF = 96;
-export const MAP_WORLD_SIZE = 192;
-export const MAP_GRID_SIZE = 128;
-export const MAP_CELL_SIZE = 1.5; // 128 * 1.5 = 192m
+// Enlarged 252x252m Shinshu Valley (+72% area!) to richly fit 2-5 Clans, Edoia City, Shumon Village, Samurai Homestead & Bandit Camp!
+export const MAP_HALF = 126;
+export const MAP_WORLD_SIZE = 252;
+export const MAP_GRID_SIZE = 168;
+export const MAP_CELL_SIZE = 1.5; // 168 * 1.5 = 252m
 export const WATER_LEVEL = 0.0;
 
 export interface InitialBuildingSpawn {
@@ -57,19 +67,30 @@ export interface ToriiSpot {
   angle: number;
 }
 
+export interface QuestZones {
+  samuraiHouse: Vec2;
+  banditCamp: Vec2;
+  edoiaCity: Vec2;
+  shumonVillage: Vec2;
+}
+
 export interface MapData {
   seed: number;
+  playerCount: PlayerCount;
+  mapTitle: string;
   gridSize: number;
   worldSize: number;
   cellSize: number;
   waterLevel: number;
   heights: Float32Array;
-  /** 128*128*4 RGBA: R=grass, G=forestFloor/moss, B=dirtRoad, A=rock/sand */
+  /** gridSize*gridSize*4 RGBA: R=grass, G=forestFloor/moss, B=dirtRoad, A=rock/sand */
   biomeWeights: Uint8Array;
-  /** 128*128: 1 = walkable, 0 = deep water / steep cliff */
+  /** gridSize*gridSize: 1 = walkable, 0 = deep water / steep cliff */
   walkableStatic: Uint8Array;
   playerBase: Vec2;
   aiBase: Vec2;
+  playerBases: Partial<Record<PlayableTeamId, Vec2>>;
+  questZones: QuestZones;
   fords: Array<{ x: number; z: number; angle: number }>;
   toriiSpots: Array<{ x: number; z: number; angle: number }>;
   initialBuildings: InitialBuildingSpawn[];
@@ -160,35 +181,6 @@ function createValueNoise2D(rng: () => number, gridRes: number): (x: number, z: 
   };
 }
 
-/**
- * Compute river centerline signed distance and meander coordinate u along diagonal x = z.
- * River winds gracefully from NW (-96, -96) to SE (96, 96).
- */
-function riverMetrics(x: number, z: number, phase: number): { dist: number; along: number } {
-  const invSqrt2 = Math.SQRT1_2;
-  const u = (x + z) * invSqrt2;
-  const v = (x - z) * invSqrt2;
-  const meander = Math.sin(u * 0.045 + phase) * 9.5 + Math.cos(u * 0.021 - phase * 0.5) * 4.5;
-  return {
-    dist: Math.abs(v - meander),
-    along: u,
-  };
-}
-
-function riverCenterPointAt(u: number, phase: number): FordInfo {
-  const invSqrt2 = Math.SQRT1_2;
-  const meander = Math.sin(u * 0.045 + phase) * 9.5 + Math.cos(u * 0.021 - phase * 0.5) * 4.5;
-  const dMeander = 9.5 * 0.045 * Math.cos(u * 0.045 + phase) - 4.5 * 0.021 * Math.sin(u * 0.021 - phase * 0.5);
-  const crossX = (1 - dMeander) * invSqrt2;
-  const crossZ = -(1 + dMeander) * invSqrt2;
-  const angle = Math.atan2(crossX, crossZ);
-  return {
-    x: (u + meander) * invSqrt2,
-    z: (u - meander) * invSqrt2,
-    angle,
-  };
-}
-
 type TreeKind = 'tree_sakura' | 'tree_bamboo' | 'tree_maple' | 'tree_pine';
 
 interface GroveSpec {
@@ -210,7 +202,279 @@ function pickTreeKind(rng: () => number, weights: [number, number, number, numbe
   return 'tree_pine';
 }
 
-export function generateMap(seed: number, _playerCiv?: CivId, _aiCiv?: CivId): MapData {
+/**
+ * 2-Player Diagonal River metrics (NW -> SE)
+ */
+function diagRiverMetrics(x: number, z: number, phase: number): { dist: number; along: number } {
+  const invSqrt2 = Math.SQRT1_2;
+  const u = (x + z) * invSqrt2;
+  const v = (x - z) * invSqrt2;
+  const meander = Math.sin(u * 0.036 + phase) * 10.5 + Math.cos(u * 0.017 - phase * 0.5) * 4.5;
+  return { dist: Math.abs(v - meander), along: u };
+}
+
+function diagRiverPointAt(u: number, phase: number): FordInfo {
+  const invSqrt2 = Math.SQRT1_2;
+  const meander = Math.sin(u * 0.036 + phase) * 10.5 + Math.cos(u * 0.017 - phase * 0.5) * 4.5;
+  const dMeander = 10.5 * 0.036 * Math.cos(u * 0.036 + phase) - 4.5 * 0.017 * Math.sin(u * 0.017 - phase * 0.5);
+  const crossX = (1 - dMeander) * invSqrt2;
+  const crossZ = -(1 + dMeander) * invSqrt2;
+  return {
+    x: (u + meander) * invSqrt2,
+    z: (u - meander) * invSqrt2,
+    angle: Math.atan2(crossX, crossZ),
+  };
+}
+
+interface TopologyLayout {
+  mapTitle: string;
+  bases: Array<{ team: PlayableTeamId; pos: Vec2 }>;
+  fords: FordInfo[];
+  roads: Vec2[][];
+  questZones: QuestZones;
+  riverDist: (x: number, z: number) => number;
+  goldSpots: Vec2[];
+  stoneSpots: Vec2[];
+  berrySpots: Vec2[];
+  shrineAnchor: Vec2;
+}
+
+function buildTopology(playerCount: PlayerCount, riverPhase: number): TopologyLayout {
+  if (playerCount === 2) {
+    // 2 PLAYERS — "Долина Реки · 1×1" (Classic symmetrical river valley with 3 Drum Bridges)
+    const b0: Vec2 = { x: -74, z: 72 };
+    const b1: Vec2 = { x: 74, z: -72 };
+    const ford1 = diagRiverPointAt(-54, riverPhase);
+    const fordMid = diagRiverPointAt(0, riverPhase);
+    const ford2 = diagRiverPointAt(54, riverPhase);
+    const fords = [ford1, fordMid, ford2];
+
+    const roads: Vec2[][] = [
+      [b0, { x: -58, z: 22 }, { x: ford1.x - 8, z: ford1.z + 8 }, ford1, { x: ford1.x + 8, z: ford1.z - 8 }, { x: 18, z: -56 }, b1],
+      [b0, { x: -24, z: 24 }, fordMid, { x: 24, z: -24 }, b1],
+      [b0, { x: -18, z: 58 }, { x: ford2.x - 8, z: ford2.z + 8 }, ford2, { x: ford2.x + 8, z: ford2.z - 8 }, { x: 58, z: -22 }, b1],
+    ];
+
+    return {
+      mapTitle: 'Долина Синсю (2 игрока · 1×1)',
+      bases: [
+        { team: 0, pos: b0 },
+        { team: 1, pos: b1 },
+      ],
+      fords,
+      roads,
+      questZones: {
+        samuraiHouse: { x: -26, z: 86 },   // Close & inviting southern homestead!
+        banditCamp: { x: 24, z: -86 },     // Northern bandit hideout across the valley
+        edoiaCity: { x: -72, z: -64 },     // Peaceful Western Sanctuary of Goddess Sunmo
+        shumonVillage: { x: 74, z: 66 },   // Eastern Steppe Camp of Shumon Nomads
+      },
+      riverDist: (x, z) => diagRiverMetrics(x, z, riverPhase).dist,
+      goldSpots: [
+        { x: -14, z: 36 },
+        { x: 14, z: -36 },
+        { x: -42, z: -26 },
+        { x: 42, z: 26 },
+      ],
+      stoneSpots: [
+        { x: -40, z: 4 },
+        { x: 40, z: -4 },
+        { x: -4, z: 44 },
+        { x: 4, z: -44 },
+      ],
+      berrySpots: [
+        { x: -48, z: -18 },
+        { x: 48, z: 18 },
+      ],
+      shrineAnchor: { x: -30, z: -12 },
+    };
+  }
+
+  if (playerCount === 3) {
+    // 3 PLAYERS — "Тройное Кольцо · 3 угла" (Equilateral 120° triangle + 3-branch river star!)
+    const R = 84;
+    const baseAngles = [Math.PI * 0.75, -Math.PI * 0.58, Math.PI * 0.08]; // SW, N-NE, E-SE — balanced 120°!
+    const bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = baseAngles.map((a, idx) => ({
+      team: idx as PlayableTeamId,
+      pos: { x: Math.cos(a) * R, z: Math.sin(a) * R },
+    }));
+
+    // 3 river arms bisecting the 3 clans (shifted by +60° from bases!)
+    const armAngles = baseAngles.map((a) => a + Math.PI / 3);
+    const fords: FordInfo[] = armAngles.map((a) => ({
+      x: Math.cos(a) * 46,
+      z: Math.sin(a) * 46,
+      angle: Math.atan2(-Math.sin(a), Math.cos(a)), // bridge crosses perpendicular to river ray
+    }));
+
+    const roads: Vec2[][] = [
+      [bases[0]!.pos, fords[0]!, bases[1]!.pos],
+      [bases[1]!.pos, fords[1]!, bases[2]!.pos],
+      [bases[2]!.pos, fords[2]!, bases[0]!.pos],
+      [bases[0]!.pos, { x: 0, z: 0 }],
+      [bases[1]!.pos, { x: 0, z: 0 }],
+      [bases[2]!.pos, { x: 0, z: 0 }],
+    ];
+
+    return {
+      mapTitle: 'Тройное Кольцо (3 игрока · 3 Клана)',
+      bases,
+      fords,
+      roads,
+      questZones: {
+        samuraiHouse: { x: Math.cos(armAngles[2]!) * 82, z: Math.sin(armAngles[2]!) * 82 },
+        banditCamp: { x: Math.cos(armAngles[0]!) * 82, z: Math.sin(armAngles[0]!) * 82 },
+        edoiaCity: { x: Math.cos(armAngles[1]!) * 84, z: Math.sin(armAngles[1]!) * 84 },
+        shumonVillage: { x: 0, z: -2 }, // Rich disputed center steppe plateau!
+      },
+      riverDist: (x, z) => {
+        const r = Math.hypot(x, z);
+        if (r < 22) return 100; // Keep central plateau dry for Shumon & central clash!
+        let minD = 999;
+        for (const a of armAngles) {
+          const ax = Math.cos(a);
+          const az = Math.sin(a);
+          const proj = x * ax + z * az;
+          if (proj < 22) continue;
+          const perp = Math.abs(-x * az + z * ax - Math.sin(proj * 0.05 + riverPhase) * 5.0);
+          if (perp < minD) minD = perp;
+        }
+        return minD;
+      },
+      goldSpots: armAngles.map((a) => ({ x: Math.cos(a) * 32, z: Math.sin(a) * 32 })),
+      stoneSpots: baseAngles.map((a) => ({ x: Math.cos(a) * 44, z: Math.sin(a) * 44 })),
+      berrySpots: armAngles.map((a) => ({ x: Math.cos(a) * 62, z: Math.sin(a) * 62 })),
+      shrineAnchor: { x: -16, z: 16 },
+    };
+  }
+
+  if (playerCount === 4) {
+    // 4 PLAYERS — "Крест Сэнгоку · 4 угла" (4 symmetrical corners + Cross river channels & 4 bridges!)
+    const bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = [
+      { team: 0, pos: { x: -80, z: 80 } },  // SW
+      { team: 1, pos: { x: 80, z: -80 } },  // NE
+      { team: 2, pos: { x: -80, z: -80 } }, // NW
+      { team: 3, pos: { x: 80, z: 80 } },   // SE
+    ];
+
+    const fords: FordInfo[] = [
+      { x: -46, z: 0, angle: 0 },               // West bridge (SW <-> NW)
+      { x: 46, z: 0, angle: 0 },                // East bridge (SE <-> NE)
+      { x: 0, z: -46, angle: Math.PI * 0.5 },   // North bridge (NW <-> NE)
+      { x: 0, z: 46, angle: Math.PI * 0.5 },    // South bridge (SW <-> SE)
+    ];
+
+    const roads: Vec2[][] = [
+      [bases[0]!.pos, fords[0]!, bases[2]!.pos],
+      [bases[2]!.pos, fords[2]!, bases[1]!.pos],
+      [bases[1]!.pos, fords[1]!, bases[3]!.pos],
+      [bases[3]!.pos, fords[3]!, bases[0]!.pos],
+      [bases[0]!.pos, { x: 0, z: 0 }, bases[1]!.pos],
+      [bases[2]!.pos, { x: 0, z: 0 }, bases[3]!.pos],
+    ];
+
+    return {
+      mapTitle: 'Крест Сэнгоку (4 игрока · 4 Стороны)',
+      bases,
+      fords,
+      roads,
+      questZones: {
+        samuraiHouse: { x: -20, z: 94 },
+        banditCamp: { x: 20, z: -94 },
+        edoiaCity: { x: -92, z: -18 },
+        shumonVillage: { x: 92, z: 18 },
+      },
+      riverDist: (x, z) => {
+        const r = Math.hypot(x, z);
+        if (r < 24) return 100; // Central dry gold citadel plateau!
+        const meanderX = Math.sin(x * 0.045 + riverPhase) * 4.5;
+        const meanderZ = Math.sin(z * 0.045 - riverPhase) * 4.5;
+        const dH = Math.abs(x) > 22 && Math.abs(x) < 76 ? Math.abs(z - meanderX) : 999;
+        const dV = Math.abs(z) > 22 && Math.abs(z) < 76 ? Math.abs(x - meanderZ) : 999;
+        return Math.min(dH, dV);
+      },
+      goldSpots: [
+        { x: -12, z: -12 },
+        { x: 12, z: 12 },
+        { x: -12, z: 12 },
+        { x: 12, z: -12 },
+      ],
+      stoneSpots: [
+        { x: -34, z: 34 },
+        { x: 34, z: -34 },
+        { x: -34, z: -34 },
+        { x: 34, z: 34 },
+      ],
+      berrySpots: [
+        { x: -50, z: 24 },
+        { x: 50, z: -24 },
+      ],
+      shrineAnchor: { x: 0, z: 0 },
+    };
+  }
+
+  // 5 PLAYERS — "Великое Кольцо Сёгуната · 5 Кланов" (Regular Pentagon + Circular Moat River with 5 Symmetric Bridges!)
+  const R = 92;
+  const bases: Array<{ team: PlayableTeamId; pos: Vec2 }> = [];
+  const fords: FordInfo[] = [];
+  const roads: Vec2[][] = [];
+  for (let i = 0; i < 5; i++) {
+    const ang = Math.PI * 0.72 + (i * Math.PI * 2) / 5;
+    const pos = { x: Math.cos(ang) * R, z: Math.sin(ang) * R };
+    bases.push({ team: i as PlayableTeamId, pos });
+    // Symmetric Drum Bridge crossing circular river ring at radius 54m directly in front of each clan!
+    const fx = Math.cos(ang) * 54;
+    const fz = Math.sin(ang) * 54;
+    fords.push({
+      x: fx,
+      z: fz,
+      angle: Math.atan2(-Math.cos(ang), -Math.sin(ang)),
+    });
+    roads.push([pos, { x: fx, z: fz }, { x: 0, z: 0 }]);
+  }
+  // Ring road connecting neighbors
+  for (let i = 0; i < 5; i++) {
+    roads.push([bases[i]!.pos, bases[(i + 1) % 5]!.pos]);
+  }
+
+  return {
+    mapTitle: 'Великое Кольцо Сёгуната (5 игроков)',
+    bases,
+    fords,
+    roads,
+    questZones: {
+      samuraiHouse: { x: -24, z: 26 },   // Inner sanctuary south-west clearing
+      banditCamp: { x: 26, z: -26 },     // Inner sanctuary north-east grove
+      edoiaCity: { x: -26, z: -24 },     // Inner sanctuary north-west Temple of Sunmo
+      shumonVillage: { x: 24, z: 24 },   // Inner sanctuary south-east Steppe Camp
+    },
+    riverDist: (x, z) => {
+      const r = Math.hypot(x, z);
+      const wave = Math.sin(Math.atan2(z, x) * 5.0 + riverPhase) * 3.0;
+      return Math.abs(r - (54 + wave));
+    },
+    goldSpots: [0, 1, 2, 3, 4].map((i) => {
+      const a = Math.PI * 0.72 + ((i + 0.5) * Math.PI * 2) / 5;
+      return { x: Math.cos(a) * 76, z: Math.sin(a) * 76 };
+    }),
+    stoneSpots: [0, 1, 2, 3, 4].map((i) => {
+      const a = Math.PI * 0.72 + ((i + 0.5) * Math.PI * 2) / 5;
+      return { x: Math.cos(a) * 36, z: Math.sin(a) * 36 };
+    }),
+    berrySpots: [
+      { x: 0, z: -38 },
+      { x: 0, z: 38 },
+    ],
+    shrineAnchor: { x: 0, z: 0 },
+  };
+}
+
+export function generateMap(
+  seed: number,
+  _playerCiv?: CivId,
+  _aiCiv?: CivId,
+  playerCount: PlayerCount = 2,
+): MapData {
   const rng = createMulberry32(seed);
   const gridSize = MAP_GRID_SIZE;
   const worldSize = MAP_WORLD_SIZE;
@@ -221,47 +485,28 @@ export function generateMap(seed: number, _playerCiv?: CivId, _aiCiv?: CivId): M
   const biomeWeights = new Uint8Array(gridSize * gridSize * 4);
   const walkableStatic = new Uint8Array(gridSize * gridSize);
 
-  const noiseCoarse = createValueNoise2D(rng, 16);
-  const noiseMed = createValueNoise2D(rng, 32);
-  const noiseFine = createValueNoise2D(rng, 64);
+  const noiseCoarse = createValueNoise2D(rng, 20);
+  const noiseMed = createValueNoise2D(rng, 40);
+  const noiseFine = createValueNoise2D(rng, 80);
 
   const riverPhase = (rng() - 0.5) * 1.4;
-  const playerBase: Vec2 = { x: -54, z: 52 };
-  const aiBase: Vec2 = { x: 54, z: -52 };
+  const topo = buildTopology(playerCount, riverPhase);
+  const playerBases: Partial<Record<PlayableTeamId, Vec2>> = {};
+  for (const b of topo.bases) {
+    playerBases[b.team] = b.pos;
+  }
+  const playerBase = playerBases[0]!;
+  const aiBase = playerBases[1]!;
+  const fords = topo.fords;
+  const questZones = topo.questZones;
 
-  // Two smooth shallow river crossings where vermilion Japanese Drum Bridges span cleanly
-  const ford1U = -34;
-  const ford2U = 34;
-  const ford1 = riverCenterPointAt(ford1U, riverPhase);
-  const ford2 = riverCenterPointAt(ford2U, riverPhase);
-  const fords: Array<{ x: number; z: number; angle: number }> = [ford1, ford2];
-
-  const ford1Axis = { rx: Math.sin(ford1.angle), rz: Math.cos(ford1.angle) };
-  const ford2Axis = { rx: Math.sin(ford2.angle), rz: Math.cos(ford2.angle) };
-
-  // Winding valley roads connecting Player Base across both Drum Bridge crossings to AI Base
-  const roadWestViaFord1: Vec2[] = [
-    { x: playerBase.x, z: playerBase.z },
-    { x: -45, z: 26 },
-    { x: -34, z: 2 },
-    { x: ford1.x - 7, z: ford1.z + 7 },
-    { x: ford1.x, z: ford1.z },
-    { x: ford1.x + 7, z: ford1.z - 7 },
-    { x: 4, z: -36 },
-    { x: 30, z: -44 },
-    { x: aiBase.x, z: aiBase.z },
-  ];
-
-  const roadEastViaFord2: Vec2[] = [
-    { x: playerBase.x, z: playerBase.z },
-    { x: -28, z: 46 },
-    { x: -2, z: 36 },
-    { x: ford2.x - 7, z: ford2.z + 7 },
-    { x: ford2.x, z: ford2.z },
-    { x: ford2.x + 7, z: ford2.z - 7 },
-    { x: 34, z: -4 },
-    { x: 46, z: -28 },
-    { x: aiBase.x, z: aiBase.z },
+  const flatAnchors: Array<{ pos: Vec2; inner: number; outer: number; targetH: number }> = [
+    ...topo.bases.map((b) => ({ pos: b.pos, inner: 15, outer: 28, targetH: 1.8 })),
+    { pos: questZones.samuraiHouse, inner: 9, outer: 17, targetH: 1.75 },
+    { pos: questZones.banditCamp, inner: 10, outer: 18, targetH: 1.75 },
+    { pos: questZones.edoiaCity, inner: 14, outer: 24, targetH: 1.85 },
+    { pos: questZones.shumonVillage, inner: 14, outer: 24, targetH: 1.75 },
+    { pos: topo.shrineAnchor, inner: 7, outer: 15, targetH: 1.7 },
   ];
 
   const cellToWorld = (cx: number, cz: number): { x: number; z: number } => ({
@@ -274,71 +519,77 @@ export function generateMap(seed: number, _playerCiv?: CivId, _aiCiv?: CivId): M
     cz: clamp(Math.floor((z + MAP_HALF) / cellSize), 0, gridSize - 1),
   });
 
+  const fordAxes = fords.map((f) => ({ rx: Math.sin(f.angle), rz: Math.cos(f.angle) }));
   const computeFordMask = (x: number, z: number): number => {
-    const dx1 = x - ford1.x;
-    const dz1 = z - ford1.z;
-    const alongRoad1 = dx1 * ford1Axis.rx + dz1 * ford1Axis.rz;
-    const alongRiver1 = -dx1 * ford1Axis.rz + dz1 * ford1Axis.rx;
-    const gauss1 = Math.exp(-((alongRoad1 / 12.0) ** 2) - ((alongRiver1 / 7.5) ** 2));
-
-    const dx2 = x - ford2.x;
-    const dz2 = z - ford2.z;
-    const alongRoad2 = dx2 * ford2Axis.rx + dz2 * ford2Axis.rz;
-    const alongRiver2 = -dx2 * ford2Axis.rz + dz2 * ford2Axis.rx;
-    const gauss2 = Math.exp(-((alongRoad2 / 12.0) ** 2) - ((alongRiver2 / 7.5) ** 2));
-
-    return Math.max(smoothstep(0.14, 0.65, gauss1), smoothstep(0.14, 0.65, gauss2));
+    let best = 0;
+    for (let i = 0; i < fords.length; i++) {
+      const f = fords[i]!;
+      const ax = fordAxes[i]!;
+      const dx = x - f.x;
+      const dz = z - f.z;
+      const alongRoad = dx * ax.rx + dz * ax.rz;
+      const alongRiver = -dx * ax.rz + dz * ax.rx;
+      const g = Math.exp(-((alongRoad / 12.5) ** 2) - ((alongRiver / 8.0) ** 2));
+      const m = smoothstep(0.14, 0.62, g);
+      if (m > best) best = m;
+    }
+    return best;
   };
 
-  // 1. Heightfield pass (sunlit Japanese river valley with gentle ridges)
+  // 1. Heightfield pass
   for (let cz = 0; cz < gridSize; cz++) {
     for (let cx = 0; cx < gridSize; cx++) {
       const { x, z } = cellToWorld(cx, cz);
 
-      const n1 = noiseCoarse((x + MAP_HALF) * 0.04, (z + MAP_HALF) * 0.04) * 2.0 - 1.0;
-      const n2 = noiseMed((x + MAP_HALF) * 0.09, (z + MAP_HALF) * 0.09) * 2.0 - 1.0;
-      const n3 = noiseFine((x + MAP_HALF) * 0.2, (z + MAP_HALF) * 0.2) * 2.0 - 1.0;
+      const n1 = noiseCoarse((x + MAP_HALF) * 0.032, (z + MAP_HALF) * 0.032) * 2.0 - 1.0;
+      const n2 = noiseMed((x + MAP_HALF) * 0.075, (z + MAP_HALF) * 0.075) * 2.0 - 1.0;
+      const n3 = noiseFine((x + MAP_HALF) * 0.17, (z + MAP_HALF) * 0.17) * 2.0 - 1.0;
       let h = 1.65 + n1 * 1.1 + n2 * 0.42 + n3 * 0.14;
 
-      // Mountain valley flanks rising softly on outer perimeter
       const edgeDist = Math.max(Math.abs(x), Math.abs(z));
-      const flankRise = smoothstep(66, 94, edgeDist) * 4.4;
-      h += flankRise;
+      h += smoothstep(MAP_HALF - 26, MAP_HALF - 2, edgeDist) * 4.4;
 
-      // Flatten settlement plateaus smoothly for Town Centers and villages
-      const dPlayer = dist2D(x, z, playerBase.x, playerBase.z);
-      const dAi = dist2D(x, z, aiBase.x, aiBase.z);
-      const playerFlat = 1 - smoothstep(14, 28, dPlayer);
-      const aiFlat = 1 - smoothstep(14, 28, dAi);
-      h = lerp(h, 1.8, clamp(playerFlat + aiFlat, 0, 1));
+      // Flatten player bases & all 4 quest clearings cleanly
+      let flatW = 0;
+      let flatH = 1.8;
+      for (let ai = 0; ai < flatAnchors.length; ai++) {
+        const a = flatAnchors[ai]!;
+        const d = dist2D(x, z, a.pos.x, a.pos.z);
+        if (d < a.outer) {
+          const w = 1 - smoothstep(a.inner, a.outer, d);
+          if (w > flatW) {
+            flatW = w;
+            flatH = a.targetH;
+          }
+        }
+      }
+      if (flatW > 0) {
+        h = lerp(h, flatH, flatW);
+      }
 
-      // Gently flatten the center-west sacred meadow around (-28, -10) for Amaterasu's Torii shrine
-      const dShrineMeadow = dist2D(x, z, -28, -10);
-      const shrineFlat = 1 - smoothstep(7, 15, dShrineMeadow);
-      h = lerp(h, 1.7, shrineFlat * 0.75);
-
-      // Carve continuous diagonal winding river across the valley
-      const rm = riverMetrics(x, z, riverPhase);
-      const riverHalfWidth = 5.6;
-      const bankWidth = 10.5;
-      const riverT = 1 - smoothstep(riverHalfWidth, bankWidth, rm.dist);
+      // Carve topology-specific rivers (never cutting across flattened settlement centers!)
+      const rDist = topo.riverDist(x, z);
+      const riverHalfWidth = 5.4;
+      const bankWidth = 10.2;
+      const riverT = (1 - smoothstep(riverHalfWidth, bankWidth, rDist)) * (1 - flatW * 0.95);
       const fordMask = computeFordMask(x, z);
 
       if (riverT > 0.001) {
         const bedDepth = -1.65 + n3 * 0.12;
         const riverH = lerp(h, bedDepth, riverT);
-        // Keep river crossings shallow and smooth (~ -0.05m) so units walk cleanly across Drum Bridges
         const fordTargetH = -0.05 + n3 * 0.02;
         h = lerp(riverH, Math.max(fordTargetH, riverH), fordMask);
       }
 
-      // Gently grade road corridors
-      const dRoad1 = distToPolyline(x, z, roadWestViaFord1);
-      const dRoad2 = distToPolyline(x, z, roadEastViaFord2);
-      const dRoad = Math.min(dRoad1, dRoad2);
+      // Grade road corridors
+      let dRoad = 999;
+      for (let ri = 0; ri < topo.roads.length; ri++) {
+        const d = distToPolyline(x, z, topo.roads[ri]!);
+        if (d < dRoad) dRoad = d;
+      }
       const roadMask = 1 - smoothstep(2.6, 5.2, dRoad);
-      if (roadMask > 0 && rm.dist > bankWidth) {
-        h = lerp(h, Math.max(0.65, h), roadMask * 0.35);
+      if (roadMask > 0 && rDist > bankWidth) {
+        h = lerp(h, Math.max(0.68, h), roadMask * 0.35);
       }
 
       heights[cz * gridSize + cx] = h;
@@ -406,277 +657,321 @@ export function generateMap(seed: number, _playerCiv?: CivId, _aiCiv?: CivId): M
       const walkable = inBounds && ((h >= -0.22 && normal.y >= 0.72) || isCrossingCell);
       walkableStatic[idx] = walkable ? 1 : 0;
 
-      // Biome weights (RGBA normalized to sum 255):
-      // R=mossyMeadowGrass, G=bambooForestFloor, B=gravelPath, A=riverPebble/mountainRock
-      const rm = riverMetrics(x, z, riverPhase);
-      const dRoad = Math.min(distToPolyline(x, z, roadWestViaFord1), distToPolyline(x, z, roadEastViaFord2));
-      const dFord = Math.min(dist2D(x, z, ford1.x, ford1.z), dist2D(x, z, ford2.x, ford2.z));
+      const rDist = topo.riverDist(x, z);
+      let dRoad = 999;
+      for (let ri = 0; ri < topo.roads.length; ri++) {
+        const d = distToPolyline(x, z, topo.roads[ri]!);
+        if (d < dRoad) dRoad = d;
+      }
+      let dFord = 999;
+      for (let fi = 0; fi < fords.length; fi++) {
+        const d = dist2D(x, z, fords[fi]!.x, fords[fi]!.z);
+        if (d < dFord) dFord = d;
+      }
 
-      const roadW = (1 - smoothstep(2.1, 4.4, dRoad)) * (rm.dist > 5.0 || dFord < 7.0 ? 1.0 : 0.25);
+      const roadW = (1 - smoothstep(2.1, 4.4, dRoad)) * (rDist > 5.0 || dFord < 7.0 ? 1.0 : 0.25);
       const fordCobbleW = (1 - smoothstep(4.5, 7.8, dFord)) * 0.65;
-      const bankSandW = (1 - smoothstep(4.5, 11.0, rm.dist)) * (h < 0.85 ? 0.75 : 0.25);
+      const bankSandW = (1 - smoothstep(4.5, 11.0, rDist)) * (h < 0.85 ? 0.75 : 0.25);
       const cliffRockW = smoothstep(0.88, 0.72, normal.y) * 0.9 + smoothstep(3.4, 5.5, h) * 0.65;
 
-      const forestNoise = noiseMed((x + MAP_HALF) * 0.08 + 7.3, (z + MAP_HALF) * 0.08 + 3.1);
-      const forestFloorW = smoothstep(0.54, 0.82, forestNoise) * (1 - roadW) * 0.72;
-      const grassW = Math.max(0.15, 1.0 - roadW * 0.85 - bankSandW * 0.6 - cliffRockW * 0.7 - forestFloorW * 0.5);
+      const forestNoise = noiseMed((x + MAP_HALF) * 0.065 + 7.3, (z + MAP_HALF) * 0.065 + 3.1);
+      const forestW = smoothstep(0.42, 0.78, forestNoise) * 0.65 * (1 - roadW);
 
-      const wR = grassW;
-      const wG = forestFloorW;
-      const wB = roadW + fordCobbleW * 0.45;
-      const wA = Math.max(bankSandW, cliffRockW) + fordCobbleW * 0.55;
-      const sum = wR + wG + wB + wA || 1;
+      let wGrass = Math.max(0.05, 1.0 - roadW - cliffRockW * 0.8 - bankSandW * 0.7 - forestW * 0.5);
+      let wForest = forestW;
+      let wRoad = clamp(roadW + fordCobbleW * 0.5, 0, 1);
+      let wRock = clamp(cliffRockW + bankSandW + fordCobbleW * 0.35, 0, 1);
+
+      const sum = wGrass + wForest + wRoad + wRock || 1;
+      wGrass /= sum;
+      wForest /= sum;
+      wRoad /= sum;
+      wRock /= sum;
 
       const bIdx = idx * 4;
-      biomeWeights[bIdx] = Math.round((wR / sum) * 255);
-      biomeWeights[bIdx + 1] = Math.round((wG / sum) * 255);
-      biomeWeights[bIdx + 2] = Math.round((wB / sum) * 255);
-      biomeWeights[bIdx + 3] = Math.round((wA / sum) * 255);
+      biomeWeights[bIdx] = Math.round(wGrass * 255);
+      biomeWeights[bIdx + 1] = Math.round(wForest * 255);
+      biomeWeights[bIdx + 2] = Math.round(wRoad * 255);
+      biomeWeights[bIdx + 3] = Math.round(wRock * 255);
     }
   }
 
-  const isTerrainValidForSpawn = (x: number, z: number, minHeight = 0.25, maxSlope = 0.86): boolean => {
-    if (Math.abs(x) > MAP_HALF - 5 || Math.abs(z) > MAP_HALF - 5) return false;
-    const h = sampleHeight(x, z);
-    if (h < minHeight) return false;
-    const n = sampleNormal(x, z);
-    return n.y >= maxSlope;
-  };
-
-  // 3. Symmetric Japanese Starting Settlements (Player SW (-54, 52), AI NE (54, -52))
-  // All units spaced >= 3.5m apart!
   const initialBuildings: InitialBuildingSpawn[] = [];
   const initialUnits: InitialUnitSpawn[] = [];
-
-  for (const team of [0, 1] as const) {
-    const base = team === 0 ? playerBase : aiBase;
-    const s = team === 0 ? 1 : -1;
-    const tcRot = team === 0 ? Math.PI * 0.75 : -Math.PI * 0.25;
-    const houseRot = team === 0 ? 0.4 : -2.7;
-    const fwdRot = team === 0 ? 0.75 : -2.35;
-
-    initialBuildings.push(
-      { kind: 'town_center', team, x: base.x, z: base.z, rotation: tcRot },
-      { kind: 'house', team, x: base.x - 9.5 * s, z: base.z + 6.5 * s, rotation: houseRot },
-    );
-
-    initialUnits.push(
-      // 4 Villagers (Хякусё): 2 chop nearby bamboo/sakura, 1 forages berries, 1 ready
-      { kind: 'villager', team, x: base.x - 4.5 * s, z: base.z - 7.5 * s, rotation: 0.5 * s, autoRole: 'chop' },
-      { kind: 'villager', team, x: base.x - 8.5 * s, z: base.z - 4.5 * s, rotation: 0.8 * s, autoRole: 'chop' },
-      { kind: 'villager', team, x: base.x + 7.5 * s, z: base.z + 3.5 * s, rotation: -1.1 * s, autoRole: 'forage' },
-      { kind: 'villager', team, x: base.x + 6.0 * s, z: base.z - 5.5 * s, rotation: 0.6 * s, autoRole: 'idle' },
-      // 2 Ashigaru, 1 Samurai, 1 Yumi, 1 Cavalry (every unit >= 4.4m apart)
-      {
-        kind: 'ashigaru',
-        team,
-        x: base.x + 10.0 * s,
-        z: base.z - 7.5 * s,
-        rotation: fwdRot,
-        autoRole: 'patrol',
-        patrolTarget: { x: base.x + 16.0 * s, z: base.z - 14.5 * s },
-      },
-      { kind: 'ashigaru', team, x: base.x + 14.5 * s, z: base.z - 6.5 * s, rotation: fwdRot, autoRole: 'idle' },
-      { kind: 'samurai', team, x: base.x + 12.0 * s, z: base.z - 11.5 * s, rotation: fwdRot, autoRole: 'idle' },
-      { kind: 'yumi', team, x: base.x + 7.5 * s, z: base.z - 11.5 * s, rotation: fwdRot, autoRole: 'idle' },
-      {
-        kind: 'cavalry',
-        team,
-        x: base.x + 16.5 * s,
-        z: base.z - 10.5 * s,
-        rotation: fwdRot,
-        autoRole: 'patrol',
-        patrolTarget: { x: base.x + 10.5 * s, z: base.z - 16.5 * s },
-      },
-    );
-  }
-
-  // 4. Scenic Torii Gates (4 roadside & shrine entrance spots)
-  const toriiSpots: Array<{ x: number; z: number; angle: number }> = [];
-  const toriiCandidates: Array<{ x: number; z: number; angle: number }> = [
-    // 1. Player village road gate approaching Ford 1
-    { x: -39, z: 14, angle: Math.atan2(ford1.x + 45, ford1.z - 26) },
-    // 2. AI village road gate approaching Ford 2
-    { x: 39, z: -14, angle: Math.atan2(ford2.x - 45, ford2.z + 26) },
-    // 3. Center-west sacred meadow Torii grove (Amaterasu Wolf shrine entrance)
-    { x: -28, z: -10, angle: 0.55 },
-    // 4. Center-east valley shrine Torii gate
-    { x: 28, z: 10, angle: -2.59 },
-  ];
-
-  const isNearBuilding = (x: number, z: number, pad: number): boolean => {
-    for (const b of initialBuildings) {
-      if (dist2D(x, z, b.x, b.z) < pad) return true;
-    }
-    return false;
-  };
-
-  for (const tc of toriiCandidates) {
-    let sx = tc.x;
-    let sz = tc.z;
-    if (!isTerrainValidForSpawn(sx, sz, 0.35, 0.86) || isNearBuilding(sx, sz, 8.0)) {
-      for (let r = 2; r <= 12; r += 2) {
-        let found = false;
-        for (let a = 0; a < 12; a++) {
-          const ang = (a / 12) * Math.PI * 2;
-          const px = tc.x + Math.cos(ang) * r;
-          const pz = tc.z + Math.sin(ang) * r;
-          if (isTerrainValidForSpawn(px, pz, 0.35, 0.86) && !isNearBuilding(px, pz, 8.0)) {
-            sx = px;
-            sz = pz;
-            found = true;
-            break;
-          }
-        }
-        if (found) break;
-      }
-    }
-    toriiSpots.push({ x: sx, z: sz, angle: tc.angle });
-  }
-
-  // 5. Resources & Japanese Wildlife
   const initialResources: InitialResourceSpawn[] = [];
   const initialAnimals: InitialAnimalSpawn[] = [];
 
-  const isNearExisting = (x: number, z: number, minSpacing: number): boolean => {
-    for (const b of initialBuildings) {
-      if (dist2D(x, z, b.x, b.z) < minSpacing + 5.0) return true;
-    }
-    for (const t of toriiSpots) {
-      if (dist2D(x, z, t.x, t.z) < minSpacing + 4.0) return true;
-    }
-    for (const r of initialResources) {
-      if (dist2D(x, z, r.x, r.z) < minSpacing) return true;
-    }
-    return false;
+  const isTerrainValidForSpawn = (x: number, z: number, minHeight = 0.28, minNormalY = 0.84): boolean => {
+    if (Math.abs(x) > MAP_HALF - 6 || Math.abs(z) > MAP_HALF - 6) return false;
+    const h = sampleHeight(x, z);
+    if (h < minHeight) return false;
+    const n = sampleNormal(x, z);
+    if (n.y < minNormalY) return false;
+    const { cx, cz } = worldToCell(x, z);
+    return walkableStatic[cz * gridSize + cx] === 1;
   };
 
-  const isOnRoadOrFord = (x: number, z: number, pad = 4.2): boolean => {
-    const dRoad = Math.min(distToPolyline(x, z, roadWestViaFord1), distToPolyline(x, z, roadEastViaFord2));
-    if (dRoad < pad) return true;
-    if (dist2D(x, z, ford1.x, ford1.z) < 9.5 || dist2D(x, z, ford2.x, ford2.z) < 9.5) return true;
-    return false;
-  };
-
-  const findValidSpotNear = (cx: number, cz: number, minHeight = 0.3, minRoadPad = 3.2): Vec2 | null => {
-    if (isTerrainValidForSpawn(cx, cz, minHeight) && !isOnRoadOrFord(cx, cz, minRoadPad) && !isNearExisting(cx, cz, 2.2)) {
-      return { x: cx, z: cz };
-    }
-    for (let r = 2; r <= 20; r += 2) {
-      for (let a = 0; a < 12; a++) {
-        const ang = (a / 12) * Math.PI * 2;
-        const px = cx + Math.cos(ang) * r;
-        const pz = cz + Math.sin(ang) * r;
-        if (isTerrainValidForSpawn(px, pz, minHeight) && !isOnRoadOrFord(px, pz, minRoadPad) && !isNearExisting(px, pz, 2.2)) {
-          return { x: px, z: pz };
+  const findValidSpotNear = (
+    cx: number,
+    cz: number,
+    minHeight = 0.28,
+    maxOffset = 8,
+  ): { x: number; z: number } | null => {
+    if (isTerrainValidForSpawn(cx, cz, minHeight)) return { x: cx, z: cz };
+    for (let r = 1.5; r <= maxOffset; r += 1.5) {
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        const tx = cx + Math.cos(a) * r;
+        const tz = cz + Math.sin(a) * r;
+        if (isTerrainValidForSpawn(tx, tz, minHeight)) {
+          return { x: tx, z: tz };
         }
       }
     }
     return null;
   };
 
-  // 8 Gold Mines: 2 near Player base, 2 near AI base, 4 contested near Drum Bridges & valley center
-  const goldCoords: Vec2[] = [
-    { x: playerBase.x - 16, z: playerBase.z + 18 },
-    { x: playerBase.x + 2, z: playerBase.z + 20 },
-    { x: aiBase.x + 16, z: aiBase.z - 18 },
-    { x: aiBase.x - 2, z: aiBase.z - 20 },
-    { x: -16, z: 12 },
-    { x: 16, z: -12 },
-    { x: ford1.x - 12, z: ford1.z + 11 },
-    { x: ford2.x + 12, z: ford2.z - 11 },
-  ];
-  for (const g of goldCoords) {
-    const spot = findValidSpotNear(g.x, g.z, 0.28, 3.0);
-    if (spot) {
+  const isTooCloseToSettlement = (x: number, z: number, basePad = 14.5, questPad = 12.5): boolean => {
+    for (const b of topo.bases) {
+      if (dist2D(x, z, b.pos.x, b.pos.z) < basePad) return true;
+    }
+    if (dist2D(x, z, questZones.samuraiHouse.x, questZones.samuraiHouse.z) < questPad) return true;
+    if (dist2D(x, z, questZones.banditCamp.x, questZones.banditCamp.z) < questPad) return true;
+    if (dist2D(x, z, questZones.edoiaCity.x, questZones.edoiaCity.z) < questPad + 3.5) return true;
+    if (dist2D(x, z, questZones.shumonVillage.x, questZones.shumonVillage.z) < questPad + 3.5) return true;
+    return false;
+  };
+
+  const isOnRoadOrFord = (x: number, z: number, pad = 4.2): boolean => {
+    for (let ri = 0; ri < topo.roads.length; ri++) {
+      if (distToPolyline(x, z, topo.roads[ri]!) < pad) return true;
+    }
+    for (let fi = 0; fi < fords.length; fi++) {
+      if (dist2D(x, z, fords[fi]!.x, fords[fi]!.z) < pad + 3.5) return true;
+    }
+    return false;
+  };
+
+  const isNearExisting = (x: number, z: number, minDist: number): boolean => {
+    for (let i = 0; i < initialResources.length; i++) {
+      const r = initialResources[i]!;
+      if (dist2D(x, z, r.x, r.z) < minDist) return true;
+    }
+    for (let i = 0; i < initialBuildings.length; i++) {
+      const b = initialBuildings[i]!;
+      if (dist2D(x, z, b.x, b.z) < minDist + 3.0) return true;
+    }
+    return false;
+  };
+
+  // 3. Spawn 100% BALANCED Starting Bases, Units & Starting Resources for EVERY Playable Clan (2-5 players!)
+  const toriiSpots: ToriiSpot[] = [];
+  const groveCenters: GroveSpec[] = [];
+
+  for (const bSpec of topo.bases) {
+    const bp = bSpec.pos;
+    const team = bSpec.team;
+    // Direction vector pointing smoothly toward map center (0, 0)
+    const toCenterAngle = Math.atan2(-bp.x, -bp.z);
+    const fwdX = Math.sin(toCenterAngle);
+    const fwdZ = Math.cos(toCenterAngle);
+    const rightX = Math.cos(toCenterAngle);
+    const rightZ = -Math.sin(toCenterAngle);
+
+    initialBuildings.push({
+      kind: 'town_center',
+      team,
+      x: bp.x,
+      z: bp.z,
+      rotation: toCenterAngle,
+    });
+
+    // 4 Starting Villagers + 1 Samurai Scout around TC
+    const villOffsets: Array<{ f: number; r: number; role: InitialUnitSpawn['autoRole'] }> = [
+      { f: 5.5, r: -3.2, role: 'chop' },
+      { f: 5.8, r: 0.0, role: 'chop' },
+      { f: 5.5, r: 3.2, role: 'forage' },
+      { f: 3.2, r: 5.2, role: 'forage' },
+    ];
+    for (const vo of villOffsets) {
+      initialUnits.push({
+        kind: 'villager',
+        team,
+        x: bp.x + fwdX * vo.f + rightX * vo.r,
+        z: bp.z + fwdZ * vo.f + rightZ * vo.r,
+        rotation: toCenterAngle,
+        autoRole: vo.role,
+      });
+    }
+    initialUnits.push({
+      kind: 'samurai',
+      team,
+      x: bp.x + fwdX * 7.8,
+      z: bp.z + fwdZ * 7.8,
+      rotation: toCenterAngle,
+      autoRole: 'patrol',
+      patrolTarget: { x: bp.x + fwdX * 16, z: bp.z + fwdZ * 16 },
+    });
+
+    // Balanced mirrored starting Gold Mine (16m left-flank)
+    const gPos = findValidSpotNear(bp.x - rightX * 15.5 + fwdX * 5, bp.z - rightZ * 15.5 + fwdZ * 5, 0.3, 6);
+    if (gPos) {
+      initialResources.push({
+        kind: 'gold_mine',
+        x: gPos.x,
+        z: gPos.z,
+        rotation: rng() * Math.PI * 2,
+        scale: 1.0,
+        amount: 900,
+      });
+    }
+
+    // Balanced mirrored starting Stone Mine (16m right-rear)
+    const sPos = findValidSpotNear(bp.x + rightX * 15.5 - fwdX * 5, bp.z + rightZ * 15.5 - fwdZ * 5, 0.3, 6);
+    if (sPos) {
+      initialResources.push({
+        kind: 'stone_mine',
+        x: sPos.x,
+        z: sPos.z,
+        rotation: rng() * Math.PI * 2,
+        scale: 1.0,
+        amount: 650,
+      });
+    }
+
+    // Balanced starting Berry Bush patch (4 bushes on forward-right)
+    const berryCenter = findValidSpotNear(bp.x + fwdX * 11 + rightX * 9.5, bp.z + fwdZ * 11 + rightZ * 9.5, 0.25, 5);
+    if (berryCenter) {
+      for (const off of [
+        { x: -1.6, z: -1.4 },
+        { x: 1.6, z: -1.2 },
+        { x: -1.4, z: 1.5 },
+        { x: 1.7, z: 1.4 },
+      ]) {
+        const bx = berryCenter.x + off.x;
+        const bz = berryCenter.z + off.z;
+        if (isTerrainValidForSpawn(bx, bz, 0.2)) {
+          initialResources.push({
+            kind: 'berry_bush',
+            x: bx,
+            z: bz,
+            rotation: rng() * Math.PI * 2,
+            scale: 0.92 + rng() * 0.22,
+            amount: 140,
+          });
+        }
+      }
+    }
+
+    // Balanced starting Deer herd (3 deer) near each clan
+    const deerC = findValidSpotNear(bp.x + fwdX * 16 - rightX * 12, bp.z + fwdZ * 16 - rightZ * 12, 0.25, 6);
+    if (deerC) {
+      for (let d = 0; d < 3; d++) {
+        const da = (d / 3) * Math.PI * 2;
+        const dx = deerC.x + Math.cos(da) * 2.8;
+        const dz = deerC.z + Math.sin(da) * 2.8;
+        if (isTerrainValidForSpawn(dx, dz, 0.22, 0.82)) {
+          initialAnimals.push({ kind: 'deer', team: null, x: dx, z: dz, rotation: rng() * Math.PI * 2 });
+        }
+      }
+    }
+
+    // Dedicated starting Sakura & Bamboo woodlines behind/beside every base
+    groveCenters.push(
+      {
+        x: bp.x - fwdX * 16 - rightX * 12,
+        z: bp.z - fwdZ * 16 - rightZ * 12,
+        radius: 10,
+        count: 16,
+        weights: [0.45, 0.45, 0.1, 0.0],
+      },
+      {
+        x: bp.x - fwdX * 15 + rightX * 14,
+        z: bp.z - fwdZ * 15 + rightZ * 14,
+        radius: 10,
+        count: 14,
+        weights: [0.4, 0.35, 0.25, 0.0],
+      },
+    );
+
+    // Scenic Vermilion Torii gate framing approach to every clan's village!
+    const tPos = findValidSpotNear(bp.x + fwdX * 13.5, bp.z + fwdZ * 13.5, 0.32, 4);
+    if (tPos) {
+      toriiSpots.push({ x: tPos.x, z: tPos.z, angle: toCenterAngle });
+    }
+  }
+
+  // Extra Torii at sacred Amaterasu shrine spot
+  const shrineSpot = findValidSpotNear(topo.shrineAnchor.x, topo.shrineAnchor.z, 0.3, 6);
+  if (shrineSpot) {
+    toriiSpots.push({ x: shrineSpot.x, z: shrineSpot.z, angle: 0.55 });
+  }
+
+  // 4. Contested Neutral Gold, Stone & Berry Patches
+  for (const gs of topo.goldSpots) {
+    const spot = findValidSpotNear(gs.x, gs.z, 0.3, 7);
+    if (spot && !isNearExisting(spot.x, spot.z, 5.0)) {
       initialResources.push({
         kind: 'gold_mine',
         x: spot.x,
         z: spot.z,
         rotation: rng() * Math.PI * 2,
-        scale: 1.0,
-        amount: 800,
+        scale: 1.05,
+        amount: 1100,
       });
     }
   }
-
-  // 6 Stone Quarries: 2 near Player base, 2 near AI base, 2 contested
-  const stoneCoords: Vec2[] = [
-    { x: playerBase.x - 22, z: playerBase.z - 2 },
-    { x: playerBase.x + 18, z: playerBase.z + 14 },
-    { x: aiBase.x + 22, z: aiBase.z + 2 },
-    { x: aiBase.x - 18, z: aiBase.z - 14 },
-    { x: -40, z: 4 },
-    { x: 40, z: -4 },
-  ];
-  for (const s of stoneCoords) {
-    const spot = findValidSpotNear(s.x, s.z, 0.28, 3.0);
-    if (spot) {
+  for (const ss of topo.stoneSpots) {
+    const spot = findValidSpotNear(ss.x, ss.z, 0.3, 7);
+    if (spot && !isNearExisting(spot.x, spot.z, 5.0)) {
       initialResources.push({
         kind: 'stone_mine',
         x: spot.x,
         z: spot.z,
         rotation: rng() * Math.PI * 2,
-        scale: 1.0,
-        amount: 550,
+        scale: 1.02,
+        amount: 700,
       });
     }
   }
-
-  // 4 Tea / Berry Bush patches (4 bushes each)
-  const berryCenters: Vec2[] = [
-    { x: playerBase.x + 11, z: playerBase.z + 8 },
-    { x: aiBase.x - 11, z: aiBase.z - 8 },
-    { x: -46, z: -14 },
-    { x: 46, z: 14 },
-  ];
-  const berryOffsets: Vec2[] = [
-    { x: -1.6, z: -1.4 },
-    { x: 1.6, z: -1.2 },
-    { x: -1.4, z: 1.5 },
-    { x: 1.7, z: 1.4 },
-  ];
-  for (const bc of berryCenters) {
-    const center = findValidSpotNear(bc.x, bc.z, 0.28, 3.5) ?? bc;
-    for (const off of berryOffsets) {
-      const bx = center.x + off.x;
-      const bz = center.z + off.z;
-      if (isTerrainValidForSpawn(bx, bz, 0.2)) {
-        initialResources.push({
-          kind: 'berry_bush',
-          x: bx,
-          z: bz,
-          rotation: rng() * Math.PI * 2,
-          scale: 0.9 + rng() * 0.25,
-          amount: 125,
-        });
+  for (const bc of topo.berrySpots) {
+    const center = findValidSpotNear(bc.x, bc.z, 0.28, 5);
+    if (center) {
+      for (const off of [
+        { x: -1.5, z: -1.4 },
+        { x: 1.5, z: -1.2 },
+        { x: -1.3, z: 1.4 },
+        { x: 1.6, z: 1.3 },
+      ]) {
+        const bx = center.x + off.x;
+        const bz = center.z + off.z;
+        if (isTerrainValidForSpawn(bx, bz, 0.2) && !isNearExisting(bx, bz, 1.8)) {
+          initialResources.push({
+            kind: 'berry_bush',
+            x: bx,
+            z: bz,
+            rotation: rng() * Math.PI * 2,
+            scale: 0.9 + rng() * 0.22,
+            amount: 130,
+          });
+        }
       }
     }
   }
 
-  // Rich Japanese forest groves using all 4 tree kinds:
-  // Sakura near villages & riverbanks, Bamboo thickets, Autumn Maple on hillsides, Black Pine on high ridges
-  const groveCenters: GroveSpec[] = [
-    // Player starting woodlines (Sakura + Bamboo right next to village)
-    { x: playerBase.x - 14, z: playerBase.z - 15, radius: 9, count: 16, weights: [0.45, 0.45, 0.1, 0.0] },
-    { x: playerBase.x + 6, z: playerBase.z + 28, radius: 10, count: 16, weights: [0.4, 0.35, 0.25, 0.0] },
-    // AI starting woodlines (Sakura + Bamboo)
-    { x: aiBase.x + 14, z: aiBase.z + 15, radius: 9, count: 16, weights: [0.45, 0.45, 0.1, 0.0] },
-    { x: aiBase.x - 6, z: aiBase.z - 28, radius: 10, count: 16, weights: [0.4, 0.35, 0.25, 0.0] },
-    // Riverbank Sakura & Bamboo groves
-    { x: -18, z: 24, radius: 9, count: 14, weights: [0.6, 0.4, 0.0, 0.0] },
-    { x: 18, z: -24, radius: 9, count: 14, weights: [0.6, 0.4, 0.0, 0.0] },
-    // Hillside Autumn Momiji Maple & Bamboo thickets
-    { x: -76, z: 22, radius: 13, count: 18, weights: [0.15, 0.35, 0.35, 0.15] },
-    { x: -18, z: 76, radius: 12, count: 16, weights: [0.25, 0.35, 0.3, 0.1] },
-    { x: 76, z: -22, radius: 13, count: 18, weights: [0.15, 0.35, 0.35, 0.15] },
-    { x: 18, z: -76, radius: 12, count: 16, weights: [0.25, 0.35, 0.3, 0.1] },
-    // High ridge Japanese Black Pine & Autumn Maple groves
-    { x: -74, z: 74, radius: 13, count: 18, weights: [0.05, 0.1, 0.35, 0.5] },
-    { x: 74, z: -74, radius: 13, count: 18, weights: [0.05, 0.1, 0.35, 0.5] },
-    { x: -60, z: -50, radius: 11, count: 15, weights: [0.1, 0.15, 0.35, 0.4] },
-    { x: 60, z: 50, radius: 11, count: 15, weights: [0.1, 0.15, 0.35, 0.4] },
-  ];
+  // 5. Scenic Forest Groves across the enlarged 252x252m Shinshu Valley
+  groveCenters.push(
+    { x: -24, z: 32, radius: 11, count: 16, weights: [0.55, 0.45, 0.0, 0.0] },
+    { x: 24, z: -32, radius: 11, count: 16, weights: [0.55, 0.45, 0.0, 0.0] },
+    { x: -96, z: 26, radius: 14, count: 20, weights: [0.15, 0.35, 0.35, 0.15] },
+    { x: 96, z: -26, radius: 14, count: 20, weights: [0.15, 0.35, 0.35, 0.15] },
+    { x: -26, z: -98, radius: 13, count: 18, weights: [0.2, 0.3, 0.35, 0.15] },
+    { x: 26, z: 98, radius: 13, count: 18, weights: [0.2, 0.3, 0.35, 0.15] },
+    { x: -98, z: 98, radius: 14, count: 20, weights: [0.05, 0.1, 0.35, 0.5] },
+    { x: 98, z: -98, radius: 14, count: 20, weights: [0.05, 0.1, 0.35, 0.5] },
+    { x: -98, z: -98, radius: 14, count: 18, weights: [0.05, 0.15, 0.35, 0.45] },
+    { x: 98, z: 98, radius: 14, count: 18, weights: [0.05, 0.15, 0.35, 0.45] },
+  );
 
   let treeCount = 0;
   for (const grove of groveCenters) {
@@ -689,11 +984,10 @@ export function generateMap(seed: number, _playerCiv?: CivId, _aiCiv?: CivId): M
       const tx = grove.x + Math.cos(angle) * dist;
       const tz = grove.z + Math.sin(angle) * dist;
 
-      if (dist2D(tx, tz, playerBase.x, playerBase.z) < 13.5) continue;
-      if (dist2D(tx, tz, aiBase.x, aiBase.z) < 13.5) continue;
-      if (isOnRoadOrFord(tx, tz, 4.2)) continue;
+      if (isTooCloseToSettlement(tx, tz, 14.5, 12.5)) continue;
+      if (isOnRoadOrFord(tx, tz, 4.4)) continue;
       if (!isTerrainValidForSpawn(tx, tz, 0.3, 0.85)) continue;
-      if (isNearExisting(tx, tz, 2.4)) continue;
+      if (isNearExisting(tx, tz, 2.5)) continue;
 
       initialResources.push({
         kind: pickTreeKind(rng, grove.weights),
@@ -708,38 +1002,16 @@ export function generateMap(seed: number, _playerCiv?: CivId, _aiCiv?: CivId): M
     }
   }
 
-  // Ensure scenic Sakura/Maple ring around the sacred center-west Torii shrine
-  const shrineTorii = toriiSpots[2];
-  if (shrineTorii) {
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + 0.4;
-      const tx = shrineTorii.x + Math.cos(a) * 6.8;
-      const tz = shrineTorii.z + Math.sin(a) * 6.8;
-      if (isTerrainValidForSpawn(tx, tz, 0.3, 0.84) && !isOnRoadOrFord(tx, tz, 3.6) && !isNearExisting(tx, tz, 2.4)) {
-        initialResources.push({
-          kind: i % 2 === 0 ? 'tree_sakura' : 'tree_maple',
-          x: tx,
-          z: tz,
-          rotation: rng() * Math.PI * 2,
-          scale: 0.95 + rng() * 0.25,
-          amount: 100,
-        });
-        treeCount++;
-      }
-    }
-  }
-
-  // Fallback fill to ~200 trees
+  // Fallback fill to ~270 trees proportional to enlarged 252x252m valley
   let fallbackAttempts = 0;
-  while (treeCount < 196 && fallbackAttempts < 600) {
+  while (treeCount < 270 && fallbackAttempts < 900) {
     fallbackAttempts++;
     const tx = (rng() * 2 - 1) * (MAP_HALF - 8);
     const tz = (rng() * 2 - 1) * (MAP_HALF - 8);
-    if (dist2D(tx, tz, playerBase.x, playerBase.z) < 16) continue;
-    if (dist2D(tx, tz, aiBase.x, aiBase.z) < 16) continue;
-    if (isOnRoadOrFord(tx, tz, 5.0)) continue;
+    if (isTooCloseToSettlement(tx, tz, 16, 14)) continue;
+    if (isOnRoadOrFord(tx, tz, 5.2)) continue;
     if (!isTerrainValidForSpawn(tx, tz, 0.4, 0.85)) continue;
-    if (isNearExisting(tx, tz, 2.8)) continue;
+    if (isNearExisting(tx, tz, 3.0)) continue;
 
     const h = sampleHeight(tx, tz);
     const kind: TreeKind =
@@ -755,75 +1027,40 @@ export function generateMap(seed: number, _playerCiv?: CivId, _aiCiv?: CivId): M
     treeCount++;
   }
 
-  // 2 herds of sacred Nara Deer (4 each)
-  const deerClusters: Vec2[] = [
-    { x: -24, z: 62 },
-    { x: 24, z: -62 },
-  ];
-  for (const dc of deerClusters) {
-    const center = findValidSpotNear(dc.x, dc.z, 0.25, 2.0) ?? dc;
-    let spawned = 0;
-    for (let i = 0; i < 12 && spawned < 4; i++) {
-      const a = (i / 4) * Math.PI * 2;
-      const r = i < 4 ? 3.0 : 4.5;
-      const dx = center.x + Math.cos(a) * r;
-      const dz = center.z + Math.sin(a) * r;
-      if (isTerrainValidForSpawn(dx, dz, 0.25, 0.82)) {
-        initialAnimals.push({
-          kind: 'deer',
-          team: null,
-          x: dx,
-          z: dz,
-          rotation: rng() * Math.PI * 2,
-        });
-        spawned++;
-      }
-    }
-  }
-
-  // 2 groups of agile orange Kitsune Foxes (3 each)
-  const foxClusters: Vec2[] = [
-    { x: -56, z: -26 },
-    { x: 56, z: 26 },
-  ];
-  for (const fc of foxClusters) {
-    const center = findValidSpotNear(fc.x, fc.z, 0.25, 2.0) ?? fc;
-    let spawned = 0;
-    for (let i = 0; i < 12 && spawned < 3; i++) {
+  // Kitsune Fox groups + Sacred White Wolf Amaterasu
+  for (const fc of [
+    { x: -58, z: -26 },
+    { x: 58, z: 26 },
+  ]) {
+    const center = findValidSpotNear(fc.x, fc.z, 0.25, 4);
+    if (!center) continue;
+    for (let i = 0; i < 3; i++) {
       const a = (i / 3) * Math.PI * 2 + 0.5;
-      const r = i < 3 ? 2.6 : 4.2;
-      const fx = center.x + Math.cos(a) * r;
-      const fz = center.z + Math.sin(a) * r;
+      const fx = center.x + Math.cos(a) * 2.8;
+      const fz = center.z + Math.sin(a) * 2.8;
       if (isTerrainValidForSpawn(fx, fz, 0.25, 0.82)) {
-        initialAnimals.push({
-          kind: 'fox',
-          team: null,
-          x: fx,
-          z: fz,
-          rotation: rng() * Math.PI * 2,
-        });
-        spawned++;
+        initialAnimals.push({ kind: 'fox', team: null, x: fx, z: fz, rotation: rng() * Math.PI * 2 });
       }
     }
   }
 
-  // 1 peaceful Sacred White Wolf Amaterasu patrolling near the center-west Torii grove (Easter egg!)
-  const wolfAnchor = shrineTorii ?? { x: -28, z: -10, angle: 0.55 };
-  const wolfSpot = findValidSpotNear(wolfAnchor.x + 2.5, wolfAnchor.z + 2.5, 0.28, 2.0) ?? {
-    x: wolfAnchor.x + 2.5,
-    z: wolfAnchor.z + 2.5,
+  const wolfSpot = findValidSpotNear(topo.shrineAnchor.x + 2.5, topo.shrineAnchor.z + 2.5, 0.28, 5) ?? {
+    x: topo.shrineAnchor.x + 2.5,
+    z: topo.shrineAnchor.z + 2.5,
   };
   initialAnimals.push({
     kind: 'amaterasu_wolf',
     team: null,
     x: wolfSpot.x,
     z: wolfSpot.z,
-    rotation: wolfAnchor.angle,
+    rotation: 0.55,
     isSacred: true,
   });
 
   return {
     seed,
+    playerCount,
+    mapTitle: topo.mapTitle,
     gridSize,
     worldSize,
     cellSize,
@@ -833,6 +1070,8 @@ export function generateMap(seed: number, _playerCiv?: CivId, _aiCiv?: CivId): M
     walkableStatic,
     playerBase,
     aiBase,
+    playerBases,
+    questZones,
     fords,
     toriiSpots,
     initialBuildings,

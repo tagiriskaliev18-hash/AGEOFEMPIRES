@@ -1,5 +1,16 @@
 import { BUILDINGS } from '../data/buildings.ts';
-import type { BrushPowerId, BuildingEntity, BuildingKind, CivId, SimSnapshot, UnitEntity } from '../data/types.ts';
+import {
+  NEUTRAL_TEAM_EDOIA,
+  NEUTRAL_TEAM_QUEST,
+  type BrushPowerId,
+  type BuildingEntity,
+  type BuildingKind,
+  type CivId,
+  type SimSnapshot,
+  type TeamId,
+  type UnitEntity,
+} from '../data/types.ts';
+import { UNITS } from '../data/units.ts';
 import { WorldRenderer, type PickResult } from './WorldRenderer.ts';
 
 export type CursorModeClass = 'cursor-default' | 'cursor-attack' | 'cursor-gather' | 'cursor-build' | 'cursor-brush';
@@ -34,12 +45,14 @@ export interface InputCommandSink {
   onBrushModeChanged?: (power: BrushPowerId | null) => void;
   onCastHeroSkill?: (
     heroUnitId: number,
-    slot: 0 | 1 | 2,
+    slot: 0 | 1 | 2 | 3,
     targetX?: number,
     targetZ?: number,
     targetUnitId?: number,
   ) => void;
   onActivateShinobiStealth?: (unitIds: number[]) => void;
+  onCastSunmoGift?: () => void;
+  onBlockedActionHint?: (message: string) => void;
 }
 
 export class InputController {
@@ -50,6 +63,7 @@ export class InputController {
 
   private snapshot: SimSnapshot | null = null;
   private playerCiv: CivId = 'oda';
+  private localTeam: TeamId = 0;
 
   private selectedUnitIds: number[] = [];
   private selectedBuildingId: number | null = null;
@@ -129,6 +143,10 @@ export class InputController {
     window.addEventListener('keydown', this.onKeyDownBound);
   }
 
+  public setLocalTeam(team: TeamId): void {
+    this.localTeam = team;
+  }
+
   public syncSnapshot(snapshot: SimSnapshot | null, playerCiv: CivId = 'oda'): void {
     this.snapshot = snapshot;
     this.playerCiv = playerCiv;
@@ -177,6 +195,7 @@ export class InputController {
     this.attackMoveMode = false;
     this.world.setHoveredTarget(null);
     this.buildKind = kind;
+    this.world.cameraController.setRotationKeysLocked(kind === 'wall');
     this.sink.onBuildModeChanged?.(kind);
     this.setCursorClass('cursor-build');
     this.updateBuildGhostAtCursor();
@@ -190,6 +209,7 @@ export class InputController {
     this.wallPreviewSegments = [];
     this.world.setBuildGhost(null);
     this.world.setWallLineGhost(null);
+    this.world.cameraController.setRotationKeysLocked(false);
     this.sink.onBuildModeChanged?.(null);
     this.setCursorClass('cursor-default');
   }
@@ -263,7 +283,7 @@ export class InputController {
     if (!this.snapshot) return;
     const idleVillagers = this.snapshot.units.filter(
       (u) =>
-        u.team === 0 &&
+        u.team === this.localTeam &&
         u.kind === 'villager' &&
         u.hp > 0 &&
         u.garrisonedInId === null &&
@@ -282,7 +302,7 @@ export class InputController {
   public focusTownCenter(): void {
     if (!this.snapshot) return;
     const tc = this.snapshot.buildings.find(
-      (b) => b.team === 0 && b.kind === 'town_center' && b.hp > 0,
+      (b) => b.team === this.localTeam && b.kind === 'town_center' && b.hp > 0,
     );
     if (tc) {
       this.selectBuilding(tc.id);
@@ -292,12 +312,20 @@ export class InputController {
 
   public focusHero(): void {
     if (!this.snapshot) return;
-    const daimyo = this.snapshot.units.find(
-      (u) => u.team === 0 && u.kind === 'daimyo' && u.hp > 0 && u.garrisonedInId === null,
-    );
-    if (daimyo) {
-      this.selectUnits([daimyo.id]);
-      this.world.cameraController.focusOn(daimyo.x, daimyo.z);
+    const hero =
+      this.snapshot.units.find(
+        (u) =>
+          u.team === this.localTeam &&
+          UNITS[u.kind].isAltarHero &&
+          u.hp > 0 &&
+          u.garrisonedInId === null,
+      ) ??
+      this.snapshot.units.find(
+        (u) => u.team === this.localTeam && u.kind === 'daimyo' && u.hp > 0 && u.garrisonedInId === null,
+      );
+    if (hero) {
+      this.selectUnits([hero.id]);
+      this.world.cameraController.focusOn(hero.x, hero.z);
     }
   }
 
@@ -514,7 +542,7 @@ export class InputController {
 
     if (pick.type === 'unit') {
       const unit = this.snapshot?.units.find((u) => u.id === pick.id);
-      if (unit && unit.team === 0) {
+      if (unit && unit.team === this.localTeam) {
         const now = performance.now();
         const isDoubleClick =
           now - this.lastClickTime < 340 &&
@@ -581,7 +609,21 @@ export class InputController {
     const pick = this.world.pickEntityAt(ndcX, ndcY);
     if (pick && pick.type === 'unit') {
       const target = this.snapshot?.units.find((u) => u.id === pick.id);
-      if (target && target.team !== 0) {
+      if (target && target.team !== this.localTeam) {
+        if (target.team === NEUTRAL_TEAM_EDOIA) {
+          this.sink.onBlockedActionHint?.('Племя Эдуя защищено нерушимым щитом богини Суньмо!');
+          this.sink.onMoveUnits?.(unitIds, target.x, target.z);
+          return;
+        }
+        if (target.team === NEUTRAL_TEAM_QUEST) {
+          this.sink.onMoveUnits?.(unitIds, target.x, target.z);
+          this.world.vfx.spawnMoveMarker(target.x, target.y, target.z);
+          return;
+        }
+        if ((this.snapshot?.sunmoPeaceTimer ?? 0) > 0) {
+          this.sink.onBlockedActionHint?.('Дар Суньмо: атаки по войскам запрещены во время перемирия!');
+          return;
+        }
         this.sink.onAttackUnit?.(unitIds, target.id);
         this.world.vfx.spawnAttackMarker(target.x, target.y, target.z);
         return;
@@ -589,7 +631,21 @@ export class InputController {
     }
     if (pick && pick.type === 'building') {
       const target = this.snapshot?.buildings.find((b) => b.id === pick.id);
-      if (target && target.team !== 0) {
+      if (target && target.team !== this.localTeam) {
+        if (target.team === NEUTRAL_TEAM_EDOIA) {
+          this.sink.onBlockedActionHint?.('Постройки Эдуя под щитом богини Суньмо — их нельзя атаковать!');
+          this.sink.onMoveUnits?.(unitIds, target.x, target.z);
+          return;
+        }
+        if (target.team === NEUTRAL_TEAM_QUEST) {
+          this.sink.onMoveUnits?.(unitIds, target.x, target.z);
+          this.world.vfx.spawnMoveMarker(target.x, target.y, target.z);
+          return;
+        }
+        if ((this.snapshot?.sunmoPeaceTimer ?? 0) > 0) {
+          this.sink.onBlockedActionHint?.('Дар Суньмо: атаки по постройкам запрещены во время перемирия!');
+          return;
+        }
         this.sink.onAttackBuilding?.(unitIds, target.id);
         this.world.vfx.spawnAttackMarker(target.x, target.y, target.z);
         return;
@@ -610,7 +666,7 @@ export class InputController {
       // Rally point for selected player building
       if (this.selectedBuildingId !== null) {
         const b = this.snapshot?.buildings.find((item) => item.id === this.selectedBuildingId);
-        if (b && b.team === 0 && BUILDINGS[b.kind].trainableUnits.length > 0) {
+        if (b && b.team === this.localTeam && BUILDINGS[b.kind].trainableUnits.length > 0) {
           const wp = this.world.screenToWorld(ndcX, ndcY);
           if (wp) {
             this.sink.onSetRallyPoint?.(b.id, wp.x, wp.z);
@@ -625,7 +681,22 @@ export class InputController {
     if (pick) {
       if (pick.type === 'unit') {
         const targetUnit = this.snapshot?.units.find((u) => u.id === pick.id);
-        if (targetUnit && targetUnit.team !== 0) {
+        if (targetUnit && targetUnit.team !== this.localTeam) {
+          if (targetUnit.team === NEUTRAL_TEAM_EDOIA) {
+            this.sink.onBlockedActionHint?.('Племя Эдуя защищено щитом богини Суньмо — подходим с миром.');
+            this.sink.onMoveUnits?.(playerUnitIds, targetUnit.x, targetUnit.z);
+            this.world.vfx.spawnMoveMarker(targetUnit.x, targetUnit.y, targetUnit.z);
+            return;
+          }
+          if (targetUnit.team === NEUTRAL_TEAM_QUEST) {
+            this.sink.onMoveUnits?.(playerUnitIds, targetUnit.x, targetUnit.z);
+            this.world.vfx.spawnMoveMarker(targetUnit.x, targetUnit.y, targetUnit.z);
+            return;
+          }
+          if ((this.snapshot?.sunmoPeaceTimer ?? 0) > 0) {
+            this.sink.onBlockedActionHint?.('Дар Суньмо активен: атаковать юнитов нельзя! (Охота на зверей открыта)');
+            return;
+          }
           this.sink.onAttackUnit?.(playerUnitIds, targetUnit.id);
           this.world.vfx.spawnAttackMarker(targetUnit.x, targetUnit.y, targetUnit.z);
           return;
@@ -635,7 +706,22 @@ export class InputController {
       if (pick.type === 'building') {
         const targetBldg = this.snapshot?.buildings.find((b) => b.id === pick.id);
         if (targetBldg) {
-          if (targetBldg.team !== 0) {
+          if (targetBldg.team !== this.localTeam) {
+            if (targetBldg.team === NEUTRAL_TEAM_EDOIA) {
+              this.sink.onBlockedActionHint?.('Город Эдуя под щитом Суньмо — подходим для беседы.');
+              this.sink.onMoveUnits?.(playerUnitIds, targetBldg.x, targetBldg.z);
+              this.world.vfx.spawnMoveMarker(targetBldg.x, targetBldg.y, targetBldg.z);
+              return;
+            }
+            if (targetBldg.team === NEUTRAL_TEAM_QUEST) {
+              this.sink.onMoveUnits?.(playerUnitIds, targetBldg.x, targetBldg.z);
+              this.world.vfx.spawnMoveMarker(targetBldg.x, targetBldg.y, targetBldg.z);
+              return;
+            }
+            if ((this.snapshot?.sunmoPeaceTimer ?? 0) > 0) {
+              this.sink.onBlockedActionHint?.('Дар Суньмо активен: атаковать здания нельзя!');
+              return;
+            }
             this.sink.onAttackBuilding?.(playerUnitIds, targetBldg.id);
             this.world.vfx.spawnAttackMarker(targetBldg.x, targetBldg.y, targetBldg.z);
             return;
@@ -743,7 +829,7 @@ export class InputController {
     let best: { x: number; z: number } | null = null;
     let bestDist = 4.2;
     for (const b of this.snapshot.buildings) {
-      if (b.hp <= 0 || b.team !== 0) continue;
+      if (b.hp <= 0 || b.team !== this.localTeam) continue;
       if (b.kind !== 'wall' && b.kind !== 'watch_tower' && b.kind !== 'castle') continue;
       const dx = x - b.x;
       const dz = z - b.z;
@@ -774,7 +860,7 @@ export class InputController {
     const rawDist = Math.hypot(dx, dz);
 
     const segments: Array<{ x: number; z: number; rotation: number; valid: boolean }> = [];
-    const availableStone = this.snapshot?.players[0]?.resources.stone ?? 9999;
+    const availableStone = this.snapshot?.players[this.localTeam]?.resources.stone ?? 9999;
     const stonePerSeg = BUILDINGS.wall.cost.stone;
     let validCount = 0;
 
@@ -864,14 +950,26 @@ export class InputController {
 
     if (pick.type === 'unit') {
       const u = this.snapshot?.units.find((item) => item.id === pick.id);
-      this.setCursorClass(u && u.team !== 0 ? 'cursor-attack' : 'cursor-default');
+      const canAtk =
+        u &&
+        u.team !== this.localTeam &&
+        u.team !== NEUTRAL_TEAM_EDOIA &&
+        u.team !== NEUTRAL_TEAM_QUEST &&
+        (this.snapshot?.sunmoPeaceTimer ?? 0) <= 0;
+      this.setCursorClass(canAtk ? 'cursor-attack' : 'cursor-default');
       return;
     }
     if (pick.type === 'building') {
       const b = this.snapshot?.buildings.find((item) => item.id === pick.id);
-      if (b && b.team !== 0) {
+      if (
+        b &&
+        b.team !== this.localTeam &&
+        b.team !== NEUTRAL_TEAM_EDOIA &&
+        b.team !== NEUTRAL_TEAM_QUEST &&
+        (this.snapshot?.sunmoPeaceTimer ?? 0) <= 0
+      ) {
         this.setCursorClass('cursor-attack');
-      } else if (b && b.team === 0 && !b.isConstructed && this.filterVillagers(playerUnitIds).length > 0) {
+      } else if (b && b.team === this.localTeam && !b.isConstructed && this.filterVillagers(playerUnitIds).length > 0) {
         this.setCursorClass('cursor-build');
       } else {
         this.setCursorClass('cursor-default');
@@ -906,7 +1004,7 @@ export class InputController {
     if (!this.snapshot) return [];
     return this.selectedUnitIds.filter((id) => {
       const u = this.snapshot!.units.find((item) => item.id === id);
-      return u && u.team === 0 && u.hp > 0 && u.garrisonedInId === null;
+      return u && u.team === this.localTeam && u.hp > 0 && u.garrisonedInId === null;
     });
   }
 
@@ -914,7 +1012,7 @@ export class InputController {
     if (!this.snapshot) return [];
     return unitIds.filter((id) => {
       const u = this.snapshot!.units.find((item) => item.id === id);
-      return u && u.team === 0 && u.kind === 'villager';
+      return u && u.team === this.localTeam && u.kind === 'villager';
     });
   }
 
@@ -939,10 +1037,22 @@ export class InputController {
       return;
     }
 
-    // Rotate single wall segment preview with R
-    if (e.code === 'KeyR' && this.buildKind === 'wall' && !this.isDraggingWall) {
+    // Rotate wall preview cleanly with Q (CCW), E (CW), or R while planning wall placement!
+    if (
+      (e.code === 'KeyQ' || e.code === 'KeyE' || e.code === 'KeyR') &&
+      this.buildKind === 'wall' &&
+      !this.isDraggingWall
+    ) {
       e.preventDefault();
-      this.wallManualRotation = (this.wallManualRotation + Math.PI / 4) % (Math.PI * 2);
+      e.stopImmediatePropagation();
+      const step = e.code === 'KeyR' ? Math.PI / 4 : Math.PI / 8; // 22.5° on Q/E (smooth & hits 0/45/90!)
+      if (e.code === 'KeyQ') {
+        this.wallManualRotation = (this.wallManualRotation + step) % (Math.PI * 2);
+      } else if (e.code === 'KeyE') {
+        this.wallManualRotation = (this.wallManualRotation - step + Math.PI * 2) % (Math.PI * 2);
+      } else {
+        this.wallManualRotation = (this.wallManualRotation + step) % (Math.PI * 2);
+      }
       this.updateBuildGhostAtCursor();
       return;
     }
@@ -974,6 +1084,12 @@ export class InputController {
       return;
     }
 
+    if (e.code === 'KeyP' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      this.sink.onCastSunmoGift?.();
+      return;
+    }
+
     if (e.code === 'Delete') {
       e.preventDefault();
       this.sink.onCancelOrDelete?.(this.getSelection());
@@ -991,16 +1107,16 @@ export class InputController {
           this.controlGroups.set(groupNum, playerUnits);
         }
       } else {
-        // Priority 1: Selected Hero Demon Onijutsu skills on keys 1, 2, 3!
-        if (groupNum >= 1 && groupNum <= 3 && this.snapshot && this.selectedUnitIds.length > 0) {
+        // Priority 1: Selected Altar Hero skills & Ultimate on keys 1, 2, 3, 4!
+        if (groupNum >= 1 && groupNum <= 4 && this.snapshot && this.selectedUnitIds.length > 0) {
           const selPlayerUnits = this.snapshot.units.filter(
             (u) =>
               this.selectedUnitIds.includes(u.id) &&
-              u.team === 0 &&
+              u.team === this.localTeam &&
               u.hp > 0 &&
               u.garrisonedInId === null,
           );
-          const hero = selPlayerUnits.find((u) => u.kind === 'hero_onijutsu');
+          const hero = selPlayerUnits.find((u) => UNITS[u.kind].isAltarHero);
           if (hero) {
             e.preventDefault();
             const ndc = this.toNdc(this.lastMouseClientX, this.lastMouseClientY);
@@ -1009,7 +1125,7 @@ export class InputController {
             const hoveredEnemyUnitId = picked && picked.type === 'unit' ? picked.id : undefined;
             this.sink.onCastHeroSkill?.(
               hero.id,
-              (groupNum - 1) as 0 | 1 | 2,
+              (groupNum - 1) as 0 | 1 | 2 | 3,
               wp?.x,
               wp?.z,
               hoveredEnemyUnitId,
@@ -1034,7 +1150,7 @@ export class InputController {
         const ids = this.controlGroups.get(groupNum);
         if (ids && ids.length > 0 && this.snapshot) {
           const alive = ids.filter((id) =>
-            this.snapshot!.units.some((u) => u.id === id && u.team === 0 && u.hp > 0 && u.garrisonedInId === null),
+            this.snapshot!.units.some((u) => u.id === id && u.team === this.localTeam && u.hp > 0 && u.garrisonedInId === null),
           );
           this.controlGroups.set(groupNum, alive);
           if (alive.length > 0) {

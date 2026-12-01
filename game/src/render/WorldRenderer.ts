@@ -146,6 +146,29 @@ interface UnitVisual {
   z: number;
   rotation: number;
   dustTimer: number;
+  /** Terracotta Warrior dedicated per-instance eye material & golden ignition flare */
+  terracottaEyesMat?: THREE.MeshStandardMaterial;
+  terracottaEyesLit?: boolean;
+  terracottaEyeFlare?: THREE.Group;
+  /** Status visual overlays (Dzumamoto Mini-Sun Orbs, 5s Invuln Aegis, Eclipse Curse, Solar Zenith +40%, Transcendence Floor Ring) */
+  regenOrbMesh?: THREE.Object3D;
+  invulnDomeMesh?: THREE.Mesh;
+  curseOrbMesh?: THREE.Mesh;
+  solarBuffRing?: THREE.Mesh;
+  transcendenceAuraMesh?: THREE.Group;
+  /** Ground-rising crater pit for Terracotta Horde [2] & Demonic Legion [4] */
+  emergeCraterMesh?: THREE.Mesh;
+  /** Demon Onijutsu Devour grab hand & mouth bone references + Cavalry dismount state */
+  devourHandBone?: THREE.Object3D;
+  devourMouthBone?: THREE.Object3D;
+  horseHidden?: boolean;
+  /** Shiro & Dragon Kansai flight altitude lerp and rider/dragon separation mesh groups */
+  flightAlt: number;
+  kansaiMeshes?: THREE.Object3D[];
+  shiroRiderMeshes?: THREE.Object3D[];
+  dragonRegaliaGroup?: THREE.Object3D;
+  /** Ozutsu realistic 3-phase artillery firing, muzzle recoil & roll-back physics timer */
+  siegeFireElapsed?: number;
 }
 
 interface BuildingVisual {
@@ -319,6 +342,7 @@ const UNIT_ANIM_FALLBACKS: Record<UnitAnimState, UnitAnimState[]> = {
   Idle: ['Idle'],
   Walk: ['Walk', 'Run', 'Idle'],
   Run: ['Run', 'Walk', 'Idle'],
+  Fly: ['Fly', 'Run', 'Walk', 'Idle'],
   Attack: ['Attack', 'Attack2', 'Chop', 'Idle'],
   Attack2: ['Attack2', 'Attack', 'Chop', 'Idle'],
   Chop: ['Chop', 'Attack', 'Build', 'Idle'],
@@ -331,6 +355,9 @@ const UNIT_ANIM_FALLBACKS: Record<UnitAnimState, UnitAnimState[]> = {
   CastSlam: ['CastSlam', 'Attack', 'Idle'],
   CastSummon: ['CastSummon', 'Attack2', 'Attack', 'Idle'],
   CastDevour: ['CastDevour', 'Attack', 'Idle'],
+  Emerge: ['Emerge', 'Statue', 'Idle'],
+  Statue: ['Statue', 'Idle'],
+  Awaken: ['Awaken', 'Idle'],
   Death: ['Death'],
 };
 
@@ -960,6 +987,7 @@ export class WorldRenderer {
   private readonly treasuresGroup = new THREE.Group();
   private readonly animalsGroup = new THREE.Group();
   private readonly decorGroup = new THREE.Group();
+  private readonly fogDecorItems: Array<{ obj: THREE.Object3D; x: number; z: number }> = [];
   private readonly cranesGroup = new THREE.Group();
   private readonly ghostGroup = new THREE.Group();
   private readonly wallGhostGroup = new THREE.Group();
@@ -969,6 +997,20 @@ export class WorldRenderer {
   }> = [];
 
   private readonly unitVisuals = new Map<number, UnitVisual>();
+  private readonly runawayHorses: Array<{
+    group: THREE.Group;
+    mixer: THREE.AnimationMixer;
+    x: number;
+    z: number;
+    vx: number;
+    vz: number;
+    yaw: number;
+    age: number;
+    maxAge: number;
+    dustTimer: number;
+  }> = [];
+  private readonly tmpDevourHandPos = new THREE.Vector3();
+  private readonly tmpDevourMouthPos = new THREE.Vector3();
   private readonly buildingVisuals = new Map<number, BuildingVisual>();
   private readonly animalVisuals = new Map<number, AnimalVisual>();
   private readonly treasureVisuals = new Map<number, TreasureShrineVisual>();
@@ -978,6 +1020,18 @@ export class WorldRenderer {
     { t: number; dur: number; isMine: boolean; dirAngle: number }
   >();
   private selectedAnimalId: number | null = null;
+  private localTeam: TeamId = 0;
+
+  // Goddess Sunmo Protective Dome Shield over Edoia City + Floating Quest Beacons
+  private sunmoShieldGroup: THREE.Group | null = null;
+  private sunmoDomeMesh: THREE.Mesh | null = null;
+  private sunmoRingMesh: THREE.Mesh | null = null;
+  private questBeacons = new Map<string, { sprite: THREE.Sprite; mat: THREE.SpriteMaterial; glyph: string }>();
+  private questGlyphTextures = new Map<string, THREE.CanvasTexture>();
+
+  public setLocalTeam(team: TeamId): void {
+    this.localTeam = team;
+  }
 
   public setSelectedAnimalId(id: number | null): void {
     this.selectedAnimalId = id;
@@ -1076,8 +1130,8 @@ export class WorldRenderer {
 
   private readonly uFoliageTime = { value: 0 };
   private readonly uFoliageFogMap = { value: null as unknown as THREE.DataTexture };
-  private readonly uFoliageWorldSize = { value: 192 };
-  private readonly uFoliageWorldHalf = { value: 96 };
+  private readonly uFoliageWorldSize = { value: 252 };
+  private readonly uFoliageWorldHalf = { value: 126 };
 
   private elapsedSeconds = 0;
   private frameCounter = 0;
@@ -2236,6 +2290,7 @@ export class WorldRenderer {
     this.uFoliageFogMap.value = terrain.getFogTexture();
     this.uFoliageWorldSize.value = map.worldSize;
     this.uFoliageWorldHalf.value = map.worldSize * 0.5;
+    this.uFoliageWorldHalf.value = map.worldSize * 0.5;
 
     const water = new WaterRenderer(map, terrain.getFogTexture(), this.sunDirection, this.sunLight.color);
     this.waterRenderer = water;
@@ -2277,6 +2332,7 @@ export class WorldRenderer {
     this.decorGroup.clear();
     this.grassMesh = null;
     this.flowersMesh = null;
+    this.fogDecorItems.length = 0;
     this.reedsMesh = null;
     this.pebblesMesh = null;
     this.fireflyMesh = null;
@@ -2744,7 +2800,9 @@ export class WorldRenderer {
       this.fitPropToSpan(jizo, 1.55);
       jizo.position.set(x, y, z);
       jizo.rotation.y = yaw;
+      jizo.visible = false;
       this.decorGroup.add(jizo);
+      this.fogDecorItems.push({ obj: jizo, x, z });
       placedPositions.push({ x, z });
       landmarkAnchors.push({ x, y: y + 0.9, z });
       return true;
@@ -2758,7 +2816,9 @@ export class WorldRenderer {
       this.fitPropToSpan(chochin, 2.9);
       chochin.position.set(x, y, z);
       chochin.rotation.y = yaw;
+      chochin.visible = false;
       this.decorGroup.add(chochin);
+      this.fogDecorItems.push({ obj: chochin, x, z });
       placedPositions.push({ x, z });
       landmarkAnchors.push({ x, y: y + 1.5, z });
       return true;
@@ -2866,7 +2926,9 @@ export class WorldRenderer {
           fordGroup.add(rock);
         }
 
+        fordGroup.visible = false;
         this.decorGroup.add(fordGroup);
+        this.fogDecorItems.push({ obj: fordGroup, x: ford.x, z: ford.z });
       }
     }
 
@@ -2881,7 +2943,9 @@ export class WorldRenderer {
         const ty = map.sampleHeight(spot.x, spot.z);
         torii.position.set(spot.x, ty, spot.z);
         torii.rotation.y = toriiYaw;
+        torii.visible = false;
         this.decorGroup.add(torii);
+        this.fogDecorItems.push({ obj: torii, x: spot.x, z: spot.z });
         placedPositions.push({ x: spot.x, z: spot.z });
         landmarkAnchors.push({ x: spot.x, y: ty + 2.2, z: spot.z });
 
@@ -3070,6 +3134,10 @@ export class WorldRenderer {
     if (this.terrainRenderer && fog) {
       this.terrainRenderer.updateFog(fog, clampedDt);
     }
+    for (let di = 0; di < this.fogDecorItems.length; di++) {
+      const item = this.fogDecorItems[di]!;
+      item.obj.visible = this.sampleFogState(fog, item.x, item.z) >= 1;
+    }
     if (this.waterRenderer) {
       this.waterRenderer.update(this.elapsedSeconds);
     }
@@ -3080,9 +3148,12 @@ export class WorldRenderer {
     if (snapshot) {
       let shadowCount = 0;
       shadowCount = this.syncUnits(clampedDt, snapshot.units, fog, simAlpha, shadowCount, snapshot.players);
+      this.processRunawayHorseEvents(snapshot.events);
+      this.updateRunawayHorses(clampedDt);
       this.syncBuildings(clampedDt, snapshot.buildings, fog, snapshot.players);
       this.syncResources(clampedDt, snapshot.resources, fog);
       this.syncTreasures(snapshot.treasures ?? [], fog);
+      this.syncQuestVisuals(snapshot, fog);
       shadowCount = this.syncAnimals(clampedDt, snapshot.animals, fog, simAlpha, shadowCount);
       this.contactShadowMesh.count = shadowCount;
       if (shadowCount > 0) {
@@ -3153,9 +3224,10 @@ export class WorldRenderer {
       }
 
       const fogState = this.sampleFogState(fog, u.x, u.z);
+      const isAlly = u.team === this.localTeam;
       const isStealthed = u.hp > 0 && (u.stealthTimer ?? 0) > 0;
-      const isEnemyHiddenByStealth = u.team !== 0 && isStealthed;
-      const isVisible = u.garrisonedInId === null && !isEnemyHiddenByStealth && (u.team === 0 || fogState === 2);
+      const isEnemyHiddenByStealth = !isAlly && isStealthed;
+      const isVisible = u.garrisonedInId === null && !isEnemyHiddenByStealth && (isAlly || fogState === 2);
       vis.group.visible = isVisible;
 
       // Apply ghostly semi-transparent shadow shader to player's own invisible Shinobi / Iga Jonin!
@@ -3246,11 +3318,11 @@ export class WorldRenderer {
       const nextHighlight: OutlineHighlightMode | null = !alive
         ? null
         : u.selected
-          ? u.team === 0
+          ? isAlly
             ? 'selected_ally'
             : 'selected_enemy'
           : isHovered
-            ? u.team === 0
+            ? isAlly
               ? 'hover_ally'
               : 'hover_enemy'
             : null;
@@ -3268,7 +3340,7 @@ export class WorldRenderer {
         for (let oe = 0; oe < vis.outlineEntries.length; oe++) {
           const entry = vis.outlineEntries[oe]!;
           if (!entry.isPropOutline) {
-            entry.outline.visible = showUnitOutline;
+            entry.outline.visible = showUnitOutline && !entry.outline.userData.forceHiddenPart;
           }
         }
         if (vis.kind === 'villager') {
@@ -3308,11 +3380,192 @@ export class WorldRenderer {
         }
       }
 
+      vis.modelRoot.position.x = 0;
       vis.modelRoot.position.y = 0;
+      vis.modelRoot.position.z = 0;
       vis.modelRoot.rotation.z = 0;
+
+      // Shiro & Dragon Kansai: Smooth Celestial Flight Altitude + 7s Dragon Separation Mesh Toggle!
+      if (u.kind === 'hero_shiro' || u.kind === 'kansai_dragon') {
+        const isDismountedShiro = alive && u.kind === 'hero_shiro' && (u.shiroDismountedTimer ?? 0) > 0;
+        const shouldFly = alive && (u.kind === 'kansai_dragon' || ((u.flyingTimer ?? 0) > 0 && !isDismountedShiro));
+        const targetAlt = shouldFly ? (u.kind === 'kansai_dragon' ? 2.35 : 2.15) : 0;
+        vis.flightAlt += (targetAlt - vis.flightAlt) * Math.min(1, dt * 5.2);
+        if (Math.abs(vis.flightAlt) < 0.01 && targetAlt === 0) vis.flightAlt = 0;
+
+        if (u.kind === 'hero_shiro' && vis.kansaiMeshes) {
+          const showDragon = !isDismountedShiro;
+          for (let km = 0; km < vis.kansaiMeshes.length; km++) {
+            const meshObj = vis.kansaiMeshes[km]!;
+            meshObj.visible = showDragon;
+            const out = meshObj.userData?.mangaOutline as THREE.Object3D | undefined;
+            if (out) {
+              out.userData.forceHiddenPart = !showDragon;
+              out.visible = showDragon && vis.outlineLodVisible;
+            }
+          }
+          if (vis.dragonRegaliaGroup) {
+            vis.dragonRegaliaGroup.visible = showDragon && !shouldFly;
+          }
+        }
+
+        if (isDismountedShiro) {
+          // Bring dismounted Shiro's samurai boots cleanly down to ground height (Y = 0)!
+          vis.modelRoot.position.y = -0.78 * vis.baseScale;
+        } else if (vis.flightAlt > 0.01) {
+          const hoverBob = Math.sin(this.elapsedSeconds * 3.8 + u.id) * 0.16;
+          vis.modelRoot.position.y = vis.flightAlt + hoverBob;
+        }
+        vis.hpBarGroup.position.y = (u.kind === 'kansai_dragon' ? 3.25 : isDismountedShiro ? 2.55 : 3.65) + Math.max(0, vis.flightAlt);
+        vis.selectionCrest.position.y = vis.hpBarGroup.position.y + 0.14;
+      }
+
+      // REALISTIC OZUTSU SIEGE CANNON 3-PHASE ARTILLERY RECOIL & ROLL-BACK ANIMATION!
+      if (alive && u.kind === 'ozutsu' && vis.siegeFireElapsed !== undefined) {
+        vis.siegeFireElapsed += dt;
+        const t = vis.siegeFireElapsed;
+        if (t < 0.48) {
+          // Phase 1 (0..0.48s): Crew lights fuse — tense barrel vibration & elevation lock!
+          const charge = t / 0.48;
+          vis.modelRoot.position.x = Math.sin(t * 75) * 0.018 * charge;
+          vis.modelRoot.rotation.x = -0.04 * charge;
+        } else if (t < 0.80) {
+          // Phase 2 (0.48..0.80s): EXACT FIRE FRAME — violent backward recoil kick + muzzle jump!
+          const p = (t - 0.48) / 0.32;
+          const kick = Math.sin(p * Math.PI * 0.5);
+          const hop = Math.sin(p * Math.PI);
+          vis.modelRoot.position.z = -0.78 * kick;
+          vis.modelRoot.position.y = 0.19 * hop;
+          vis.modelRoot.rotation.x = -0.24 * hop;
+        } else if (t < 2.25) {
+          // Phase 3 (0.80..2.25s): Heavy wooden gun carriage slowly rolls back into battery with spring inertia!
+          const r = (t - 0.80) / 1.45;
+          const settle = 1.0 - Math.pow(1.0 - r, 2.2);
+          const bounce = Math.exp(-4.2 * r) * Math.sin(r * Math.PI * 3.0) * 0.04;
+          vis.modelRoot.position.z = -0.78 * (1.0 - settle) + bounce;
+          vis.modelRoot.rotation.x = bounce * 0.5;
+        } else {
+          vis.siegeFireElapsed = undefined;
+        }
+      }
+
+      const isEmerging = alive && (u.emergeTimer ?? 0) > 0;
+      const isDevoured = alive && u.devouredByHeroId != null;
       const isGrappled = alive && u.grappledByAnimalId != null;
       const isStunned = alive && (isGrappled || (u.stunTimer ?? 0) > 0);
-      if (isStunned) {
+      if (isDevoured) {
+        // CINEMATIC DEVOUR: Demon Onijutsu grabs the warrior with his left hand, hoists him high, and shoves him into his jaws!
+        const eater = units.find((h) => h.id === u.devouredByHeroId);
+        const eaterVis = eater ? this.unitVisuals.get(eater.id) : undefined;
+        if (u.devourDismounted && !vis.horseHidden) {
+          vis.horseHidden = true;
+          this.hideCavalryHorseMeshes(vis.modelRoot);
+        }
+        if (eater && eaterVis) {
+          eaterVis.group.updateMatrixWorld(true);
+          const p = clamp(eater.devourProgress ?? 0, 0, 1);
+          const fwdX = Math.sin(eaterVis.rotation);
+          const fwdZ = Math.cos(eaterVis.rotation);
+          if (eaterVis.devourHandBone) {
+            eaterVis.devourHandBone.getWorldPosition(this.tmpDevourHandPos);
+            this.tmpDevourHandPos.x += fwdX * 0.42;
+            this.tmpDevourHandPos.z += fwdZ * 0.42;
+          } else {
+            this.tmpDevourHandPos.set(eaterVis.x + fwdX * 1.1, eaterVis.y + 1.8 + p * 1.5, eaterVis.z + fwdZ * 1.1);
+          }
+          if (eaterVis.devourMouthBone) {
+            eaterVis.devourMouthBone.getWorldPosition(this.tmpDevourMouthPos);
+            this.tmpDevourMouthPos.x += fwdX * 0.36;
+            this.tmpDevourMouthPos.y += 0.12;
+            this.tmpDevourMouthPos.z += fwdZ * 0.36;
+          } else {
+            this.tmpDevourMouthPos.set(eaterVis.x + fwdX * 0.52, eaterVis.y + 2.55, eaterVis.z + fwdZ * 0.52);
+          }
+
+          if (p >= 0.72) {
+            vis.group.visible = false;
+          } else {
+            let wx = this.tmpDevourHandPos.x;
+            let wy = this.tmpDevourHandPos.y - (u.devourDismounted ? 1.55 : 0.72);
+            let wz = this.tmpDevourHandPos.z;
+            let sFactor = 1.0;
+            if (p < 0.18) {
+              const t = p / 0.18;
+              wx = u.x + (wx - u.x) * t;
+              wy = u.y + (wy - u.y) * t;
+              wz = u.z + (wz - u.z) * t;
+            } else if (p >= 0.56) {
+              const t = clamp((p - 0.56) / 0.17, 0, 1);
+              const mt = t * t;
+              const targetY = this.tmpDevourMouthPos.y - (u.devourDismounted ? 1.35 : 0.55);
+              wx = wx + (this.tmpDevourMouthPos.x - wx) * mt;
+              wy = wy + (targetY - wy) * mt;
+              wz = wz + (this.tmpDevourMouthPos.z - wz) * mt;
+              sFactor = Math.max(0.06, 1.0 - mt * 0.94);
+            }
+            vis.group.position.set(wx, wy, wz);
+            vis.modelRoot.scale.setScalar(vis.baseScale * sFactor);
+            // Helpless soldier flailing & kicking wildly in Demon Onijutsu's grip!
+            vis.modelRoot.rotation.z = Math.sin(this.elapsedSeconds * 28 + u.id) * 0.45;
+            vis.modelRoot.rotation.x = 0.62 + Math.cos(this.elapsedSeconds * 22 + u.id) * 0.18;
+            vis.hpBarGroup.visible = false;
+            vis.selectionRing.visible = false;
+            vis.selectionCrest.visible = false;
+          }
+        }
+      } else if (isEmerging) {
+        // PHYSICAL CLIMBING OUT OF THE GROUND (Terracotta Horde [2] & Demonic Legion [4]!)
+        const maxDur = Math.max(0.45, u.emergeMaxTimer ?? 1.15);
+        const frac = clamp(1.0 - (u.emergeTimer ?? 0) / maxDur, 0, 1);
+        const ease = 1.0 - Math.pow(1.0 - frac, 2.1);
+        const depth = u.kind === 'terracotta_warrior' ? 1.75 : 2.35;
+        vis.modelRoot.position.y = -depth * (1.0 - ease);
+        vis.modelRoot.position.x = Math.sin(this.elapsedSeconds * 40 + u.id) * 0.055 * (1.0 - frac);
+        if (u.isDemonCopy) {
+          vis.modelRoot.rotation.x = 0.34 * (1.0 - ease);
+        }
+        vis.modelRoot.scale.setScalar(vis.baseScale);
+        if (!vis.emergeCraterMesh) {
+          const crater = new THREE.Mesh(
+            new THREE.CircleGeometry(u.isDemonCopy ? 0.92 : 0.78, 18),
+            new THREE.MeshBasicMaterial({
+              color: u.isDemonCopy ? 0x260806 : 0x2e1e12,
+              transparent: true,
+              opacity: 0.88,
+              depthWrite: false,
+            }),
+          );
+          crater.rotation.x = -Math.PI / 2;
+          crater.position.y = 0.055;
+          crater.raycast = NOOP_INDICATOR_RAYCAST;
+          const rim = new THREE.Mesh(
+            new THREE.RingGeometry(u.isDemonCopy ? 0.72 : 0.62, u.isDemonCopy ? 0.98 : 0.84, 18),
+            new THREE.MeshBasicMaterial({
+              color: u.isDemonCopy ? 0xff4410 : 0xa66b3c,
+              transparent: true,
+              opacity: 0.85,
+              depthWrite: false,
+            }),
+          );
+          rim.position.z = 0.01;
+          rim.raycast = NOOP_INDICATOR_RAYCAST;
+          crater.add(rim);
+          vis.group.add(crater);
+          vis.emergeCraterMesh = crater;
+        }
+        vis.emergeCraterMesh.visible = true;
+        vis.emergeCraterMesh.scale.setScalar(0.65 + 0.45 * Math.sin(frac * Math.PI * 0.85));
+        vis.dustTimer += dt;
+        if (vis.dustTimer >= 0.12) {
+          vis.dustTimer = 0;
+          if (u.isDemonCopy) {
+            this.vfx.spawnHeroFireAura(vis.x, vis.y, vis.z, 0.9);
+          } else {
+            this.vfx.spawnDustPuff(vis.x, vis.y, vis.z, vis.rotation);
+          }
+        }
+      } else if (isStunned) {
+        if (vis.emergeCraterMesh) vis.emergeCraterMesh.visible = false;
         // Visibly shudder & recoil while stunned by Oni shockwave or trapped in Kappa's jaws!
         vis.modelRoot.scale.setScalar(vis.baseScale);
         vis.modelRoot.rotation.z = Math.sin(this.elapsedSeconds * 34 + u.id) * (isGrappled ? 0.16 : 0.11);
@@ -3323,11 +3576,13 @@ export class WorldRenderer {
           this.vfx.spawnUnitStatusFx(isGrappled ? 'grapple' : 'stun', vis.x, vis.y, vis.z);
         }
       } else if (alive && u.animState === 'Idle') {
+        if (vis.emergeCraterMesh) vis.emergeCraterMesh.visible = false;
         const breathe = 1 + Math.sin(this.elapsedSeconds * 2.2 + u.idleVariant * 1.7 + u.id) * 0.015;
         vis.modelRoot.scale.set(vis.baseScale, vis.baseScale * breathe, vis.baseScale);
         const glance = Math.sin(this.elapsedSeconds * 0.65 + u.idleVariant * 2.9 + u.id * 0.5) * 0.07;
         vis.modelRoot.rotation.y = vis.rotation + glance;
       } else {
+        if (vis.emergeCraterMesh) vis.emergeCraterMesh.visible = false;
         vis.modelRoot.scale.setScalar(vis.baseScale);
       }
 
@@ -3366,6 +3621,249 @@ export class WorldRenderer {
           vis.dustTimer = 0;
           this.vfx.spawnHeroFireAura(vis.x, vis.y, vis.z, 1.0);
         }
+      } else if (alive && u.kind === 'hero_dzumamoto') {
+        vis.dustTimer += dt;
+        if (vis.dustTimer >= 0.16) {
+          vis.dustTimer = 0;
+          this.vfx.spawnSolarAuraMote(vis.x, vis.y, vis.z, (u.transcendenceTimer ?? 0) > 0 ? 1.5 : 0.85);
+        }
+      } else if (alive && (u.kind === 'hero_shiro' || u.kind === 'kansai_dragon')) {
+        vis.dustTimer += dt;
+        const flying = vis.flightAlt > 0.35;
+        if (vis.dustTimer >= (flying ? 0.11 : 0.22)) {
+          vis.dustTimer = 0;
+          if (u.kind === 'kansai_dragon') {
+            this.vfx.spawnHeroFireAura(vis.x, vis.y + vis.flightAlt + 0.6, vis.z, 0.85);
+          } else if (flying) {
+            this.vfx.spawnSolarAuraMote(vis.x, vis.y + vis.flightAlt + 0.4, vis.z, 0.9);
+          } else if (u.animState === 'Walk' || u.animState === 'Run') {
+            this.vfx.spawnDustPuff(vis.x, vis.y, vis.z, vis.rotation);
+          }
+        }
+      } else if (alive && u.isDemonCopy) {
+        // Demon Legion copy blazing fire aura particles!
+        vis.dustTimer += dt;
+        if (vis.dustTimer >= 0.16) {
+          vis.dustTimer = 0;
+          this.vfx.spawnHeroFireAura(vis.x, vis.y, vis.z, 0.72);
+        }
+      } else if (alive && u.kind === 'terracotta_warrior' && u.animState === 'Emerge') {
+        // Earthen clay dust puffing off rising Terracotta Statues!
+        vis.dustTimer += dt;
+        if (vis.dustTimer >= 0.14) {
+          vis.dustTimer = 0;
+          this.vfx.spawnDustPuff(vis.x, vis.y, vis.z, vis.rotation);
+        }
+      }
+
+      // Sequential Terracotta Warrior Glowing Golden Eye Ignition!
+      if (u.kind === 'terracotta_warrior' && vis.terracottaEyesMat) {
+        const shouldLit = alive && Boolean(u.eyesAwakened);
+        if (Boolean(vis.terracottaEyesLit) !== shouldLit) {
+          vis.terracottaEyesLit = shouldLit;
+          if (shouldLit) {
+            vis.terracottaEyesMat.color.setHex(0xfff4a8);
+            vis.terracottaEyesMat.emissive.setHex(0xffaa18);
+            vis.terracottaEyesMat.emissiveIntensity = 6.5;
+          } else {
+            vis.terracottaEyesMat.color.setHex(0x472e21);
+            vis.terracottaEyesMat.emissive.setHex(0x000000);
+            vis.terracottaEyesMat.emissiveIntensity = 0.0;
+          }
+          vis.terracottaEyesMat.needsUpdate = true;
+          if (vis.terracottaEyeFlare) {
+            vis.terracottaEyeFlare.visible = shouldLit;
+          }
+        }
+        if (shouldLit && vis.terracottaEyeFlare) {
+          const pulse = 0.92 + Math.sin(this.elapsedSeconds * 10 + u.id) * 0.14;
+          vis.terracottaEyeFlare.scale.setScalar(pulse);
+        }
+      }
+
+      // ── Dzumamoto Hero Buff / Debuff Visual Indicators ──
+      // 1. Orbs of Harmony -> MINIATURE CARTOON SUNS orbiting & healing every buffed ally!
+      const hasRegenOrb = alive && (u.regenOrbTimer ?? 0) > 0;
+      if (hasRegenOrb) {
+        if (!vis.regenOrbMesh) {
+          const miniSun = new THREE.Group();
+          const sunCore = new THREE.Mesh(
+            new THREE.SphereGeometry(0.15, 10, 8),
+            new THREE.MeshBasicMaterial({ color: 0xffdf42 }),
+          );
+          sunCore.raycast = NOOP_INDICATOR_RAYCAST;
+          const sunGlow = new THREE.Mesh(
+            new THREE.SphereGeometry(0.24, 10, 8),
+            new THREE.MeshBasicMaterial({
+              color: 0xffb824,
+              transparent: true,
+              opacity: 0.34,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+            }),
+          );
+          sunGlow.raycast = NOOP_INDICATOR_RAYCAST;
+          // 8 stylized cartoon Ōkami sun rays with crisp black sumi-e outlines!
+          const rayFillMat = new THREE.MeshBasicMaterial({ color: 0xff9e14 });
+          const rayInkMat = new THREE.MeshBasicMaterial({ color: 0x160c06, side: THREE.BackSide });
+          const rayLongGeo = new THREE.ConeGeometry(0.048, 0.16, 4);
+          const rayShortGeo = new THREE.ConeGeometry(0.036, 0.11, 4);
+          for (let r = 0; r < 8; r++) {
+            const ang = (r / 8) * Math.PI * 2;
+            const isLong = r % 2 === 0;
+            const geo = isLong ? rayLongGeo : rayShortGeo;
+            const dist = isLong ? 0.22 : 0.19;
+            const holder = new THREE.Group();
+            holder.position.set(Math.cos(ang) * dist, Math.sin(ang) * dist, 0);
+            holder.rotation.z = ang - Math.PI * 0.5;
+            const fill = new THREE.Mesh(geo, rayFillMat);
+            const ink = new THREE.Mesh(geo, rayInkMat);
+            ink.scale.set(1.2, 1.08, 1.2);
+            fill.raycast = NOOP_INDICATOR_RAYCAST;
+            ink.raycast = NOOP_INDICATOR_RAYCAST;
+            holder.add(fill, ink);
+            miniSun.add(holder);
+          }
+          miniSun.add(sunCore, sunGlow);
+          vis.group.add(miniSun);
+          vis.regenOrbMesh = miniSun;
+        }
+        vis.regenOrbMesh.visible = true;
+        const orbAng = this.elapsedSeconds * 3.4 + u.id * 1.3;
+        const orbRad = Math.max(0.62, stats.radius + 0.24);
+        vis.regenOrbMesh.position.set(
+          Math.cos(orbAng) * orbRad,
+          1.82 + Math.sin(this.elapsedSeconds * 5.0 + u.id) * 0.12,
+          Math.sin(orbAng) * orbRad,
+        );
+        vis.regenOrbMesh.rotation.y = this.elapsedSeconds * 2.2 + u.id;
+        vis.regenOrbMesh.rotation.z = this.elapsedSeconds * 1.8;
+      } else if (vis.regenOrbMesh) {
+        vis.regenOrbMesh.visible = false;
+      }
+
+      // 2. Solar Transcendence Full Invulnerability Golden Bubble (5s)!
+      const hasInvuln = alive && (u.invulnerableTimer ?? 0) > 0;
+      if (hasInvuln) {
+        if (!vis.invulnDomeMesh) {
+          const dome = new THREE.Mesh(
+            new THREE.SphereGeometry(Math.max(0.82, stats.radius * 1.42), 14, 10),
+            new THREE.MeshBasicMaterial({
+              color: 0xffdf62,
+              transparent: true,
+              opacity: 0.28,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+              side: THREE.DoubleSide,
+            }),
+          );
+          dome.position.y = u.kind === 'hero_dzumamoto' ? 1.65 : 1.05;
+          dome.raycast = NOOP_INDICATOR_RAYCAST;
+          vis.group.add(dome);
+          vis.invulnDomeMesh = dome;
+        }
+        vis.invulnDomeMesh.visible = true;
+        const sPulse = 1.0 + Math.sin(this.elapsedSeconds * 9 + u.id) * 0.05;
+        vis.invulnDomeMesh.scale.setScalar(sPulse);
+        vis.invulnDomeMesh.rotation.y = this.elapsedSeconds * 1.4;
+      } else if (vis.invulnDomeMesh) {
+        vis.invulnDomeMesh.visible = false;
+      }
+
+      // 2b. Dzumamoto 11.5m Radiant Transcendence Sanctuary Ring while channeling 5s Invulnerability!
+      const hasTranscendence = alive && (u.transcendenceTimer ?? 0) > 0;
+      if (hasTranscendence) {
+        if (!vis.transcendenceAuraMesh) {
+          const grp = new THREE.Group();
+          const outer = new THREE.Mesh(
+            new THREE.RingGeometry(11.15, 11.55, 48),
+            new THREE.MeshBasicMaterial({
+              color: 0xffe466,
+              transparent: true,
+              opacity: 0.72,
+              blending: THREE.AdditiveBlending,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          );
+          outer.rotation.x = -Math.PI / 2;
+          outer.position.y = 0.12;
+          outer.raycast = NOOP_INDICATOR_RAYCAST;
+          const inner = new THREE.Mesh(
+            new THREE.CircleGeometry(11.35, 40),
+            new THREE.MeshBasicMaterial({
+              color: 0xffc838,
+              transparent: true,
+              opacity: 0.14,
+              blending: THREE.AdditiveBlending,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          );
+          inner.rotation.x = -Math.PI / 2;
+          inner.position.y = 0.1;
+          inner.raycast = NOOP_INDICATOR_RAYCAST;
+          grp.add(inner, outer);
+          vis.group.add(grp);
+          vis.transcendenceAuraMesh = grp;
+        }
+        vis.transcendenceAuraMesh.visible = true;
+        vis.transcendenceAuraMesh.rotation.y = this.elapsedSeconds * 0.55;
+      } else if (vis.transcendenceAuraMesh) {
+        vis.transcendenceAuraMesh.visible = false;
+      }
+
+      // 3. Eclipse Curse dark violet-obsidian sphere hovering above cursed enemies!
+      const hasCurse = alive && (u.curseTimer ?? 0) > 0;
+      if (hasCurse) {
+        if (!vis.curseOrbMesh) {
+          const curseCore = new THREE.Mesh(
+            new THREE.SphereGeometry(0.18, 10, 8),
+            new THREE.MeshBasicMaterial({ color: 0x160726 }),
+          );
+          curseCore.raycast = NOOP_INDICATOR_RAYCAST;
+          const rim = new THREE.Mesh(
+            new THREE.TorusGeometry(0.24, 0.032, 6, 16),
+            new THREE.MeshBasicMaterial({ color: 0xb642ff, transparent: true, opacity: 0.92 }),
+          );
+          rim.raycast = NOOP_INDICATOR_RAYCAST;
+          curseCore.add(rim);
+          vis.group.add(curseCore);
+          vis.curseOrbMesh = curseCore;
+        }
+        vis.curseOrbMesh.visible = true;
+        vis.curseOrbMesh.position.set(0, 2.35 + Math.sin(this.elapsedSeconds * 6 + u.id) * 0.08, 0);
+        vis.curseOrbMesh.rotation.y = this.elapsedSeconds * 3.0;
+        vis.curseOrbMesh.rotation.x = this.elapsedSeconds * 1.8;
+      } else if (vis.curseOrbMesh) {
+        vis.curseOrbMesh.visible = false;
+      }
+
+      // 4. Solar Zenith +40% Attack Speed & Damage blazing golden foot aura (8s)!
+      const hasSolarBuff = alive && (u.solarBuffTimer ?? 0) > 0;
+      if (hasSolarBuff) {
+        if (!vis.solarBuffRing) {
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(Math.max(0.55, stats.radius * 1.15), Math.max(0.76, stats.radius * 1.48), 24),
+            new THREE.MeshBasicMaterial({
+              color: 0xffb824,
+              transparent: true,
+              opacity: 0.85,
+              blending: THREE.AdditiveBlending,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          );
+          ring.rotation.x = -Math.PI / 2;
+          ring.position.y = 0.09;
+          ring.raycast = NOOP_INDICATOR_RAYCAST;
+          vis.group.add(ring);
+          vis.solarBuffRing = ring;
+        }
+        vis.solarBuffRing.visible = true;
+        vis.solarBuffRing.rotation.z = this.elapsedSeconds * 2.6;
+      } else if (vis.solarBuffRing) {
+        vis.solarBuffRing.visible = false;
       }
 
       // Ground Contact AO Shadow
@@ -3392,10 +3890,14 @@ export class WorldRenderer {
           if (ringMat.map !== this.selectedEnsoTex) {
             ringMat.map = this.selectedEnsoTex;
           }
-          if (u.team === 0) {
+          if (u.team === this.localTeam) {
             const jadeMix = 0.16 + 0.14 * Math.sin(this.elapsedSeconds * 3.0 + vis.id * 0.5);
             this.tmpColor.copy(ALLY_GOLD_COLOR).lerp(ALLY_JADE_COLOR, jadeMix);
             ringMat.color.copy(this.tmpColor);
+          } else if (u.team === 5) {
+            ringMat.color.setHex(0x47f0d6);
+          } else if (u.team === 7) {
+            ringMat.color.setHex(0xffd95a);
           } else {
             ringMat.color.setHex(0xff4738);
           }
@@ -3407,8 +3909,8 @@ export class WorldRenderer {
           if (ringMat.map !== this.hoverEnsoTex) {
             ringMat.map = this.hoverEnsoTex;
           }
-          ringMat.color.setHex(u.team === 0 ? 0xfff2c2 : 0xff664d);
-          ringMat.opacity = u.team === 0 ? 0.62 : 0.72;
+          ringMat.color.setHex(u.team === this.localTeam ? 0xfff2c2 : u.team === 5 ? 0x62f5e2 : u.team === 7 ? 0xffe478 : 0xff664d);
+          ringMat.opacity = u.team === this.localTeam ? 0.62 : 0.72;
           const hoverPulse = 1.02 + 0.02 * Math.sin(this.elapsedSeconds * 4.0);
           vis.selectionRing.rotation.y = this.elapsedSeconds * 0.35 + vis.id * 0.6;
           vis.selectionRing.scale.setScalar(vis.baseRingScale * hoverPulse);
@@ -3423,7 +3925,15 @@ export class WorldRenderer {
         vis.hpFill.scale.x = ratio;
         vis.hpFill.position.x = -(1 - ratio) * 0.54;
         vis.hpFillMat.color.setHex(
-          u.team === 0 ? (ratio > 0.35 ? 0x45d963 : 0xf0ad3c) : 0xe04545,
+          u.team === this.localTeam
+            ? ratio > 0.35
+              ? 0x45d963
+              : 0xf0ad3c
+            : u.team === 5
+              ? 0x47f0d6
+              : u.team === 7
+                ? 0xffd95a
+                : 0xe04545,
         );
       }
 
@@ -3437,7 +3947,7 @@ export class WorldRenderer {
         const crestScale = 1.0 + 0.06 * Math.sin(this.elapsedSeconds * 4.0 + vis.id);
         vis.selectionCrest.scale.setScalar(crestScale);
         const crestMat = vis.selectionCrest.material as THREE.MeshBasicMaterial;
-        crestMat.color.setHex(u.team === 0 ? 0xffdf59 : 0xff4738);
+        crestMat.color.setHex(u.team === this.localTeam ? 0xffdf59 : u.team === 5 ? 0x47f0d6 : 0xff4738);
       }
     }
 
@@ -3479,7 +3989,7 @@ export class WorldRenderer {
     const stats = UNITS[u.kind];
     const cloned = this.assetManager.cloneAnimatedModel(
       stats.modelPath,
-      stats.isAltarHero || u.kind === 'terracotta_warrior' ? null : u.team,
+      stats.isAltarHero || u.kind === 'terracotta_warrior' || u.isDemonCopy ? null : u.team,
     );
     const group = new THREE.Group();
     const modelRoot = cloned.scene;
@@ -3487,21 +3997,128 @@ export class WorldRenderer {
     modelRoot.rotation.y = u.rotation;
     group.add(modelRoot);
 
-    // Ancient baked-clay Terracotta Warrior material override (warm kiln terracotta + glowing golden ember seams!)
+    // Authentic Qin Dynasty Terracotta Warrior: preserve sculpted 512px lamellar armor, isolate per-unit eyes for sequential ignition!
+    let terracottaEyesMat: THREE.MeshStandardMaterial | undefined;
+    let terracottaEyeFlare: THREE.Group | undefined;
     if (u.kind === 'terracotta_warrior') {
-      const terracottaMat = new THREE.MeshStandardMaterial({
-        color: 0xc26c42,
-        emissive: 0x6a2608,
-        emissiveIntensity: 0.42,
-        roughness: 0.86,
-        metalness: 0.08,
-      });
-      this.assetManager.applyOkamiMaterial(terracottaMat, { inkStrength: 0.95 });
       modelRoot.traverse((obj) => {
         const m = obj as THREE.Mesh;
         if (!m.isMesh || m.userData?.isMangaOutline) return;
-        m.material = terracottaMat;
+        const lowerName = m.name.toLowerCase();
+        if (lowerName.includes('terracottaeyes') || lowerName.includes('eyes')) {
+          const srcMat = Array.isArray(m.material) ? m.material[0] : m.material;
+          const clonedEye =
+            srcMat && (srcMat as THREE.MeshStandardMaterial).isMeshStandardMaterial
+              ? (srcMat as THREE.MeshStandardMaterial).clone()
+              : new THREE.MeshStandardMaterial({ color: 0x472e21, roughness: 0.25 });
+          clonedEye.color.setHex(u.eyesAwakened ? 0xfff4a8 : 0x472e21);
+          clonedEye.emissive.setHex(u.eyesAwakened ? 0xffaa18 : 0x000000);
+          clonedEye.emissiveIntensity = u.eyesAwakened ? 6.5 : 0.0;
+          m.material = clonedEye;
+          terracottaEyesMat = clonedEye;
+        }
       });
+      // Crisp additive golden eye-flare visor attached to Head bone so sequential eye-ignition pops even from RTS zoom!
+      let headBone: THREE.Object3D | null = null;
+      modelRoot.traverse((obj) => {
+        if (!headBone && (obj as THREE.Bone).isBone && /^head$/i.test(obj.name)) {
+          headBone = obj;
+        }
+      });
+      const flareGroup = new THREE.Group();
+      const flareMat = new THREE.MeshBasicMaterial({
+        color: 0xffd244,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      for (const sx of [-1, 1]) {
+        const dot = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), flareMat);
+        // Local bone space of Head (Head starts at Z=1.69, eyes at Z=1.792, Y=-0.172 -> Three.js +Y=+0.102, +Z=+0.176)
+        dot.position.set(sx * 0.044, 0.102, 0.178);
+        dot.raycast = NOOP_INDICATOR_RAYCAST;
+        flareGroup.add(dot);
+      }
+      flareGroup.visible = Boolean(u.eyesAwakened);
+      if (headBone) {
+        (headBone as THREE.Object3D).add(flareGroup);
+      } else {
+        flareGroup.position.set(0, 1.69, 0);
+        modelRoot.add(flareGroup);
+      }
+      terracottaEyeFlare = flareGroup;
+    }
+
+    // Demon Onijutsu Ultimate [4]: Crimson Horned Demonic Copy of ANY resurrected fallen warrior!
+    if (u.isDemonCopy) {
+      let headBone: THREE.Object3D | null = null;
+      modelRoot.traverse((obj) => {
+        if (!headBone && (obj as THREE.Bone).isBone && /head/i.test(obj.name)) {
+          headBone = obj;
+        }
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh || !m.material || m.userData?.isMangaOutline) return;
+        const tintMat = (orig: THREE.Material): THREE.Material => {
+          const c = orig.clone();
+          if ((c as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+            const sm = c as THREE.MeshStandardMaterial;
+            sm.color.multiply(new THREE.Color(1.45, 0.24, 0.18));
+            sm.color.lerp(new THREE.Color(0xc81c14), 0.58);
+            sm.emissive = new THREE.Color(0x881205);
+            sm.emissiveIntensity = 0.72;
+            sm.needsUpdate = true;
+          }
+          return c;
+        };
+        m.material = Array.isArray(m.material) ? m.material.map(tintMat) : tintMat(m.material);
+      });
+
+      // Explicit demonic features: curved obsidian-crimson Oni horns, blazing scarlet eyes & hellfire aura ring!
+      const demonFeatures = new THREE.Group();
+      const hornMat = new THREE.MeshStandardMaterial({
+        color: 0x1a0808,
+        emissive: 0xc81c0c,
+        emissiveIntensity: 0.9,
+        roughness: 0.3,
+        metalness: 0.5,
+      });
+      const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff5a18 });
+      for (const sx of [-1, 1]) {
+        const hornBase = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.42, 7), hornMat);
+        hornBase.position.set(sx * 0.13, 0.24, 0.04);
+        hornBase.rotation.set(0.32, 0, sx * -0.46);
+        hornBase.raycast = NOOP_INDICATOR_RAYCAST;
+        demonFeatures.add(hornBase);
+
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.036, 7, 6), eyeMat);
+        eye.position.set(sx * 0.055, 0.09, 0.17);
+        eye.raycast = NOOP_INDICATOR_RAYCAST;
+        demonFeatures.add(eye);
+      }
+      if (headBone) {
+        (headBone as THREE.Object3D).add(demonFeatures);
+      } else {
+        demonFeatures.position.set(0, 1.62, 0);
+        modelRoot.add(demonFeatures);
+      }
+
+      // Blazing Fire Aura Ring at feet of each resurrected Demon Copy!
+      const fireAuraRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.46, 0.72, 24),
+        new THREE.MeshBasicMaterial({
+          color: 0xff3b0e,
+          transparent: true,
+          opacity: 0.78,
+          blending: THREE.AdditiveBlending,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      fireAuraRing.rotation.x = -Math.PI / 2;
+      fireAuraRing.position.y = 0.07;
+      fireAuraRing.raycast = NOOP_INDICATOR_RAYCAST;
+      modelRoot.add(fireAuraRing);
     }
 
     // Crew-pushed Siege Engine (Ozutsu / Trebuchet): attach wooden push-poles + 2 live animated Ashigaru crewmen!
@@ -3650,7 +4267,7 @@ export class WorldRenderer {
     const baseRingScale = Math.max(0.62, stats.radius * 1.28);
     const ringMat = new THREE.MeshBasicMaterial({
       map: this.selectedEnsoTex,
-      color: u.team === 0 ? 0xffe166 : 0xff4738,
+      color: u.team === this.localTeam ? 0xffe166 : 0xff4738,
       transparent: true,
       opacity: 0.94,
       side: THREE.DoubleSide,
@@ -3668,14 +4285,17 @@ export class WorldRenderer {
     selectionRing.raycast = NOOP_INDICATOR_RAYCAST;
     group.add(selectionRing);
 
-    // Distinctive 3D Clan Regalia for the 5 Exclusive Clan Units & Hero Fire Aura for Demon Onijutsu!
+    // Distinctive 3D Clan Regalia for the 5 Exclusive Clan Units & Heroes!
+    let dragonRegaliaGroup: THREE.Object3D | undefined;
     if (
       u.kind === 'oda_tanegashima' ||
       u.kind === 'takeda_akazonae' ||
       u.kind === 'tokugawa_hatamoto' ||
       u.kind === 'iga_jonin' ||
       u.kind === 'uesugi_yamabushi' ||
-      u.kind === 'hero_onijutsu'
+      u.kind === 'hero_onijutsu' ||
+      u.kind === 'hero_dzumamoto' ||
+      u.kind === 'hero_shiro'
     ) {
       const regalia = new THREE.Group();
       const goldMat = new THREE.MeshStandardMaterial({
@@ -3771,14 +4391,83 @@ export class WorldRenderer {
         innerRing.position.y = 0.09;
         innerRing.raycast = NOOP_INDICATOR_RAYCAST;
         regalia.add(fireRing, innerRing);
+      } else if (u.kind === 'hero_dzumamoto') {
+        // Radiant Solar Mandala rings floating gently beneath Dzumamoto's levitating lotus seat!
+        const outerSunRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.62, 0.84, 32),
+          new THREE.MeshBasicMaterial({
+            color: 0xffd84a,
+            transparent: true,
+            opacity: 0.78,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        outerSunRing.rotation.x = -Math.PI / 2;
+        outerSunRing.position.y = 0.09;
+        outerSunRing.raycast = NOOP_INDICATOR_RAYCAST;
+        const innerSunRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.36, 0.48, 28),
+          new THREE.MeshBasicMaterial({
+            color: 0xfff4b0,
+            transparent: true,
+            opacity: 0.72,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        innerSunRing.rotation.x = -Math.PI / 2;
+        innerSunRing.position.y = 0.11;
+        innerSunRing.raycast = NOOP_INDICATOR_RAYCAST;
+        regalia.add(outerSunRing, innerSunRing);
+      } else if (u.kind === 'hero_shiro') {
+        // Imperial Jade-Gold Dragon Wind Aura beneath Shiro & Kansai!
+        const jadeAura = new THREE.Mesh(
+          new THREE.RingGeometry(1.18, 1.44, 32),
+          new THREE.MeshBasicMaterial({
+            color: 0x35e6a8,
+            transparent: true,
+            opacity: 0.62,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        jadeAura.rotation.x = -Math.PI / 2;
+        jadeAura.position.y = 0.08;
+        jadeAura.raycast = NOOP_INDICATOR_RAYCAST;
+        const goldAura = new THREE.Mesh(
+          new THREE.RingGeometry(0.92, 1.06, 28),
+          new THREE.MeshBasicMaterial({
+            color: 0xffd24d,
+            transparent: true,
+            opacity: 0.68,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        goldAura.rotation.x = -Math.PI / 2;
+        goldAura.position.y = 0.095;
+        goldAura.raycast = NOOP_INDICATOR_RAYCAST;
+        regalia.add(jadeAura, goldAura);
+        dragonRegaliaGroup = regalia;
       }
       modelRoot.add(regalia);
     }
 
     const barHeight =
-      stats.kind === 'hero_onijutsu'
+      stats.kind === 'hero_shiro'
+        ? 3.65
+        : stats.kind === 'kansai_dragon'
+          ? 3.25
+          : stats.kind === 'hero_onijutsu'
         ? 3.55
-        : stats.kind === 'ozutsu'
+        : stats.kind === 'hero_dzumamoto'
+          ? 3.35
+          : stats.kind === 'ozutsu'
           ? 2.8
           : stats.kind === 'daimyo' || stats.kind === 'cavalry' || stats.kind === 'takeda_akazonae'
             ? 2.45
@@ -3789,7 +4478,7 @@ export class WorldRenderer {
     const crestBaseY = barHeight + 0.14;
     const crestMat = new THREE.MeshBasicMaterial({
       map: this.selectionCrestTex,
-      color: u.team === 0 ? 0xffdf59 : 0xff4738,
+      color: u.team === this.localTeam ? 0xffdf59 : 0xff4738,
       transparent: true,
       opacity: 0.96,
       depthTest: false,
@@ -3805,6 +4494,45 @@ export class WorldRenderer {
 
     group.position.set(u.x, u.y, u.z);
     this.tagPickable(group, 'unit', u.id);
+
+    let devourHandBone: THREE.Object3D | undefined;
+    let devourMouthBone: THREE.Object3D | undefined;
+    if (u.kind === 'hero_onijutsu') {
+      modelRoot.traverse((obj) => {
+        if ((obj as THREE.Bone).isBone) {
+          if (obj.name === 'ForearmL') devourHandBone = obj;
+          if (obj.name === 'Head' || obj.name === 'Jaw') {
+            if (!devourMouthBone || obj.name === 'Jaw') devourMouthBone = obj;
+          }
+        }
+      });
+    }
+
+    // Separate Dragon Kansai & Rider Shiro mesh handles for 7s Dragon Separation Ultimate [4]!
+    let kansaiMeshes: THREE.Object3D[] | undefined;
+    let shiroRiderMeshes: THREE.Object3D[] | undefined;
+    if (u.kind === 'hero_shiro' || u.kind === 'kansai_dragon') {
+      kansaiMeshes = [];
+      shiroRiderMeshes = [];
+      modelRoot.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || mesh.userData.isMangaOutline) return;
+        const n = mesh.name || '';
+        if (n.includes('Kansai_Dragon')) {
+          kansaiMeshes!.push(mesh);
+        } else if (n.includes('Shiro_Rider') || n.includes('Cube.017')) {
+          shiroRiderMeshes!.push(mesh);
+          if (u.kind === 'kansai_dragon') {
+            mesh.visible = false;
+            const out = mesh.userData?.mangaOutline as THREE.Object3D | undefined;
+            if (out) {
+              out.userData.forceHiddenPart = true;
+              out.visible = false;
+            }
+          }
+        }
+      });
+    }
 
     const vis: UnitVisual = {
       id: u.id,
@@ -3842,6 +4570,15 @@ export class WorldRenderer {
       z: u.z,
       rotation: u.rotation,
       dustTimer: Math.random() * 0.16,
+      terracottaEyesMat,
+      terracottaEyesLit: Boolean(u.eyesAwakened),
+      terracottaEyeFlare,
+      devourHandBone,
+      devourMouthBone,
+      flightAlt: u.kind === 'kansai_dragon' ? 1.8 : 0,
+      kansaiMeshes,
+      shiroRiderMeshes,
+      dragonRegaliaGroup,
     };
 
     if (u.kind === 'villager') {
@@ -3902,10 +4639,20 @@ export class WorldRenderer {
   }
 
   private updateUnitAnim(vis: UnitVisual, u: UnitEntity, initial = false): void {
-    const nextState = u.animState;
+    const isAirborneDragon =
+      u.hp > 0 &&
+      (u.kind === 'kansai_dragon' ||
+        (u.kind === 'hero_shiro' && (u.flyingTimer ?? 0) > 0 && (u.shiroDismountedTimer ?? 0) <= 0));
+    const nextState: UnitAnimState =
+      isAirborneDragon && (u.animState === 'Idle' || u.animState === 'Walk' || u.animState === 'Run')
+        ? 'Fly'
+        : u.animState;
     const attackRestarted = !initial && u.attackSeq !== vis.lastAttackSeq;
     if (attackRestarted) {
       vis.lastAttackSeq = u.attackSeq;
+      if (vis.kind === 'ozutsu') {
+        vis.siegeFireElapsed = 0;
+      }
     }
 
     if (vis.currentState === nextState && !attackRestarted) return;
@@ -3916,19 +4663,39 @@ export class WorldRenderer {
 
     const isAttackState = nextState === 'Attack' || nextState === 'Attack2';
     const isCastState = nextState === 'CastSlam' || nextState === 'CastSummon' || nextState === 'CastDevour';
+    const isRitualOnce = nextState === 'Emerge' || nextState === 'Awaken';
     const stats = UNITS[vis.kind];
     if (isAttackState) {
       const clipDur = Math.max(0.2, nextAction.getClip().duration);
-      nextAction.timeScale = clamp(clipDur / Math.max(0.4, stats.attackRate), 0.7, 2.2);
+      // Match the physical attack clip duration strictly to the actual firing/swing window (~0.85..1.1s),
+      // NEVER stretching across a 5.5s cannon reload!
+      const targetAttackDur =
+        vis.kind === 'ozutsu'
+          ? 1.05
+          : stats.projectileKind
+            ? 0.82
+            : Math.min(0.95, Math.max(0.5, stats.attackRate));
+      nextAction.timeScale = clamp(clipDur / targetAttackDur, 0.75, 2.4);
     } else if (isCastState) {
       const clipDur = Math.max(0.4, nextAction.getClip().duration);
-      const targetDur = nextState === 'CastSummon' ? 0.95 : 0.84;
-      nextAction.timeScale = clamp(clipDur / targetDur, 0.85, 2.0);
+      const targetDur =
+        vis.kind === 'hero_dzumamoto' && nextState === 'CastDevour'
+          ? 1.65
+          : vis.kind === 'hero_onijutsu' && nextState === 'CastDevour'
+            ? 1.28
+            : nextState === 'CastSummon'
+              ? 1.05
+              : 0.84;
+      nextAction.timeScale = clamp(clipDur / targetDur, 0.65, 2.0);
+    } else if (isRitualOnce) {
+      const clipDur = Math.max(0.25, nextAction.getClip().duration);
+      const targetDur = nextState === 'Emerge' ? 1.15 : 0.50;
+      nextAction.timeScale = clamp(clipDur / targetDur, 0.45, 2.2);
     } else {
       nextAction.timeScale = 1.0;
     }
 
-    if (nextState === 'Death' || isCastState) {
+    if (nextState === 'Death' || isCastState || isRitualOnce || isAttackState) {
       nextAction.setLoop(THREE.LoopOnce, 1);
       nextAction.clampWhenFinished = true;
     } else {
@@ -3939,7 +4706,7 @@ export class WorldRenderer {
     nextAction.reset();
     if (initial) {
       const dur = nextAction.getClip().duration;
-      if (dur > 0 && nextState !== 'Death') {
+      if (dur > 0 && nextState !== 'Death' && !isCastState && !isRitualOnce && nextState !== 'Statue') {
         nextAction.time = Math.random() * dur;
       }
       nextAction.play();
@@ -4017,7 +4784,8 @@ export class WorldRenderer {
       }
 
       const fogState = this.sampleFogState(fog, b.x, b.z);
-      const isVisible = b.team === 0 || fogState >= 1;
+      const isAllyBldg = b.team === this.localTeam;
+      const isVisible = isAllyBldg || fogState >= 1;
       vis.group.visible = isVisible;
       vis.group.position.set(b.x, b.y, b.z);
 
@@ -4074,11 +4842,11 @@ export class WorldRenderer {
 
       const isHovered = this.hoveredTarget?.type === 'building' && this.hoveredTarget.id === b.id;
       const nextHighlight: OutlineHighlightMode | null = b.selected
-        ? b.team === 0
+        ? isAllyBldg
           ? 'selected_ally'
           : 'selected_enemy'
         : isHovered
-          ? b.team === 0
+          ? isAllyBldg
             ? 'hover_ally'
             : 'hover_enemy'
           : null;
@@ -4113,10 +4881,14 @@ export class WorldRenderer {
           if (mat.map !== this.selectedEnsoTex) {
             mat.map = this.selectedEnsoTex;
           }
-          if (b.team === 0) {
+          if (isAllyBldg) {
             const jadeMix = 0.16 + 0.14 * Math.sin(this.elapsedSeconds * 3.0 + vis.id * 0.4);
             this.tmpColor.copy(ALLY_GOLD_COLOR).lerp(ALLY_JADE_COLOR, jadeMix);
             mat.color.copy(this.tmpColor);
+          } else if (b.team === 5) {
+            mat.color.setHex(0x47f0d6);
+          } else if (b.team === 7) {
+            mat.color.setHex(0xffd95a);
           } else {
             mat.color.setHex(0xff4738);
           }
@@ -4128,8 +4900,8 @@ export class WorldRenderer {
           if (mat.map !== this.hoverEnsoTex) {
             mat.map = this.hoverEnsoTex;
           }
-          mat.color.setHex(b.team === 0 ? 0xfff2c2 : 0xff664d);
-          mat.opacity = b.team === 0 ? 0.62 : 0.72;
+          mat.color.setHex(isAllyBldg ? 0xfff2c2 : b.team === 5 ? 0x62f5e2 : b.team === 7 ? 0xffe478 : 0xff664d);
+          mat.opacity = isAllyBldg ? 0.62 : 0.72;
           const hoverPulse = 1.02 + 0.02 * Math.sin(this.elapsedSeconds * 4.0);
           vis.selectionRing.rotation.y = this.elapsedSeconds * 0.35 + vis.id * 0.4;
           vis.selectionRing.scale.setScalar(vis.baseRingScale * hoverPulse);
@@ -4139,7 +4911,7 @@ export class WorldRenderer {
       vis.cornerBrackets.visible = b.selected;
       if (b.selected) {
         const bracketMat = vis.cornerBrackets.material as THREE.MeshBasicMaterial;
-        bracketMat.color.setHex(b.team === 0 ? 0xffe166 : 0xff4738);
+        bracketMat.color.setHex(isAllyBldg ? 0xffe166 : b.team === 5 ? 0x47f0d6 : 0xff4738);
         const bracketPulse = 1.03 + 0.025 * Math.sin(this.elapsedSeconds * 3.5 + vis.id);
         vis.cornerBrackets.scale.setScalar(vis.baseRingScale * bracketPulse);
       }
@@ -4152,12 +4924,12 @@ export class WorldRenderer {
         vis.hpFill.scale.x = ratio;
         vis.hpFill.position.x = -(1 - ratio) * 0.54;
         vis.hpFillMat.color.setHex(
-          b.team === 0 ? (ratio > 0.4 ? 0x45d963 : 0xf0ad3c) : 0xe04545,
+          isAllyBldg ? (ratio > 0.4 ? 0x45d963 : 0xf0ad3c) : b.team === 5 ? 0x47f0d6 : b.team === 7 ? 0xffd95a : 0xe04545,
         );
       }
 
       // Rally point flag when selected
-      if (b.selected && b.team === 0 && b.rallyPoint && b.isConstructed) {
+      if (b.selected && isAllyBldg && b.rallyPoint && b.isConstructed) {
         vis.rallyGroup.visible = true;
         const ry = this.map ? this.map.sampleHeight(b.rallyPoint.x, b.rallyPoint.z) : b.y;
         const dx = b.rallyPoint.x - b.x;
@@ -4338,7 +5110,7 @@ export class WorldRenderer {
     const baseRingScale = stats.footprintRadius * 1.18;
     const ringMat = new THREE.MeshBasicMaterial({
       map: this.selectedEnsoTex,
-      color: b.team === 0 ? 0xffe166 : 0xff4738,
+      color: b.team === this.localTeam ? 0xffe166 : 0xff4738,
       transparent: true,
       opacity: 0.94,
       side: THREE.DoubleSide,
@@ -4358,7 +5130,7 @@ export class WorldRenderer {
 
     const bracketsMat = new THREE.MeshBasicMaterial({
       map: this.buildingBracketsTex,
-      color: b.team === 0 ? 0xffe166 : 0xff4738,
+      color: b.team === this.localTeam ? 0xffe166 : 0xff4738,
       transparent: true,
       opacity: 0.92,
       side: THREE.DoubleSide,
@@ -4879,7 +5651,7 @@ export class WorldRenderer {
       }
 
       const fogState = this.sampleFogState(fog, a.x, a.z);
-      const isVisible = a.team === 0 || a.kind === 'amaterasu_wolf' || fogState === 2;
+      const isVisible = a.team === this.localTeam || a.kind === 'amaterasu_wolf' || fogState === 2;
       vis.group.visible = isVisible;
 
       const targetX = a.x + a.vx * lead;
@@ -5501,7 +6273,7 @@ export class WorldRenderer {
     const selectedIds: number[] = [];
 
     for (const vis of this.unitVisuals.values()) {
-      if (vis.team !== 0 || !vis.group.visible || vis.currentState === 'Death') continue;
+      if (vis.team !== this.localTeam || !vis.group.visible || vis.currentState === 'Death') continue;
       this.tmpVec3.set(vis.x, vis.y + 0.75, vis.z).project(cam);
       if (this.tmpVec3.z < -1 || this.tmpVec3.z > 1) continue;
       if (
@@ -5522,7 +6294,7 @@ export class WorldRenderer {
     const ids: number[] = [];
 
     for (const vis of this.unitVisuals.values()) {
-      if (vis.team !== 0 || vis.kind !== kind || !vis.group.visible || vis.currentState === 'Death') continue;
+      if (vis.team !== this.localTeam || vis.kind !== kind || !vis.group.visible || vis.currentState === 'Death') continue;
       this.tmpVec3.set(vis.x, vis.y + 0.75, vis.z).project(cam);
       if (
         this.tmpVec3.z >= -1 &&
@@ -5716,8 +6488,403 @@ export class WorldRenderer {
       (entry.ring.material as THREE.Material).dispose();
     }
     this.ghostCache.clear();
+    for (const rh of this.runawayHorses) {
+      this.unitsGroup.remove(rh.group);
+    }
+    this.runawayHorses.length = 0;
+    if (this.sunmoShieldGroup) {
+      this.scene.remove(this.sunmoShieldGroup);
+      this.sunmoShieldGroup = null;
+    }
+    for (const b of this.questBeacons.values()) {
+      this.scene.remove(b.sprite);
+      b.mat.dispose();
+    }
+    this.questBeacons.clear();
+    for (const t of this.questGlyphTextures.values()) t.dispose();
+    this.questGlyphTextures.clear();
     this.japaneseBuildings.dispose();
     this.renderer.dispose();
+  }
+
+  private getQuestGlyphTexture(glyph: string, fillHex: string, rimHex: string): THREE.CanvasTexture {
+    const key = `${glyph}:${fillHex}:${rimHex}`;
+    const existing = this.questGlyphTextures.get(key);
+    if (existing) return existing;
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, size, size);
+
+    // Glowing halo
+    const grad = ctx.createRadialGradient(64, 64, 14, 64, 64, 60);
+    grad.addColorStop(0, fillHex);
+    grad.addColorStop(0.65, rimHex);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(64, 64, 60, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Lacquer medallion with gold rim
+    ctx.fillStyle = '#17110d';
+    ctx.beginPath();
+    ctx.arc(64, 64, 40, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = fillHex;
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    ctx.fillStyle = fillHex;
+    ctx.font = '900 58px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(glyph, 64, 67);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    this.questGlyphTextures.set(key, tex);
+    return tex;
+  }
+
+  private setQuestBeacon(
+    key: string,
+    visible: boolean,
+    x: number,
+    y: number,
+    z: number,
+    glyph: string,
+    fillHex: string,
+    rimHex: string,
+  ): void {
+    let entry = this.questBeacons.get(key);
+    if (!entry) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.getQuestGlyphTexture(glyph, fillHex, rimHex),
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.scale.set(2.3, 2.3, 1);
+      sprite.renderOrder = 25;
+      sprite.raycast = NOOP_INDICATOR_RAYCAST;
+      this.scene.add(sprite);
+      entry = { sprite, mat, glyph };
+      this.questBeacons.set(key, entry);
+    }
+    if (entry.glyph !== glyph) {
+      entry.glyph = glyph;
+      entry.mat.map = this.getQuestGlyphTexture(glyph, fillHex, rimHex);
+      entry.mat.needsUpdate = true;
+    }
+    entry.sprite.visible = visible;
+    if (visible) {
+      const bob = Math.sin(this.elapsedSeconds * 3.8 + x * 0.2) * 0.36;
+      const pulse = 2.2 + 0.22 * Math.sin(this.elapsedSeconds * 4.4);
+      entry.sprite.position.set(x, y + bob, z);
+      entry.sprite.scale.set(pulse, pulse, 1);
+    }
+  }
+
+  private syncQuestVisuals(snapshot: SimSnapshot, fog: FogLike | null): void {
+    // 1. Goddess Sunmo Invincible Protective Dome Shield over Edoia Pacifist City
+    const eq = snapshot.edoiaQuest;
+    if (eq) {
+      const ec = eq.edoiaCenter;
+      const gy = this.map ? this.map.sampleHeight(ec.x, ec.z) : 0;
+      const fogState = this.sampleFogState(fog, ec.x, ec.z);
+      if (!this.sunmoShieldGroup) {
+        this.sunmoShieldGroup = new THREE.Group();
+        const domeGeo = new THREE.SphereGeometry(14.5, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.52);
+        const domeMat = new THREE.MeshBasicMaterial({
+          color: 0x3ef2da,
+          transparent: true,
+          opacity: 0.16,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        this.sunmoDomeMesh = new THREE.Mesh(domeGeo, domeMat);
+        this.sunmoDomeMesh.renderOrder = 8;
+        this.sunmoDomeMesh.raycast = NOOP_INDICATOR_RAYCAST;
+        this.sunmoShieldGroup.add(this.sunmoDomeMesh);
+
+        // Calligraphic turquoise-gold ground seal ring at dome perimeter
+        const ringGeo = new THREE.RingGeometry(13.6, 14.9, 48);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0x62ffe8,
+          transparent: true,
+          opacity: 0.55,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        this.sunmoRingMesh = new THREE.Mesh(ringGeo, ringMat);
+        this.sunmoRingMesh.position.y = 0.24;
+        this.sunmoRingMesh.renderOrder = 7;
+        this.sunmoRingMesh.raycast = NOOP_INDICATOR_RAYCAST;
+        this.sunmoShieldGroup.add(this.sunmoRingMesh);
+
+        // Sacred golden upper lotus halo floating at dome apex
+        const haloGeo = new THREE.RingGeometry(2.6, 3.3, 32);
+        haloGeo.rotateX(-Math.PI / 2);
+        const haloMat = new THREE.MeshBasicMaterial({
+          color: 0xffe47a,
+          transparent: true,
+          opacity: 0.68,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const halo = new THREE.Mesh(haloGeo, haloMat);
+        halo.position.y = 14.3;
+        halo.raycast = NOOP_INDICATOR_RAYCAST;
+        this.sunmoShieldGroup.add(halo);
+
+        this.scene.add(this.sunmoShieldGroup);
+      }
+
+      const shieldVisible = fogState >= 1;
+      this.sunmoShieldGroup.visible = shieldVisible;
+      this.sunmoShieldGroup.position.set(ec.x, gy - 0.35, ec.z);
+      if (shieldVisible && this.sunmoDomeMesh && this.sunmoRingMesh) {
+        const pulse = 0.5 + 0.5 * Math.sin(this.elapsedSeconds * 2.2);
+        const dMat = this.sunmoDomeMesh.material as THREE.MeshBasicMaterial;
+        dMat.opacity = snapshot.sunmoPeaceTimer > 0 ? 0.26 + pulse * 0.1 : 0.13 + pulse * 0.06;
+        this.sunmoDomeMesh.rotation.y = this.elapsedSeconds * 0.14;
+        this.sunmoRingMesh.rotation.y = -this.elapsedSeconds * 0.25;
+      }
+
+      // Edoia Quest Giver Beacon ('!' before quest, '?' when ready to turn in)
+      const showEdoiaBeacon =
+        fogState >= 1 && (eq.phase === 'inactive' || eq.phase === 'ready_turnin');
+      this.setQuestBeacon(
+        'edoia',
+        showEdoiaBeacon,
+        ec.x,
+        gy + 6.4,
+        ec.z,
+        eq.phase === 'ready_turnin' ? '?' : '!',
+        '#5effe4',
+        'rgba(71, 240, 214, 0.45)',
+      );
+    }
+
+    // 2. Samurai Quest Beacon above Samurai Homestead ('!' or '?') and Bandit Camp
+    const sq = snapshot.samuraiQuest;
+    if (sq) {
+      const hs = sq.housePos;
+      const hsY = this.map ? this.map.sampleHeight(hs.x, hs.z) : 0;
+      const hsFog = this.sampleFogState(fog, hs.x, hs.z);
+      const showSamuraiBeacon =
+        hsFog >= 1 && (sq.phase === 'inactive' || sq.phase === 'rescued');
+      this.setQuestBeacon(
+        'samurai',
+        showSamuraiBeacon,
+        hs.x,
+        hsY + 4.4,
+        hs.z,
+        sq.phase === 'rescued' ? '?' : '!',
+        '#ffd95a',
+        'rgba(255, 217, 90, 0.48)',
+      );
+
+      const bc = sq.campPos;
+      const bcY = this.map ? this.map.sampleHeight(bc.x, bc.z) : 0;
+      const bcFog = this.sampleFogState(fog, bc.x, bc.z);
+      this.setQuestBeacon(
+        'bandits',
+        bcFog >= 1 && sq.phase === 'active',
+        bc.x,
+        bcY + 4.5,
+        bc.z,
+        '!',
+        '#ff644a',
+        'rgba(255, 89, 68, 0.45)',
+      );
+    }
+  }
+
+  private hideCavalryHorseMeshes(root: THREE.Object3D): void {
+    const horseNames = new Set(['Cubo.002', 'Cubo.017', 'Cubo.003', 'Cubo.011', 'Cubo.054', 'Plano.006']);
+    root.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh) return;
+      const matList = Array.isArray(m.material) ? m.material : [m.material];
+      const isHorseMat = matList.some((mat) => mat && mat.name.includes('Kiba_Horse'));
+      if (horseNames.has(obj.name) || isHorseMat) {
+        obj.visible = false;
+        const out = obj.userData?.mangaOutline as THREE.Object3D | undefined;
+        if (out) out.visible = false;
+      }
+    });
+  }
+
+  private hideCavalryRiderMeshes(root: THREE.Object3D): void {
+    const riderNames = new Set(['Cav_Maedate', 'Cylinder.012', 'Cube.020', 'Cav_Sashimono', 'curved_dao', 'Cube.021']);
+    root.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh) return;
+      const matList = Array.isArray(m.material) ? m.material : [m.material];
+      const isRiderMat = matList.some(
+        (mat) =>
+          mat &&
+          (mat.name.includes('Kiba_Rider') ||
+            mat.name.includes('BurnishedGold') ||
+            mat.name.includes('Sashimono') ||
+            mat.name.includes('DarkCedar')),
+      );
+      if (riderNames.has(obj.name) || isRiderMat) {
+        obj.visible = false;
+        const out = obj.userData?.mangaOutline as THREE.Object3D | undefined;
+        if (out) out.visible = false;
+      }
+    });
+  }
+
+  private processRunawayHorseEvents(events: SimSnapshot['events']): void {
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i]!;
+      // Quest 1 finale: Samurai & freed Wife mount a white horse and ride together off the map!
+      if (ev.type === 'quest_samurai_depart') {
+        const cloned = this.assetManager.cloneAnimatedModel(UNITS.cavalry.modelPath, 7);
+        const group = new THREE.Group();
+        const modelRoot = cloned.scene;
+        modelRoot.scale.setScalar(UNITS.cavalry.scale * 1.06);
+
+        // Paint the horse snow-white so the departing couple looks mythic and unmistakable
+        modelRoot.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.isMesh) return;
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mat of mats) {
+            if (mat && mat.name.includes('Kiba_Horse') && 'color' in mat) {
+              (mat as THREE.MeshStandardMaterial).color.setHex(0xf6f2e8);
+            }
+          }
+        });
+
+        // Seat the rescued Wife right behind the Samurai on the horse's croup!
+        const wifeClone = this.assetManager.cloneAnimatedModel(UNITS.quest_wife.modelPath, 7);
+        const wifeRoot = wifeClone.scene;
+        wifeRoot.scale.setScalar(UNITS.quest_wife.scale * 0.92);
+        wifeRoot.position.set(0, 1.08, -0.58);
+        modelRoot.add(wifeRoot);
+
+        // Ride outward toward nearest map border
+        const dirLen = Math.hypot(ev.pos.x, ev.pos.z) || 1;
+        const exitYaw = Math.atan2(ev.pos.x / dirLen, ev.pos.z / dirLen);
+        modelRoot.rotation.y = exitYaw;
+        group.add(modelRoot);
+
+        const gy = this.map ? this.map.sampleHeight(ev.pos.x, ev.pos.z) : ev.pos.y;
+        group.position.set(ev.pos.x, gy, ev.pos.z);
+        this.unitsGroup.add(group);
+
+        const mixer = new THREE.AnimationMixer(modelRoot);
+        const runClip =
+          cloned.animations.find((c) => /run/i.test(c.name)) ??
+          cloned.animations.find((c) => /walk/i.test(c.name)) ??
+          cloned.animations[0];
+        if (runClip) {
+          const act = mixer.clipAction(runClip);
+          act.timeScale = 1.35;
+          act.setLoop(THREE.LoopRepeat, Infinity);
+          act.play();
+        }
+
+        const speed = 9.4;
+        this.runawayHorses.push({
+          group,
+          mixer,
+          x: ev.pos.x,
+          z: ev.pos.z,
+          vx: Math.sin(exitYaw) * speed,
+          vz: Math.cos(exitYaw) * speed,
+          yaw: exitYaw,
+          age: 0,
+          maxAge: 9.0,
+          dustTimer: 0,
+        });
+        continue;
+      }
+      if (ev.type !== 'hero_devour_grab' || !ev.detail?.startsWith('cavalry:')) continue;
+      const parts = ev.detail.split(':');
+      const parsedTeam = Number.parseInt(parts[1] ?? '0', 10);
+      const teamId: TeamId = (Number.isFinite(parsedTeam) && parsedTeam >= 0 && parsedTeam <= 7 ? parsedTeam : 0) as TeamId;
+      const awayYaw = Number.parseFloat(parts[3] ?? '0') || 0;
+      const cloned = this.assetManager.cloneAnimatedModel(UNITS.cavalry.modelPath, teamId);
+      const group = new THREE.Group();
+      const modelRoot = cloned.scene;
+      modelRoot.scale.setScalar(UNITS.cavalry.scale);
+      // Hide ALL rider meshes so ONLY the frightened riderless horse bolts away!
+      this.hideCavalryRiderMeshes(modelRoot);
+      const runYaw = awayYaw + (Math.random() - 0.5) * 0.45;
+      modelRoot.rotation.y = runYaw;
+      group.add(modelRoot);
+
+      const gy = this.map ? this.map.sampleHeight(ev.pos.x, ev.pos.z) : ev.pos.y;
+      group.position.set(ev.pos.x, gy, ev.pos.z);
+      this.unitsGroup.add(group);
+
+      const mixer = new THREE.AnimationMixer(modelRoot);
+      const runClip =
+        cloned.animations.find((c) => /run/i.test(c.name)) ??
+        cloned.animations.find((c) => /walk/i.test(c.name)) ??
+        cloned.animations[0];
+      if (runClip) {
+        const act = mixer.clipAction(runClip);
+        act.timeScale = 1.6;
+        act.setLoop(THREE.LoopRepeat, Infinity);
+        act.play();
+      }
+
+      const speed = 10.8;
+      this.runawayHorses.push({
+        group,
+        mixer,
+        x: ev.pos.x,
+        z: ev.pos.z,
+        vx: Math.sin(runYaw) * speed,
+        vz: Math.cos(runYaw) * speed,
+        yaw: runYaw,
+        age: 0,
+        maxAge: 3.6,
+        dustTimer: 0,
+      });
+    }
+  }
+
+  private updateRunawayHorses(dt: number): void {
+    for (let i = this.runawayHorses.length - 1; i >= 0; i--) {
+      const rh = this.runawayHorses[i]!;
+      rh.age += dt;
+      if (rh.age >= rh.maxAge) {
+        this.unitsGroup.remove(rh.group);
+        this.runawayHorses.splice(i, 1);
+        continue;
+      }
+      rh.x += rh.vx * dt;
+      rh.z += rh.vz * dt;
+      const gy = this.map ? this.map.sampleHeight(rh.x, rh.z) : 0;
+      rh.group.position.set(rh.x, gy, rh.z);
+      rh.mixer.update(dt);
+      // Gentle shrink-fade in final 0.55s far in the distance
+      if (rh.age > rh.maxAge - 0.55) {
+        const s = Math.max(0.05, (rh.maxAge - rh.age) / 0.55);
+        rh.group.scale.setScalar(s);
+      }
+      rh.dustTimer += dt;
+      if (rh.dustTimer >= 0.1) {
+        rh.dustTimer = 0;
+        this.vfx.spawnDustPuff(rh.x, gy, rh.z, rh.yaw);
+      }
+    }
   }
 }
 

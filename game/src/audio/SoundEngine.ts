@@ -1,4 +1,4 @@
-import type { BrushPowerId, SimEvent } from '../data/types';
+import type { BrushPowerId, SimEvent, TeamId } from '../data/types';
 
 type SoundKey =
   | 'wood_chop'
@@ -37,6 +37,8 @@ type SoundKey =
   | 'yokai_kitsune_fire'
   | 'yokai_kappa_grab'
   | 'yokai_kappa_bite'
+  | 'terracotta_eye'
+  | 'solar_beam'
   | 'ui_click'
   | 'select_unit'
   | 'move_order'
@@ -81,6 +83,8 @@ const COOLDOWN_MS: Record<SoundKey, number> = {
   yokai_kitsune_fire: 200,
   yokai_kappa_grab: 300,
   yokai_kappa_bite: 180,
+  terracotta_eye: 55,
+  solar_beam: 70,
   ui_click: 40,
   select_unit: 90,
   move_order: 90,
@@ -108,8 +112,13 @@ export class SoundEngine {
   private ambientNodes: AudioNode[] = [];
   private chimeTimerId: number | null = null;
   private uiNoteStep = 0;
+  private localTeam: TeamId = 0;
 
   private lastPlayedAt = new Map<SoundKey, number>();
+
+  public setLocalTeam(team: TeamId): void {
+    this.localTeam = team;
+  }
 
   public unlock(): void {
     try {
@@ -453,7 +462,67 @@ export class SoundEngine {
           const g = ev.team === 0 ? 0.88 : Math.max(0.35, spatialGain);
           if (this.canPlay('war_cry', g)) {
             this.synthWarCry(g);
-            this.synthYokaiOniSlam(g * 0.65, false);
+            this.synthYokaiOniSlam(g * 0.72, false);
+          }
+          break;
+        }
+        case 'terracotta_eye_ignite': {
+          const g = ev.team === 0 ? 0.65 : Math.max(0.22, spatialGain);
+          if (this.canPlay('terracotta_eye', g)) {
+            this.synthTerracottaEyeIgnite(g);
+          }
+          break;
+        }
+        case 'hero_demon_legion': {
+          const g = ev.team === 0 ? 0.94 : Math.max(0.4, spatialGain);
+          if (this.canPlay('yokai_oni_slam', g)) {
+            this.synthYokaiOniSlam(g, true);
+            this.synthWarCry(g * 0.85);
+            this.synthYokaiKitsuneFire(g * 0.7, true);
+          }
+          break;
+        }
+        case 'hero_solar_orbs': {
+          const g = ev.team === 0 ? 0.82 : Math.max(0.3, spatialGain);
+          if (this.canPlay('heal_pulse', g)) {
+            this.synthHealPulse(g);
+            this.synthBrushBloom(g * 0.65);
+          }
+          break;
+        }
+        case 'hero_solar_aegis': {
+          const g = ev.team === 0 ? 0.9 : Math.max(0.35, spatialGain);
+          if (this.canPlay('amaterasu_blessing', g)) {
+            this.synthAmaterasuBlessing(g);
+          }
+          break;
+        }
+        case 'hero_eclipse_curse': {
+          const g = ev.team === 0 ? 0.85 : Math.max(0.35, spatialGain);
+          if (this.canPlay('yokai_kitsune_fire', g)) {
+            this.synthYokaiKitsuneFire(g, true);
+          }
+          break;
+        }
+        case 'hero_solar_zenith_start': {
+          const g = ev.team === 0 ? 0.95 : Math.max(0.45, spatialGain);
+          if (this.canPlay('amaterasu_blessing', g)) {
+            this.synthAmaterasuBlessing(g);
+            this.synthBrushBloom(g * 0.78);
+          }
+          break;
+        }
+        case 'hero_solar_zenith_strike': {
+          const g = ev.team === 0 ? 0.72 : Math.max(0.3, spatialGain);
+          if (this.canPlay('solar_beam', g)) {
+            this.synthSolarBeam(g);
+          }
+          break;
+        }
+        case 'hero_devour_grab': {
+          const g = ev.team === 0 ? 0.85 : Math.max(0.3, spatialGain);
+          if (this.canPlay('yokai_kappa_grab', g)) {
+            this.synthYokaiKappaBite(g, false);
           }
           break;
         }
@@ -465,15 +534,89 @@ export class SoundEngine {
           }
           break;
         }
+        case 'hero_dragon_flight': {
+          const g = ev.team === 0 ? 0.88 : Math.max(0.35, spatialGain);
+          if (this.canPlay('brush_gale', g)) {
+            this.synthBrushGale(g);
+            this.synthWarCry(g * 0.65);
+          }
+          break;
+        }
+        case 'hero_dragon_fireball': {
+          const g = ev.team === 0 ? 0.86 : Math.max(0.35, spatialGain);
+          if (this.canPlay('yokai_kitsune_fire', g)) {
+            this.synthYokaiKitsuneFire(g, true);
+          }
+          break;
+        }
+        case 'hero_arrow_hail': {
+          const g = ev.team === 0 ? 0.88 : Math.max(0.35, spatialGain);
+          if (this.canPlay('arrow_fired', g)) {
+            this.synthFireArrowFired(g);
+            this.synthBrushGale(g * 0.65);
+          }
+          break;
+        }
+        case 'hero_dragon_split': {
+          const g = ev.team === 0 ? 0.95 : Math.max(0.4, spatialGain);
+          if (this.canPlay('war_cry', g)) {
+            this.synthWarCry(g);
+            this.synthBrushGale(g * 0.82);
+            this.synthYokaiKitsuneFire(g * 0.72, true);
+          }
+          break;
+        }
+        case 'hero_dragon_reunite': {
+          const g = ev.team === this.localTeam ? 0.8 : Math.max(0.3, spatialGain);
+          if (this.canPlay('brush_bloom', g)) {
+            this.synthBrushBloom(g);
+          }
+          break;
+        }
+        case 'sunmo_gift': {
+          if (this.canPlay('brush_bloom', 1)) {
+            this.synthBrushBloom(0.95);
+            this.synthAgeUpFanfare(0.62);
+          }
+          break;
+        }
+        case 'quest_accepted':
+        case 'quest_updated': {
+          if (this.canPlay('tech_researched', 1)) {
+            this.synthTechResearched(0.72);
+          }
+          break;
+        }
+        case 'quest_completed':
+        case 'quest_samurai_depart': {
+          if (this.canPlay('age_up', 1)) {
+            this.synthAgeUpFanfare(0.85);
+            this.synthBrushBloom(0.65);
+          }
+          break;
+        }
+        case 'quest_failed': {
+          if (this.canPlay('under_attack', 1)) {
+            this.synthTaikoWarning(0.9);
+          }
+          break;
+        }
+        case 'shumon_raid': {
+          if (this.canPlay('under_attack', 1)) {
+            this.synthTaikoWarning(0.88);
+            this.synthWarCry(0.65);
+          }
+          break;
+        }
         case 'shinobi_stealth': {
-          const g = ev.team === 0 ? 0.78 : Math.max(0.25, spatialGain);
+          const g = ev.team === this.localTeam ? 0.78 : Math.max(0.25, spatialGain);
           if (this.canPlay('smoke_dash', g)) {
             this.synthSmokeDash(g);
           }
           break;
         }
         case 'unit_trained':
-          if (ev.team === 0) {
+          if (ev.team === this.localTeam) {
             const g = Math.max(0.55, spatialGain);
             if (this.canPlay('unit_trained', g)) {
               this.synthUnitTrained(g);
@@ -486,19 +629,19 @@ export class SoundEngine {
           }
           break;
         case 'age_up':
-          if (ev.team === 0 && this.canPlay('age_up', 1)) {
+          if (ev.team === this.localTeam && this.canPlay('age_up', 1)) {
             this.synthAgeUpFanfare(0.88);
-          } else if (ev.team === 1 && this.canPlay('age_up', 0.45)) {
+          } else if (this.canPlay('age_up', 0.45)) {
             this.synthAgeUpFanfare(0.4);
           }
           break;
         case 'tech_researched':
-          if (ev.team === 0 && this.canPlay('tech_researched', 1)) {
+          if (ev.team === this.localTeam && this.canPlay('tech_researched', 1)) {
             this.synthTechResearched(0.68);
           }
           break;
         case 'under_attack':
-          if (ev.team === 0 && this.canPlay('under_attack', 1)) {
+          if (ev.team === this.localTeam && this.canPlay('under_attack', 1)) {
             this.synthTaikoWarning(0.82);
           }
           break;
@@ -1199,5 +1342,71 @@ export class SoundEngine {
       osc.start(start);
       osc.stop(start + 0.12);
     }
+  }
+
+  private terracottaEyeStep = 0;
+
+  private synthTerracottaEyeIgnite(gainLevel: number): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const step = this.terracottaEyeStep++ % 10;
+    const freq = KOTO_SCALE[Math.min(KOTO_SCALE.length - 1, Math.floor(step * 0.9))]! * (step >= 8 ? 2.0 : 1.5);
+
+    // Crisp stone-awakening metallic chime + golden ignite shimmer
+    const osc = ctx.createOscillator();
+    const harm = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq * 0.92, t);
+    osc.frequency.exponentialRampToValueAtTime(freq, t + 0.045);
+    harm.type = 'sine';
+    harm.frequency.setValueAtTime(freq * 2.01, t);
+
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.16 * gainLevel, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
+
+    osc.connect(g);
+    harm.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(t);
+    harm.start(t);
+    osc.stop(t + 0.36);
+    harm.stop(t + 0.36);
+  }
+
+  private synthSolarBeam(gainLevel: number): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const sub = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(1180, t);
+    osc.frequency.exponentialRampToValueAtTime(220, t + 0.42);
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(180, t);
+    sub.frequency.exponentialRampToValueAtTime(52, t + 0.45);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(3400, t);
+    filter.frequency.exponentialRampToValueAtTime(480, t + 0.44);
+
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.22 * gainLevel, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.46);
+
+    osc.connect(filter);
+    sub.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(t);
+    sub.start(t);
+    osc.stop(t + 0.48);
+    sub.stop(t + 0.48);
   }
 }

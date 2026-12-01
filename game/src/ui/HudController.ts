@@ -2,7 +2,7 @@ import { BUILDING_LIST, BUILDINGS } from '../data/buildings';
 import { AGE_INFO, BRUSH_POWER_LIST, CIVS, CIV_LIST, TEAM_COLORS } from '../data/civs';
 import { AGE_TECH_BY_CURRENT_AGE, AGE_TECHS, TECHS } from '../data/techs';
 import { UNIT_LIST, UNITS } from '../data/units';
-import { HERO_ONIJUTSU_SKILLS } from '../sim/simulation';
+import { getHeroSkills } from '../sim/simulation';
 import type {
   Age,
   AgeTechId,
@@ -18,8 +18,12 @@ import type {
   GameMode,
   MapSizePreset,
   MythGuardianKind,
+  PlayableTeamId,
+  PlayerCount,
   PlayerState,
+  QuestDialogPrompt,
   ResourceKind,
+  ResourceNode,
   Resources,
   SimSnapshot,
   TeamId,
@@ -41,11 +45,42 @@ export type ToastTone = 'info' | 'gold' | 'danger' | 'spirit';
 export type QualityPreset = 'high' | 'medium' | 'low';
 export type TimeOfDayPhase = 'dawn' | 'day' | 'sunset' | 'night';
 
+export interface MpLobbySlot {
+  team: PlayableTeamId;
+  name: string;
+  civ: CivId;
+  isHuman: boolean;
+  isHost: boolean;
+  connected: boolean;
+}
+
+export interface MpLobbyView {
+  role: 'idle' | 'host' | 'client';
+  myTeam: PlayableTeamId;
+  playerCount: PlayerCount;
+  startingAge: Age;
+  slots: MpLobbySlot[];
+  hostAddress?: string;
+  browserUrl?: string;
+  canLaunch: boolean;
+}
+
 export interface HudCallbacks {
   onStartMatch: (config: GameConfig) => void;
   onOpenSkirmishSetup: () => void;
+  onOpenMultiplayer?: () => void;
   onStartTraining: () => void;
   onReturnToMainMenu: () => void;
+  onCastSunmoGift?: () => void;
+  onDismissQuestDialog?: () => void;
+  onMpHostStart?: (hostName: string, port: number, playerCount: PlayerCount, startAge: Age) => void;
+  onMpHostStop?: () => void;
+  onMpJoin?: (name: string, address: string) => void;
+  onMpLeave?: () => void;
+  onMpSelectCiv?: (team: PlayableTeamId, civ: CivId) => void;
+  onMpChangeConfig?: (playerCount: PlayerCount, startAge: Age) => void;
+  onMpSendChat?: (text: string) => void;
+  onMpLaunchMatch?: () => void;
   onSandboxSetAge: (age: Age) => void;
   onSandboxSetCiv: (civ: CivId) => void;
   onSandboxBuildSelect: (kind: BuildingKind) => void;
@@ -69,7 +104,7 @@ export interface HudCallbacks {
   onUngarrison: (buildingId: number) => void;
   onStopUnits: () => void;
   onAttackMoveMode: () => void;
-  onCastHeroSkill?: (heroUnitId: number, slot: 0 | 1 | 2) => void;
+  onCastHeroSkill?: (heroUnitId: number, slot: 0 | 1 | 2 | 3) => void;
   onActivateShinobiStealth?: (unitIds: number[]) => void;
   onSelectIdleVillager: () => void;
   onFocusTownCenter: () => void;
@@ -103,6 +138,7 @@ interface CommandSlot {
   disabled?: boolean;
   locked?: boolean;
   active?: boolean;
+  isHeroFrame?: boolean;
   queueCount?: number;
   progress?: number; // 0..1
   onTrigger: () => void;
@@ -324,8 +360,22 @@ export class HudController {
   private loadingLabel = this.reqEl('loading-label');
   private mainMenuOverlay = this.reqEl('main-menu-overlay');
   private titleOverlay = this.reqEl('title-overlay');
+  private mpOverlay = document.getElementById('mp-overlay');
   private topBar = this.reqEl('top-bar');
   private brushBar = this.reqEl('brush-bar');
+  private sunmoPeaceBanner = document.getElementById('sunmo-peace-banner');
+  private sunmoPeaceText = document.getElementById('sunmo-peace-text');
+  private questTracker = document.getElementById('quest-tracker');
+  private questTrackerToggle = document.getElementById('quest-tracker-toggle');
+  private questTrackerArrow = document.getElementById('quest-tracker-arrow');
+  private questTrackerList = document.getElementById('quest-tracker-list');
+  private questDialogOverlay = document.getElementById('quest-dialog-overlay');
+  private questDialogBadge = document.getElementById('quest-dialog-badge');
+  private questDialogSpeaker = document.getElementById('quest-dialog-speaker');
+  private questDialogTitle = document.getElementById('quest-dialog-title');
+  private questDialogBody = document.getElementById('quest-dialog-body');
+  private btnQuestDialogFocus = document.getElementById('btn-quest-dialog-focus');
+  private btnQuestDialogOk = document.getElementById('btn-quest-dialog-ok');
   private bottomHud = this.reqEl('bottom-hud');
   private trainingPanel = this.reqEl('training-panel');
   private endgameOverlay = this.reqEl('endgame-overlay');
@@ -381,9 +431,16 @@ export class HudController {
   // Brush bar elements
   private brushBtns = new Map<BrushPowerId, HTMLButtonElement>();
   private brushCdOverlays = new Map<BrushPowerId, HTMLElement>();
+  private sunmoBtn: HTMLButtonElement | null = null;
+  private sunmoCdEl: HTMLElement | null = null;
+  private sunmoSubEl: HTMLElement | null = null;
   private hoveredBrushPower: BrushPowerId | null = null;
   private activeBrushPower: BrushPowerId | null = null;
   private lastBrushBarSig = '';
+  private lastQuestTrackerSig = '';
+  private lastDialogId: number | null = null;
+  private currentDialogTargetPos: { x: number; z: number } | null = null;
+  private localTeam: TeamId = 0;
 
   // Toast
   private bannerToast = this.reqEl('banner-toast');
@@ -447,6 +504,7 @@ export class HudController {
   private setupCivSub = this.reqEl('setup-civ-sub');
   private setupCivDesc = this.reqEl('setup-civ-desc');
   private setupCivBonuses = this.reqEl('setup-civ-bonuses');
+  private cfgPlayerCount = document.getElementById('cfg-player-count') as HTMLSelectElement | null;
   private cfgAiCiv = this.reqEl('cfg-ai-civ') as HTMLSelectElement;
   private cfgDifficulty = this.reqEl('cfg-difficulty') as HTMLSelectElement;
   private cfgMapSize = this.reqEl('cfg-map-size') as HTMLSelectElement;
@@ -517,8 +575,20 @@ export class HudController {
     this.initMainMenu();
     this.initTrainingPanel();
     this.initTitleScreen();
+    this.initQuestUi();
+    this.initMultiplayerUi();
     this.initEndgameModal();
     this.initHotkeys();
+  }
+
+  public setLocalTeam(team: TeamId): void {
+    this.localTeam = team;
+    this.minimap.setLocalTeam(team);
+    this.lastTopBarSig = '';
+    this.lastBrushBarSig = '';
+    this.lastSelectionSig = '';
+    this.lastCommandGridSig = '';
+    this.markDirty();
   }
 
   public setLoadingProgress(pct: number, label: string): void {
@@ -536,8 +606,12 @@ export class HudController {
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
     this.titleOverlay.hidden = true;
+    if (this.mpOverlay) this.mpOverlay.hidden = true;
     this.topBar.hidden = true;
     this.brushBar.hidden = true;
+    if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
+    if (this.questTracker) this.questTracker.hidden = true;
+    if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
     this.bottomHud.hidden = true;
     this.trainingPanel.hidden = true;
     this.activeBrushPower = null;
@@ -551,8 +625,12 @@ export class HudController {
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
     this.mainMenuOverlay.hidden = true;
+    if (this.mpOverlay) this.mpOverlay.hidden = true;
     this.topBar.hidden = true;
     this.brushBar.hidden = true;
+    if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
+    if (this.questTracker) this.questTracker.hidden = true;
+    if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
     this.bottomHud.hidden = true;
     this.trainingPanel.hidden = true;
     this.activeBrushPower = null;
@@ -562,20 +640,44 @@ export class HudController {
     this.titleOverlay.hidden = false;
   }
 
+  public showMultiplayerModal(): void {
+    this.endgameShown = false;
+    this.endgameOverlay.hidden = true;
+    this.mainMenuOverlay.hidden = true;
+    this.titleOverlay.hidden = true;
+    this.topBar.hidden = true;
+    this.brushBar.hidden = true;
+    if (this.sunmoPeaceBanner) this.sunmoPeaceBanner.hidden = true;
+    if (this.questTracker) this.questTracker.hidden = true;
+    if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
+    this.bottomHud.hidden = true;
+    this.trainingPanel.hidden = true;
+    this.activeBrushPower = null;
+    this.hideTimeBanner();
+    document.body.classList.add('is-menu-open');
+    this.hideTooltip();
+    if (this.mpOverlay) this.mpOverlay.hidden = false;
+  }
+
   public hideTitleScreen(mode: GameMode = 'skirmish'): void {
     this.currentMode = mode;
     this.endgameShown = false;
     this.endgameOverlay.hidden = true;
     this.mainMenuOverlay.hidden = true;
     this.titleOverlay.hidden = true;
+    if (this.mpOverlay) this.mpOverlay.hidden = true;
     document.body.classList.remove('is-menu-open');
     this.topBar.hidden = false;
     this.brushBar.hidden = false;
+    if (this.questTracker) this.questTracker.hidden = false;
+    if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
     this.bottomHud.hidden = false;
     this.trainingPanel.hidden = mode !== 'training';
     this.minimap.invalidateTerrain();
     this.lastTopBarSig = '';
     this.lastBrushBarSig = '';
+    this.lastQuestTrackerSig = '';
+    this.lastDialogId = null;
     this.lastSelectionSig = '';
     this.lastSelStatsSig = '';
     this.lastCommandGridSig = '';
@@ -747,7 +849,8 @@ export class HudController {
     activeBuildKind: BuildingKind | null,
     activeBrushPower: BrushPowerId | null = this.activeBrushPower,
     sandboxState?: { aiEnabled: boolean; revealMap: boolean; activeSandboxBuildKind: BuildingKind | null },
-    selectedAnimalId: number | null = null
+    selectedAnimalId: number | null = null,
+    selectedResourceId: number | null = null
   ): void {
     const buildChanged = activeBuildKind !== this.lastActiveBuildKind;
     const brushChanged = activeBrushPower !== this.activeBrushPower;
@@ -762,7 +865,7 @@ export class HudController {
       this.showEndgame(snapshot);
     }
 
-    const player = snapshot.players[0];
+    const player = snapshot.players[this.localTeam] ?? snapshot.players[0];
     if (this.currentMode === 'training' && sandboxState) {
       this.syncTrainingPanelState(
         player.civ,
@@ -781,8 +884,11 @@ export class HudController {
     this.hudDirty = false;
 
     this.updateTopBar(snapshot, player);
-    this.updateBrushBar(player);
-    this.updateSelectionPanel(snapshot, player, selectedAnimalId);
+    this.updateBrushBar(snapshot, player);
+    this.updateSunmoPeaceBanner(snapshot);
+    this.updateQuestTracker(snapshot);
+    this.updateQuestDialog(snapshot);
+    this.updateSelectionPanel(snapshot, player, selectedAnimalId, selectedResourceId);
     this.updateCommandGrid(snapshot, player, activeBuildKind);
 
     if (this.hoveredSlotIndex !== null) {
@@ -894,7 +1000,7 @@ export class HudController {
       btn.addEventListener('mouseenter', () => {
         this.hoveredSlotIndex = null;
         this.hoveredBrushPower = power.id;
-        const player = this.lastSnapshot?.players[0];
+        const player = this.lastSnapshot?.players[this.localTeam] ?? this.lastSnapshot?.players[0];
         if (player) {
           this.showBrushTooltip(btn, power.id, player);
         }
@@ -911,10 +1017,50 @@ export class HudController {
       this.brushBtns.set(power.id, btn);
       this.brushCdOverlays.set(power.id, cdOverlay);
     }
+
+    // 4th Celestial Seal: Gift of Goddess Sunmo (Дар Суньмо — 30s global peace, 3-min CD)
+    const sBtn = document.createElement('button');
+    sBtn.type = 'button';
+    sBtn.id = 'btn-sunmo-gift';
+    sBtn.className = 'brush-btn brush-btn-sunmo is-locked';
+    sBtn.title = 'Дар Суньмо [P]: 30с никто на карте не может никого атаковать (кроме охоты на зверей). Перезарядка 3 мин. Награда племени Эдуя.';
+
+    const sIcon = document.createElement('div');
+    sIcon.className = 'brush-icon-wrap';
+    sIcon.style.borderColor = '#47f0d6';
+    const sGlyph = document.createElement('span');
+    sGlyph.className = 'brush-icon-fallback';
+    sGlyph.textContent = '🕊';
+    sIcon.appendChild(sGlyph);
+
+    const sMeta = document.createElement('div');
+    sMeta.className = 'brush-meta';
+    const sName = document.createElement('span');
+    sName.className = 'brush-name';
+    sName.textContent = '🕊 Дар Суньмо 孫母';
+    const sSub = document.createElement('span');
+    sSub.className = 'brush-sub';
+    sSub.innerHTML = '<span class="brush-hotkey-pill">[P]</span><span>Квест Эдуя</span>';
+    sMeta.append(sName, sSub);
+
+    const sCd = document.createElement('div');
+    sCd.className = 'brush-cd-overlay';
+    sCd.hidden = true;
+
+    sBtn.append(sIcon, sMeta, sCd);
+    sBtn.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.callbacks.onCastSunmoGift?.();
+      this.markDirty();
+    });
+    this.brushBar.appendChild(sBtn);
+    this.sunmoBtn = sBtn;
+    this.sunmoCdEl = sCd;
+    this.sunmoSubEl = sSub;
   }
 
   private triggerBrushSelection(powerId: BrushPowerId): void {
-    const player = this.lastSnapshot?.players[0];
+    const player = this.lastSnapshot?.players[this.localTeam] ?? this.lastSnapshot?.players[0];
     const power = BRUSH_POWER_LIST.find((p) => p.id === powerId);
     if (!power || !player) return;
 
@@ -938,14 +1084,18 @@ export class HudController {
     this.markDirty();
   }
 
-  private updateBrushBar(player: PlayerState): void {
+  private updateBrushBar(snapshot: SimSnapshot, player: PlayerState): void {
     const spirit = Math.floor(player.spirit ?? 0);
     const isTraining = this.currentMode === 'training';
-    const sig = BRUSH_POWER_LIST.map((p) => {
-      const cd = Math.ceil(player.brushCooldowns?.[p.id] ?? 0);
-      const can = cd <= 0 && (isTraining || spirit >= p.spiritCost);
-      return `${p.id}:${cd}:${can}:${this.activeBrushPower === p.id}`;
-    }).join('|');
+    const sunmoUnlocked = isTraining || Boolean(player.sunmoGiftUnlocked);
+    const sunmoCd = Math.ceil(Math.max(0, player.sunmoGiftCooldown ?? 0));
+    const sunmoActive = Math.ceil(Math.max(0, snapshot.sunmoPeaceTimer ?? 0));
+    const sig =
+      BRUSH_POWER_LIST.map((p) => {
+        const cd = Math.ceil(player.brushCooldowns?.[p.id] ?? 0);
+        const can = cd <= 0 && (isTraining || spirit >= p.spiritCost);
+        return `${p.id}:${cd}:${can}:${this.activeBrushPower === p.id}`;
+      }).join('|') + `|sunmo:${sunmoUnlocked}:${sunmoCd}:${sunmoActive}`;
 
     if (sig === this.lastBrushBarSig) return;
     this.lastBrushBarSig = sig;
@@ -970,6 +1120,28 @@ export class HudController {
       } else {
         cdEl.hidden = true;
         cdEl.style.removeProperty('--cd-pct');
+      }
+    }
+
+    if (this.sunmoBtn && this.sunmoCdEl && this.sunmoSubEl) {
+      this.sunmoBtn.classList.toggle('is-locked', !sunmoUnlocked);
+      this.sunmoBtn.classList.toggle('is-sunmo-active', sunmoActive > 0);
+      this.sunmoBtn.classList.toggle('is-disabled', !sunmoUnlocked || sunmoCd > 0);
+      if (!sunmoUnlocked) {
+        this.sunmoSubEl.innerHTML = '<span class="brush-hotkey-pill">[P]</span><span>🔒 Квест Эдуя</span>';
+        this.sunmoCdEl.hidden = true;
+      } else if (sunmoActive > 0) {
+        this.sunmoSubEl.innerHTML = `<span class="brush-hotkey-pill">[P]</span><span>Мир: ${sunmoActive}с</span>`;
+        this.sunmoCdEl.hidden = true;
+      } else if (sunmoCd > 0) {
+        this.sunmoSubEl.innerHTML = `<span class="brush-hotkey-pill">[P]</span><span>30с мир</span>`;
+        const pct = Math.max(0, Math.min(100, Math.round((sunmoCd / 180) * 100)));
+        this.sunmoCdEl.hidden = false;
+        this.sunmoCdEl.style.setProperty('--cd-pct', `${pct}%`);
+        this.sunmoCdEl.textContent = `${sunmoCd}с`;
+      } else {
+        this.sunmoSubEl.innerHTML = '<span class="brush-hotkey-pill">[P]</span><span>Готов · 30с</span>';
+        this.sunmoCdEl.hidden = true;
       }
     }
   }
@@ -1139,6 +1311,12 @@ export class HudController {
       this.callbacks.onOpenSkirmishSetup();
     });
 
+    document.getElementById('btn-menu-mp')?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.callbacks.onOpenMultiplayer?.();
+    });
+
     this.reqEl('btn-menu-training').addEventListener('click', () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
@@ -1235,7 +1413,7 @@ export class HudController {
     for (const bStats of BUILDING_LIST) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'sandbox-icon-btn';
+      btn.className = bStats.kind === 'hero_altar' ? 'sandbox-icon-btn is-hero' : 'sandbox-icon-btn';
       btn.title = `${bStats.name} (${AGE_INFO[bStats.ageReq].roman}) — ${bStats.description}`;
 
       const img = document.createElement('img');
@@ -1277,7 +1455,15 @@ export class HudController {
       iga_jonin: 'Дзёнин',
       uesugi_yamabushi: 'Ямабуси',
       hero_onijutsu: 'Онидзюцу',
+      hero_dzumamoto: 'Дзумамото',
+      hero_shiro: 'Широ',
+      kansai_dragon: 'Кансай',
       terracotta_warrior: 'Терракота',
+      quest_samurai: 'Ронин',
+      quest_wife: 'Пленница',
+      bandit_raider: 'Бандит',
+      edoia_villager: 'Эдуя',
+      shumon_rider: 'Шумон',
     };
     const teamBtns = this.sandboxTeamToggle.querySelectorAll<HTMLButtonElement>('.sandbox-team-btn');
     teamBtns.forEach((btn) => {
@@ -1294,7 +1480,7 @@ export class HudController {
     for (const uStats of UNIT_LIST) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'sandbox-icon-btn';
+      btn.className = uStats.isAltarHero ? 'sandbox-icon-btn is-hero' : 'sandbox-icon-btn';
       btn.title = `${uStats.name} (${AGE_INFO[uStats.ageReq].roman}) — ${uStats.description}`;
 
       const img = document.createElement('img');
@@ -1545,11 +1731,14 @@ export class HudController {
 
     const rawAge = Number(this.cfgStartAge.value);
     const startingAge = (rawAge >= 1 && rawAge <= 4 ? Math.floor(rawAge) : 1) as Age;
+    const rawPlayers = Number(this.cfgPlayerCount?.value ?? 2);
+    const playerCount = (rawPlayers >= 2 && rawPlayers <= 5 ? Math.floor(rawPlayers) : 2) as PlayerCount;
 
     return {
       mode: 'skirmish',
       playerCiv: this.selectedPlayerCiv,
       aiCiv: (this.cfgAiCiv.value as CivId) || 'takeda',
+      playerCount,
       mapSize: (this.cfgMapSize.value as MapSizePreset) || 'medium',
       difficulty: (this.cfgDifficulty.value as DifficultyLevel) || 'normal',
       startingAge,
@@ -1576,20 +1765,21 @@ export class HudController {
 
   private showEndgame(snapshot: SimSnapshot): void {
     this.endgameShown = true;
-    const isVictory = snapshot.winner === 0;
+    const isVictory = snapshot.winner === this.localTeam;
     const card = this.endgameOverlay.querySelector('.endgame-card');
     if (card) {
       card.classList.toggle('is-defeat', !isVictory);
     }
 
-    const player = snapshot.players[0];
-    const ai = snapshot.players[1];
+    const player = snapshot.players[this.localTeam] ?? snapshot.players[0];
+    const winnerPlayer = snapshot.winner !== null ? snapshot.players[snapshot.winner] : snapshot.players[1];
+    const rivalName = winnerPlayer && winnerPlayer.team !== player.team ? CIVS[winnerPlayer.civ].name : 'соперников';
 
     this.endgameCrest.textContent = isVictory ? '☀' : '🌑';
     this.endgameTitle.textContent = isVictory ? 'ПОБЕДА · 勝利' : 'ПОРАЖЕНИЕ · 敗北';
     this.endgameSubtitle.textContent = isVictory
-      ? `${CIVS[player.civ].name} (${CIVS[player.civ].kanji}) объединил земли под знаменем восходящего солнца, одолев ${CIVS[ai.civ].name}!`
-      : `Владения ${CIVS[player.civ].name} пали под натиском ${CIVS[ai.civ].name}.`;
+      ? `${CIVS[player.civ].name} (${CIVS[player.civ].kanji}) объединил земли под знаменем восходящего солнца!`
+      : `Владения ${CIVS[player.civ].name} пали под натиском ${rivalName}.`;
 
     const g = player.stats.resourcesGathered;
     const totalRes = Math.floor(g.wood + g.food + g.gold + g.stone);
@@ -1759,6 +1949,14 @@ export class HudController {
         return;
       }
 
+      // Do not trigger Q/E/R command grid hotkeys while rotating a Wall placement preview!
+      if (
+        this.lastActiveBuildKind === 'wall' &&
+        (e.code === 'KeyQ' || e.code === 'KeyE' || e.code === 'KeyR')
+      ) {
+        return;
+      }
+
       const upper = e.key.toUpperCase();
       const idx = HOTKEYS.indexOf(upper as (typeof HOTKEYS)[number]);
       if (idx === -1) return;
@@ -1798,7 +1996,7 @@ export class HudController {
       const u = snapshot.units[i];
       if (
         u &&
-        u.team === 0 &&
+        u.team === this.localTeam &&
         u.hp > 0 &&
         u.kind === 'villager' &&
         u.order.kind === 'idle' &&
@@ -1857,7 +2055,8 @@ export class HudController {
   private updateSelectionPanel(
     snapshot: SimSnapshot,
     player: PlayerState,
-    selectedAnimalId: number | null = null
+    selectedAnimalId: number | null = null,
+    selectedResourceId: number | null = null
   ): void {
     const selectedUnits = snapshot.units.filter((u) => u.selected && u.hp > 0);
     const selectedBuildings = snapshot.buildings.filter((b) => b.selected && b.hp > 0);
@@ -1876,6 +2075,21 @@ export class HudController {
         this.selectionSingle.hidden = false;
         this.selectionMulti.hidden = true;
         this.renderSingleAnimal(selectedAnimal, snapshot);
+        return;
+      }
+
+      const selectedResource =
+        selectedResourceId !== null
+          ? (snapshot.resources.find((r) => r.id === selectedResourceId && !r.depleted) ?? null)
+          : null;
+      if (selectedResource) {
+        const sig = `r:${selectedResource.id}:${Math.ceil(selectedResource.amount)}/${Math.ceil(selectedResource.maxAmount)}`;
+        if (sig === this.lastSelectionSig) return;
+        this.lastSelectionSig = sig;
+        this.selectionEmpty.hidden = true;
+        this.selectionSingle.hidden = false;
+        this.selectionMulti.hidden = true;
+        this.renderSingleResource(selectedResource);
         return;
       }
 
@@ -1927,7 +2141,81 @@ export class HudController {
     this.renderMultiSelection(selectedUnits, selectedBuildings);
   }
 
+  private renderSingleResource(res: ResourceNode): void {
+    this.selectionSingle.classList.remove('is-hero');
+    const RESOURCE_LORE: Record<
+      ResourceNode['kind'],
+      { name: string; kanji: string; hanko: string; color: string; desc: string }
+    > = {
+      tree_sakura: {
+        name: 'Священная Сакура',
+        kanji: '桜木',
+        hanko: '桜',
+        color: '#d96b92',
+        desc: 'Цветущее дерево сакуры — символ весны и источник крепкой древесины для строительства домов и осадных орудий. Отправьте крестьянина (ПКМ) для рубки.',
+      },
+      tree_bamboo: {
+        name: 'Бамбуковая роща',
+        kanji: '竹林',
+        hanko: '竹',
+        color: '#2e8f4e',
+        desc: 'Густой горный бамбук, из которого мастера делают древки копий яри, луки юми и лёгкие постройки клана. Отправьте крестьянина (ПКМ) для заготовки.',
+      },
+      tree_maple: {
+        name: 'Алый клён Момидзи',
+        kanji: '紅葉',
+        hanko: '楓',
+        color: '#c9461e',
+        desc: 'Багряный осенний клён Синсю — ценится плотниками за плотную, упругую древесину. Отправьте крестьянина (ПКМ) для добычи дерева.',
+      },
+      tree_pine: {
+        name: 'Горная сосна Мацу',
+        kanji: '松木',
+        hanko: '松',
+        color: '#2b6b46',
+        desc: 'Могучая вечнозелёная сосна. Даёт прочные брёвна для крепостных стен, сторожевых башен и замков. Отправьте крестьянина (ПКМ) для рубки.',
+      },
+      gold_mine: {
+        name: 'Золотая жила Кобан',
+        kanji: '金山',
+        hanko: '金',
+        color: '#d9a426',
+        desc: 'Богатая золотая порода, необходимая для найма элитных самураев, монахов, Героев в Алтаре и перехода в новые эпохи. Отправьте крестьянина (ПКМ).',
+      },
+      stone_mine: {
+        name: 'Каменный карьер Иси',
+        kanji: '石山',
+        hanko: '石',
+        color: '#6b7582',
+        desc: 'Залежи крепкого горного гранита для возведения неприступных стен, башен, Замков Тэнсю и Алтарей Героев. Отправьте крестьянина (ПКМ).',
+      },
+      berry_bush: {
+        name: 'Дикие ягоды и плоды',
+        kanji: '木実',
+        hanko: '実',
+        color: '#a82e4a',
+        desc: 'Плодоносные лесные кустарники — быстрый начальный источник пищи для найма крестьян и первых отрядов. Отправьте крестьянина (ПКМ) для сбора.',
+      },
+    };
+    const info = RESOURCE_LORE[res.kind];
+    this.setImgWithFallback(this.selPortraitImg, this.selPortraitFallback, undefined, info.hanko);
+    this.selTeamTag.style.background = info.color;
+    if (this.selHankoStamp) {
+      this.selHankoStamp.textContent = info.hanko;
+    }
+    this.updateHpBar(Math.max(0, res.amount), Math.max(1, res.maxAmount));
+    this.selName.textContent = info.name;
+    this.selSub.textContent = `${info.kanji} · Природный ресурс`;
+    this.selStatsRow.innerHTML = [
+      `<span class="stat-badge">Ресурс: <strong>${RESOURCE_LABELS[res.resourceKind]}</strong></span>`,
+      `<span class="stat-badge">Осталось: <strong>${Math.ceil(res.amount)} / ${Math.ceil(res.maxAmount)}</strong></span>`,
+    ].join('');
+    this.selExtraRow.innerHTML = `<div class="sel-unit-desc">${info.desc}</div>`;
+    this.selQueueWrap.hidden = true;
+  }
+
   private renderSingleAnimal(animal: AnimalEntity, snapshot: SimSnapshot): void {
+    this.selectionSingle.classList.remove('is-hero');
     const lore = CREATURE_LORE[animal.kind];
     this.setImgWithFallback(
       this.selPortraitImg,
@@ -1989,6 +2277,7 @@ export class HudController {
 
   private renderSingleUnit(unit: UnitEntity, player: PlayerState, techSig: string): void {
     const stats = UNITS[unit.kind];
+    this.selectionSingle.classList.toggle('is-hero', Boolean(stats.isAltarHero));
     this.setImgWithFallback(
       this.selPortraitImg,
       this.selPortraitFallback,
@@ -2003,19 +2292,39 @@ export class HudController {
     this.updateHpBar(unit.hp, unit.maxHp);
 
     this.selName.textContent = stats.isAltarHero
-      ? `${stats.name} · Ур. ${unit.heroLevel ?? 1}`
-      : stats.name;
+      ? stats.kind === 'hero_dzumamoto'
+        ? 'Дзумамото'
+        : stats.kind === 'hero_shiro'
+          ? 'Широ и Кансай'
+          : stats.name
+      : unit.isDemonCopy
+        ? `🔥 Демонический ${stats.name}`
+        : stats.name;
+    const isSpiritHero = stats.heroPrimaryAttr === 'spirit';
+    const isSteelHero = stats.heroPrimaryAttr === 'steel';
     this.selSub.textContent = stats.isAltarHero
-      ? `Герой (Основа: Огонь 🔥) · ${TEAM_COLORS[unit.team].label}`
-      : stats.civOnly
-        ? `Уникальный отряд · ${CIVS[stats.civOnly].name}`
-        : `${TEAM_COLORS[unit.team].label}`;
+      ? `Ур. ${unit.heroLevel ?? 1} · ${isSpiritHero ? 'Посланник Солнца ☀' : isSteelHero ? 'Всадник Дракона 🐉' : 'Герой Огня 🔥'}`
+      : unit.kind === 'kansai_dragon'
+        ? `Свободный полёт · Сплеш-огонь (${Math.ceil(unit.summonTimer ?? 0)}с)`
+        : unit.isDemonCopy
+          ? `Демоническая копия · Аура Огня и Иммунитет к Огню`
+          : stats.civOnly
+            ? `Уникальный отряд · ${CIVS[stats.civOnly].name}`
+            : `${TEAM_COLORS[unit.team].label}`;
 
     const heroSig = stats.isAltarHero
-      ? `:${unit.heroLevel ?? 1}:${Math.floor(unit.heroMana ?? 0)}:${Math.floor(unit.heroXp ?? 0)}`
-      : '';
-    const stealthFlag = (unit.stealthTimer ?? 0) > 0 ? 1 : 0;
-    const statsSig = `su:${unit.id}:${unit.kind}:${unit.team}:${player.age}:${techSig}${heroSig}:${stealthFlag}`;
+      ? `:${unit.heroLevel ?? 1}:${Math.floor(unit.heroMana ?? 0)}:${Math.floor(unit.heroXp ?? 0)}:${(unit.flyingTimer ?? 0) > 0 ? 1 : 0}:${(unit.shiroDismountedTimer ?? 0) > 0 ? 1 : 0}`
+      : unit.kind === 'kansai_dragon'
+        ? `:k${Math.ceil(unit.summonTimer ?? 0)}`
+        : '';
+    const statusFlags =
+      ((unit.stealthTimer ?? 0) > 0 ? 1 : 0) |
+      ((unit.invulnerableTimer ?? 0) > 0 ? 2 : 0) |
+      ((unit.solarBuffTimer ?? 0) > 0 ? 4 : 0) |
+      ((unit.regenOrbTimer ?? 0) > 0 ? 8 : 0) |
+      ((unit.curseTimer ?? 0) > 0 ? 16 : 0) |
+      (unit.isDemonCopy ? 32 : 0);
+    const statsSig = `su:${unit.id}:${unit.kind}:${unit.team}:${player.age}:${techSig}${heroSig}:${statusFlags}`;
     if (statsSig !== this.lastSelStatsSig) {
       this.lastSelStatsSig = statsSig;
       const lvlAtkBonus = stats.isAltarHero && unit.heroLevel ? (unit.heroLevel - 1) * 5 : 0;
@@ -2027,13 +2336,13 @@ export class HudController {
       const badges: string[] = [];
       if (stats.isAltarHero) {
         badges.push(
-          `<span class="stat-badge" style="border-color:#c93214;color:#a82008">🔥 Огонь: <strong>${(unit.heroAttrFire ?? 24).toFixed(0)}</strong></span>`
+          `<span class="stat-badge" style="${!isSpiritHero && !isSteelHero ? 'border-color:#c93214;color:#a82008' : ''}">🔥 Огонь: <strong>${(unit.heroAttrFire ?? 24).toFixed(0)}</strong></span>`
         );
         badges.push(
-          `<span class="stat-badge">⚔ Сталь: <strong>${(unit.heroAttrSteel ?? 18).toFixed(0)}</strong></span>`
+          `<span class="stat-badge" style="${isSteelHero ? 'border-color:#158f6a;color:#0b6147' : ''}">⚔ Сталь: <strong>${(unit.heroAttrSteel ?? 18).toFixed(0)}</strong></span>`
         );
         badges.push(
-          `<span class="stat-badge">💨 Дух: <strong>${(unit.heroAttrSpirit ?? 16).toFixed(0)}</strong></span>`
+          `<span class="stat-badge" style="${isSpiritHero ? 'border-color:#c88a12;color:#8a5600' : ''}">☀ Дух: <strong>${(unit.heroAttrSpirit ?? 16).toFixed(0)}</strong></span>`
         );
         badges.push(
           `<span class="stat-badge" style="border-color:#2669bd;color:#124a94">Мана: <strong>${Math.floor(unit.heroMana ?? 140)}/${unit.heroMaxMana ?? 140}</strong></span>`
@@ -2041,6 +2350,27 @@ export class HudController {
         badges.push(
           `<span class="stat-badge">Опыт: <strong>${Math.floor(unit.heroXp ?? 0)}/${unit.heroXpNext ?? 120}</strong></span>`
         );
+      }
+      if ((unit.flyingTimer ?? 0) > 0 || unit.kind === 'kansai_dragon') {
+        badges.push(`<span class="stat-badge" style="border-color:#158f6a;color:#0b6147">🐉 Полёт над преградами</span>`);
+      }
+      if ((unit.shiroDismountedTimer ?? 0) > 0) {
+        badges.push(`<span class="stat-badge" style="border-color:#d47812;color:#994400">🏹 Пеший (${Math.ceil(unit.shiroDismountedTimer ?? 0)}с)</span>`);
+      }
+      if ((unit.invulnerableTimer ?? 0) > 0) {
+        badges.push(`<span class="stat-badge" style="border-color:#d49a12;color:#8a5a00">☀ Неуязвим</span>`);
+      }
+      if ((unit.solarBuffTimer ?? 0) > 0) {
+        badges.push(`<span class="stat-badge" style="border-color:#d47812;color:#994400">☀ +40% Солнце</span>`);
+      }
+      if ((unit.regenOrbTimer ?? 0) > 0) {
+        badges.push(`<span class="stat-badge" style="border-color:#269960;color:#14663c">✨ Регенерация</span>`);
+      }
+      if ((unit.curseTimer ?? 0) > 0) {
+        badges.push(`<span class="stat-badge" style="border-color:#7a2cc9;color:#521494">🌑 Проклятие -38%</span>`);
+      }
+      if (unit.isDemonCopy) {
+        badges.push(`<span class="stat-badge" style="border-color:#c92414;color:#9e1006">🔥 Аура огня · Иммунитет</span>`);
       }
       badges.push(`<span class="stat-badge">Атака: <strong>${attackTotal}</strong></span>`);
       badges.push(
@@ -2103,6 +2433,7 @@ export class HudController {
   }
 
   private renderSingleBuilding(b: BuildingEntity, player: PlayerState, techSig: string): void {
+    this.selectionSingle.classList.remove('is-hero');
     const stats = BUILDINGS[b.kind];
     this.setImgWithFallback(
       this.selPortraitImg,
@@ -2166,7 +2497,7 @@ export class HudController {
       return;
     }
 
-    if (b.team === 0 && b.queue.length > 0) {
+    if (b.team === this.localTeam && b.queue.length > 0) {
       this.selExtraRow.textContent = '';
       this.selQueueWrap.hidden = false;
       this.renderProductionQueue(b);
@@ -2231,11 +2562,11 @@ export class HudController {
         : `Выбрано построек: ${buildings.length}`;
     this.multiSub.textContent = 'Клик — выбрать одного';
 
-    const items: Array<{ id: number; name: string; iconPath: string; hp: number; maxHp: number }> =
+    const items: Array<{ id: number; name: string; iconPath: string; hp: number; maxHp: number; isHero?: boolean }> =
       [];
     for (const u of units) {
       const s = UNITS[u.kind];
-      items.push({ id: u.id, name: s.name, iconPath: s.iconPath, hp: u.hp, maxHp: u.maxHp });
+      items.push({ id: u.id, name: s.name, iconPath: s.iconPath, hp: u.hp, maxHp: u.maxHp, isHero: Boolean(s.isAltarHero) });
     }
     for (const b of buildings) {
       const s = BUILDINGS[b.kind];
@@ -2250,7 +2581,7 @@ export class HudController {
       for (const it of items) {
         const card = document.createElement('button');
         card.type = 'button';
-        card.className = 'multi-card';
+        card.className = it.isHero ? 'multi-card is-hero' : 'multi-card';
         card.dataset['entityId'] = `${it.id}`;
         card.title = it.name;
 
@@ -2299,9 +2630,9 @@ export class HudController {
     player: PlayerState,
     activeBuildKind: BuildingKind | null
   ): void {
-    const selectedPlayerUnits = snapshot.units.filter((u) => u.selected && u.hp > 0 && u.team === 0);
+    const selectedPlayerUnits = snapshot.units.filter((u) => u.selected && u.hp > 0 && u.team === this.localTeam);
     const selectedPlayerBuildings = snapshot.buildings.filter(
-      (b) => b.selected && b.hp > 0 && b.team === 0
+      (b) => b.selected && b.hp > 0 && b.team === this.localTeam
     );
 
     const bannerSig = activeBuildKind ?? '';
@@ -2309,7 +2640,10 @@ export class HudController {
       this.lastBuildBannerSig = bannerSig;
       if (activeBuildKind !== null) {
         this.cmdBuildBanner.hidden = false;
-        this.cmdBuildBanner.textContent = `Строим: ${BUILDINGS[activeBuildKind].name} (ПКМ/Esc — отмена)`;
+        this.cmdBuildBanner.textContent =
+          activeBuildKind === 'wall'
+            ? 'Стена: тяните линию · Q / E — поворот · ПКМ/Esc — отмена'
+            : `Строим: ${BUILDINGS[activeBuildKind].name} (ПКМ/Esc — отмена)`;
       } else {
         this.cmdBuildBanner.hidden = true;
       }
@@ -2419,25 +2753,45 @@ export class HudController {
     const currentStance = first?.stance;
     const currentFormation = first?.formation;
 
-    // Dota 2-style Hero Ability Deck when selecting an Altar Hero (e.g. Demon Onijutsu)!
+    // Dota 2-style Hero Ability Deck when selecting an Altar Hero (Demon Onijutsu & Dzumamoto)!
     if (units.length === 1 && first && UNITS[first.kind].isAltarHero) {
-      const lvl = first.heroLevel ?? 1;
       const mana = Math.floor(first.heroMana ?? 0);
-      const cds = first.heroSkillCooldowns ?? [0, 0, 0];
-      for (const sk of HERO_ONIJUTSU_SKILLS) {
+      const cds = first.heroSkillCooldowns ?? [0, 0, 0, 0];
+      const heroSkills = getHeroSkills(first.kind);
+      const isSunHero = first.kind === 'hero_dzumamoto';
+      const isDragonHero = first.kind === 'hero_shiro';
+      for (const sk of heroSkills) {
         const cdRem = Math.ceil(cds[sk.slot] ?? 0);
         const onCd = cdRem > 0;
-        const lowMana = mana < sk.manaCost;
+        const lowMana = sk.manaCost > 0 && mana < sk.manaCost;
+        const manaDesc = sk.manaCost > 0 ? `Мана: ${sk.manaCost}` : 'Без затрат маны';
         slots[sk.slot] = {
-          key: `hero_sk:${first.id}:${sk.slot}:${cdRem}:${lowMana ? 1 : 0}`,
+          key: `hero_sk:${first.id}:${first.kind}:${sk.slot}:${cdRem}:${lowMana ? 1 : 0}`,
           title: `${sk.name} [${sk.hotkey}]`,
-          desc: `${sk.desc} · Мана: ${sk.manaCost} · Перезарядка: ${sk.cooldown}с.`,
+          desc: `${sk.desc} · ${manaDesc} · Перезарядка: ${sk.cooldown}с.`,
           hotkey: sk.hotkey,
           iconPath: sk.iconPath,
-          glyph: '🔥',
+          glyph: sk.isUltimate
+            ? isSunHero
+              ? '☀'
+              : isDragonHero
+                ? '🐉'
+                : '👹'
+            : isSunHero
+              ? '✨'
+              : isDragonHero
+                ? '🏹'
+                : '🔥',
           shortLabel: onCd ? `${cdRem}с` : sk.shortLabel,
-          statsText: `Мана: ${sk.manaCost} · Перезарядка: ${sk.cooldown}с`,
-          bannerText: onCd ? `${cdRem}с` : `${sk.manaCost}МП`,
+          statsText: `${sk.isUltimate ? 'УЛЬТИМЕЙТ · ' : ''}${manaDesc} · Перезарядка: ${sk.cooldown}с`,
+          bannerText: onCd
+            ? `${cdRem}с`
+            : sk.isUltimate
+              ? `УЛЬТ ${sk.manaCost}`
+              : sk.manaCost === 0
+                ? `КД ${sk.cooldown}с`
+                : `${sk.manaCost}МП`,
+          isHeroFrame: Boolean(sk.isUltimate),
           disabled: onCd || lowMana,
           reqText: onCd
             ? `Перезарядка: ${cdRem}с`
@@ -2449,18 +2803,6 @@ export class HudController {
           },
         };
       }
-      slots[3] = {
-        key: `hero_ab_ult:${first.kind}:${lvl}`,
-        title: 'Ультимейт · Инферно [4] (скоро)',
-        desc: 'Слот ультимативной способности Героя (открывается на 6-м уровне). Зарезервирован для будущей способности.',
-        hotkey: '4',
-        glyph: '👹',
-        shortLabel: 'Ульт',
-        disabled: true,
-        locked: lvl < 6,
-        reqText: lvl < 6 ? 'Откроется на 6 уровне Героя' : 'Слот зарезервирован',
-        onTrigger: () => {},
-      };
       slots[4] = {
         key: 'attack_move',
         title: 'Атака в движении',
@@ -2499,7 +2841,7 @@ export class HudController {
         active: currentStance === 'stand_ground',
         onTrigger: () => this.callbacks.onSetStance('stand_ground'),
       };
-      return `Герой · ${UNITS[first.kind].name} (Ур. ${lvl})`;
+      return `Герой · ${UNITS[first.kind].name} (Ур. ${first.heroLevel ?? 1})`;
     }
 
     // Shinobi & Iga Jonin Shadow Stealth Invisibility active skill [1]!
@@ -2678,6 +3020,18 @@ export class HudController {
             bld.queue.some((q) => q.kind === 'unit' && UNITS[q.id as UnitKind]?.isAltarHero)
         ));
 
+    const daimyoCount =
+      snap !== null
+        ? snap.units.filter((u) => u.team === player.team && u.hp > 0 && u.kind === 'daimyo').length +
+          snap.buildings.reduce(
+            (sum, bld) =>
+              bld.team === player.team && bld.hp > 0
+                ? sum + bld.queue.filter((q) => q.kind === 'unit' && q.id === 'daimyo').length
+                : sum,
+            0
+          )
+        : 0;
+
     for (const unitKind of bStats.trainableUnits) {
       if (cursor >= 12) break;
       const uStats = UNITS[unitKind];
@@ -2687,6 +3041,7 @@ export class HudController {
       const resOk = isTraining || this.canAfford(player.resources, effCost);
       const popOk = player.population + uStats.popCost <= player.popCap;
       const heroBlocked = Boolean(uStats.isAltarHero && hasAltarHero);
+      const daimyoBlocked = unitKind === 'daimyo' && daimyoCount >= 3;
 
       let queueCount = 0;
       let activeProgress = 0;
@@ -2722,19 +3077,29 @@ export class HudController {
         desc: uStats.description,
         hotkey: HOTKEYS[cursor] ?? '',
         iconPath: uStats.iconPath,
-        glyph: uStats.isAltarHero ? '👹' : '⛩',
-        shortLabel: uStats.name,
+        glyph:
+          uStats.kind === 'hero_dzumamoto'
+            ? '☀'
+            : uStats.kind === 'hero_shiro'
+              ? '🐉'
+              : uStats.isAltarHero
+                ? '👹'
+                : '⛩',
+        shortLabel: unitKind === 'daimyo' ? `Даймё ${daimyoCount}/3` : uStats.name,
         costs: effCost,
         reqText: heroBlocked
           ? 'Герой уже призван (макс. 1 на клан)'
-          : !ageOk
-            ? `Требуется: ${AGE_INFO[uStats.ageReq].roman} ${AGE_INFO[uStats.ageReq].name}`
-            : !popOk
-              ? 'Недостаточно жилья (постройте Дом минка)'
-              : undefined,
+          : daimyoBlocked
+            ? 'Достигнут лимит Даймё (макс. 3 на клан)'
+            : !ageOk
+              ? `Требуется: ${AGE_INFO[uStats.ageReq].roman} ${AGE_INFO[uStats.ageReq].name}`
+              : !popOk
+                ? 'Недостаточно жилья (постройте Дом минка)'
+                : undefined,
         statsText: `HP ${uStats.hp} · Атака ${uStats.attack} · Броня ${uStats.meleeArmor}/${uStats.pierceArmor}${bonusSummary ? ` · ${bonusSummary}` : ''}`,
-        disabled: heroBlocked || !ageOk || !resOk || !popOk,
-        locked: heroBlocked || !ageOk,
+        disabled: heroBlocked || daimyoBlocked || !ageOk || !resOk || !popOk,
+        locked: heroBlocked || daimyoBlocked || !ageOk,
+        isHeroFrame: Boolean(uStats.isAltarHero),
         queueCount: queueCount > 0 ? queueCount : undefined,
         progress: activeProgress,
         onTrigger: () => this.callbacks.onTrainUnit(b.id, unitKind),
@@ -2884,6 +3249,7 @@ export class HudController {
       btn.classList.toggle('is-disabled', Boolean(slot.disabled));
       btn.classList.toggle('is-locked', Boolean(slot.locked));
       btn.classList.toggle('is-active', Boolean(slot.active));
+      btn.classList.toggle('is-hero', Boolean(slot.isHeroFrame));
 
       if (hotkeyEl) {
         hotkeyEl.hidden = false;
@@ -2970,7 +3336,7 @@ export class HudController {
   }
 
   private fillTooltip(slot: CommandSlot): boolean {
-    const player = this.lastSnapshot?.players[0];
+    const player = this.lastSnapshot?.players[this.localTeam] ?? this.lastSnapshot?.players[0];
     const res = player?.resources;
     const spirit = Math.floor(player?.spirit ?? 0);
     const order: ResourceKind[] = ['wood', 'food', 'gold', 'stone'];
@@ -3211,5 +3577,346 @@ export class HudController {
     const mins = Math.floor(s / 60);
     const secs = s % 60;
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  // ==================== STORY QUESTS & SUNMO PEACE UI ====================
+  private initQuestUi(): void {
+    this.questTrackerToggle?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      const collapsed = this.questTracker?.classList.toggle('is-collapsed') ?? false;
+      if (this.questTrackerArrow) {
+        this.questTrackerArrow.textContent = collapsed ? '▸' : '▾';
+      }
+    });
+
+    this.btnQuestDialogFocus?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      if (this.currentDialogTargetPos) {
+        this.callbacks.onMinimapJump(this.currentDialogTargetPos.x, this.currentDialogTargetPos.z);
+      }
+      if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
+      this.callbacks.onDismissQuestDialog?.();
+    });
+
+    this.btnQuestDialogOk?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      if (this.questDialogOverlay) this.questDialogOverlay.hidden = true;
+      this.callbacks.onDismissQuestDialog?.();
+    });
+  }
+
+  private updateSunmoPeaceBanner(snapshot: SimSnapshot): void {
+    if (!this.sunmoPeaceBanner || !this.sunmoPeaceText) return;
+    const rem = Math.ceil(Math.max(0, snapshot.sunmoPeaceTimer ?? 0));
+    if (rem > 0) {
+      this.sunmoPeaceBanner.hidden = false;
+      this.sunmoPeaceText.textContent = `ДАР БОГИНИ СУНЬМО · Всеобщее перемирие: ${rem}с (разрешена только охота на зверей)`;
+    } else {
+      this.sunmoPeaceBanner.hidden = true;
+    }
+  }
+
+  private updateQuestTracker(snapshot: SimSnapshot): void {
+    if (!this.questTrackerList || !this.questTracker) return;
+    const sq = snapshot.samuraiQuest;
+    const eq = snapshot.edoiaQuest;
+    if (!sq && !eq) return;
+
+    const sig = `${sq?.phase ?? ''}|${sq?.banditsAlive ?? 0}|${eq?.phase ?? ''}|${eq?.shumonRemaining ?? 0}|${Math.floor(snapshot.elapsedSeconds / 60)}`;
+    if (sig === this.lastQuestTrackerSig) return;
+    this.lastQuestTrackerSig = sig;
+
+    this.questTrackerList.innerHTML = '';
+
+    if (sq) {
+      let status = 'Новый';
+      let desc = 'Подойдите к самураю возле его дома на краю долины.';
+      let focusPos = sq.housePos;
+      let cls = 'quest-item';
+
+      if (sq.phase === 'active') {
+        status = `Бандиты: ${sq.banditsAlive}`;
+        desc = 'Уничтожьте лагерь бандитов и освободите связанную жену самурая.';
+        focusPos = sq.campPos;
+      } else if (sq.phase === 'rescued') {
+        status = 'Сопроводить';
+        desc = 'Сопроводите освобождённую жену к дому самурая — берегите её!';
+        focusPos = sq.housePos;
+      } else if (sq.phase === 'completed') {
+        status = 'Выполнено ✓';
+        desc = 'Семья воссоединилась и уехала на белом коне за пределы долины!';
+        cls += ' is-done';
+      } else if (sq.phase === 'wife_dead') {
+        status = 'Жена погибла';
+        desc = 'Вернитесь к самураю... но будьте готовы к его гневу!';
+        focusPos = sq.housePos;
+        cls += ' is-failed';
+      } else if (sq.phase === 'hostile' || sq.phase === 'failed') {
+        status = 'Провалено ✕';
+        desc = 'Жена погибла — обезумевший самурай напал на ваши войска!';
+        cls += ' is-failed';
+      }
+
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = cls;
+      item.innerHTML = `<div class="quest-item-head"><span>⚔ Пленница Ронина</span><span class="quest-item-status">${status}</span></div><div class="quest-item-desc">${desc}</div>`;
+      item.addEventListener('click', () => {
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        this.callbacks.onMinimapJump(focusPos.x, focusPos.z);
+      });
+      this.questTrackerList.appendChild(item);
+    }
+
+    if (eq) {
+      let status = 'Новый';
+      let desc = 'Посетите мирный город племени Эдуя под щитом богини Суньмо.';
+      let focusPos = eq.edoiaCenter;
+      let cls = 'quest-item';
+
+      if (eq.phase === 'active') {
+        status = `Шумоны: ${eq.shumonRemaining}`;
+        desc = 'Разгромите деревню кочевников-Шумонов (осторожно: бонус по коннице!).';
+        focusPos = eq.shumonCenter;
+      } else if (eq.phase === 'ready_turnin') {
+        status = 'За наградой ?';
+        desc = 'Шумоны повержены! Вернитесь к городу Эдуя за Даром Суньмо.';
+        focusPos = eq.edoiaCenter;
+      } else if (eq.phase === 'completed') {
+        status = 'Дар Суньмо ✓';
+        desc = 'Способность «Дар Суньмо» [P] открыта (30с мира, раз в 3 мин).';
+        cls += ' is-done';
+      }
+
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = cls;
+      item.innerHTML = `<div class="quest-item-head"><span>🛡 Эдуя и Шумоны</span><span class="quest-item-status">${status}</span></div><div class="quest-item-desc">${desc}</div>`;
+      item.addEventListener('click', () => {
+        this.sound?.unlock();
+        this.sound?.playUiClick();
+        this.callbacks.onMinimapJump(focusPos.x, focusPos.z);
+      });
+      this.questTrackerList.appendChild(item);
+    }
+  }
+
+  private updateQuestDialog(snapshot: SimSnapshot): void {
+    const dlg: QuestDialogPrompt | null = snapshot.activeDialog ?? null;
+    if (!this.questDialogOverlay) return;
+    if (!dlg) {
+      if (this.lastDialogId !== null) {
+        this.lastDialogId = null;
+        this.questDialogOverlay.hidden = true;
+      }
+      return;
+    }
+    if (dlg.id === this.lastDialogId) return;
+    this.lastDialogId = dlg.id;
+    this.currentDialogTargetPos = dlg.targetPos ?? null;
+
+    if (this.questDialogBadge) {
+      this.questDialogBadge.textContent = dlg.questKind === 'edoia' || dlg.questKind === 'sunmo' ? '孫' : '侍';
+    }
+    if (this.questDialogSpeaker) this.questDialogSpeaker.textContent = dlg.speaker;
+    if (this.questDialogTitle) this.questDialogTitle.textContent = dlg.title;
+    if (this.questDialogBody) this.questDialogBody.textContent = dlg.text;
+    if (this.btnQuestDialogFocus) {
+      this.btnQuestDialogFocus.hidden = !dlg.targetPos;
+    }
+    this.questDialogOverlay.hidden = false;
+  }
+
+  // ==================== MULTIPLAYER HOST-ON-PC & LOBBY UI ====================
+  private initMultiplayerUi(): void {
+    const tabHost = document.getElementById('mp-tab-host');
+    const tabJoin = document.getElementById('mp-tab-join');
+    const hostPane = document.getElementById('mp-host-pane');
+    const joinPane = document.getElementById('mp-join-pane');
+
+    const switchTab = (mode: 'host' | 'join') => {
+      tabHost?.classList.toggle('is-active', mode === 'host');
+      tabJoin?.classList.toggle('is-active', mode === 'join');
+      if (hostPane) hostPane.hidden = mode !== 'host';
+      if (joinPane) joinPane.hidden = mode !== 'join';
+    };
+
+    tabHost?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      switchTab('host');
+    });
+    tabJoin?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      switchTab('join');
+    });
+
+    const hostNameInput = document.getElementById('mp-host-name') as HTMLInputElement | null;
+    const hostPortInput = document.getElementById('mp-host-port') as HTMLInputElement | null;
+    const mpPlayerCountSel = document.getElementById('mp-player-count') as HTMLSelectElement | null;
+    const mpStartAgeSel = document.getElementById('mp-start-age') as HTMLSelectElement | null;
+    const joinNameInput = document.getElementById('mp-join-name') as HTMLInputElement | null;
+    const joinAddrInput = document.getElementById('mp-join-addr') as HTMLInputElement | null;
+
+    document.getElementById('btn-mp-start-host')?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      const name = (hostNameInput?.value.trim() || 'Сёгун-Хост').slice(0, 20);
+      const port = Math.max(1024, Math.min(65535, Number(hostPortInput?.value) || 7777));
+      const pCount = Math.max(2, Math.min(5, Number(mpPlayerCountSel?.value) || 2)) as PlayerCount;
+      const startAge = Math.max(1, Math.min(4, Number(mpStartAgeSel?.value) || 1)) as Age;
+      this.callbacks.onMpHostStart?.(name, port, pCount, startAge);
+    });
+
+    document.getElementById('btn-mp-stop-host')?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      this.callbacks.onMpHostStop?.();
+    });
+
+    document.getElementById('btn-mp-copy-addr')?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      const addr = document.getElementById('mp-host-address-val')?.textContent?.trim() ?? '';
+      if (addr && navigator.clipboard) {
+        void navigator.clipboard.writeText(addr).catch(() => {});
+        this.setMpStatus(`Адрес ${addr} скопирован в буфер обмена!`, 'ok');
+      }
+    });
+
+    mpPlayerCountSel?.addEventListener('change', () => {
+      const pCount = Math.max(2, Math.min(5, Number(mpPlayerCountSel.value) || 2)) as PlayerCount;
+      const startAge = Math.max(1, Math.min(4, Number(mpStartAgeSel?.value) || 1)) as Age;
+      this.callbacks.onMpChangeConfig?.(pCount, startAge);
+    });
+    mpStartAgeSel?.addEventListener('change', () => {
+      const pCount = Math.max(2, Math.min(5, Number(mpPlayerCountSel?.value) || 2)) as PlayerCount;
+      const startAge = Math.max(1, Math.min(4, Number(mpStartAgeSel.value) || 1)) as Age;
+      this.callbacks.onMpChangeConfig?.(pCount, startAge);
+    });
+
+    document.getElementById('btn-mp-connect')?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      const name = (joinNameInput?.value.trim() || 'Самурай').slice(0, 20);
+      const addr = (joinAddrInput?.value.trim() || '127.0.0.1:7777');
+      this.callbacks.onMpJoin?.(name, addr);
+    });
+
+    document.getElementById('btn-mp-disconnect')?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      this.callbacks.onMpLeave?.();
+    });
+
+    const chatInput = document.getElementById('mp-chat-input') as HTMLInputElement | null;
+    const sendChat = () => {
+      const text = chatInput?.value.trim() ?? '';
+      if (!text) return;
+      if (chatInput) chatInput.value = '';
+      this.callbacks.onMpSendChat?.(text);
+    };
+    document.getElementById('btn-mp-chat-send')?.addEventListener('click', sendChat);
+    chatInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') sendChat();
+    });
+
+    document.getElementById('btn-mp-launch')?.addEventListener('click', () => {
+      this.sound?.unlock();
+      this.sound?.playUiClick();
+      this.callbacks.onMpLaunchMatch?.();
+    });
+
+    document.getElementById('btn-mp-back')?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      this.callbacks.onMpLeave?.();
+      this.callbacks.onReturnToMainMenu();
+    });
+  }
+
+  public setMpStatus(message: string, tone: 'neutral' | 'ok' | 'err' = 'neutral'): void {
+    const el = document.getElementById('mp-status-bar');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.toggle('is-ok', tone === 'ok');
+    el.classList.toggle('is-err', tone === 'err');
+  }
+
+  public appendMpChat(sender: string, text: string): void {
+    const log = document.getElementById('mp-chat-log');
+    if (!log) return;
+    const line = document.createElement('div');
+    line.innerHTML = `<strong>${sender.replace(/</g, '&lt;')}:</strong> ${text.replace(/</g, '&lt;')}`;
+    log.appendChild(line);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  public updateMultiplayerLobby(view: MpLobbyView): void {
+    const btnStartHost = document.getElementById('btn-mp-start-host') as HTMLButtonElement | null;
+    const btnStopHost = document.getElementById('btn-mp-stop-host') as HTMLButtonElement | null;
+    const addrBox = document.getElementById('mp-host-address-box');
+    const addrVal = document.getElementById('mp-host-address-val');
+    const browserHint = document.getElementById('mp-host-browser-hint');
+    const btnConnect = document.getElementById('btn-mp-connect') as HTMLButtonElement | null;
+    const btnDisconnect = document.getElementById('btn-mp-disconnect') as HTMLButtonElement | null;
+    const btnLaunch = document.getElementById('btn-mp-launch') as HTMLButtonElement | null;
+    const slotsEl = document.getElementById('mp-slots-list');
+
+    const isHost = view.role === 'host';
+    const isClient = view.role === 'client';
+
+    if (btnStartHost) btnStartHost.hidden = isHost;
+    if (btnStopHost) btnStopHost.hidden = !isHost;
+    if (addrBox) addrBox.hidden = !isHost || !view.hostAddress;
+    if (addrVal && view.hostAddress) addrVal.textContent = view.hostAddress;
+    if (browserHint && view.browserUrl) {
+      browserHint.textContent = `Или откройте в браузере другого ПК: ${view.browserUrl}`;
+    }
+
+    if (btnConnect) btnConnect.hidden = isClient;
+    if (btnDisconnect) btnDisconnect.hidden = !isClient;
+    if (btnLaunch) {
+      btnLaunch.disabled = !view.canLaunch;
+      btnLaunch.textContent = isClient ? '⏳ Ожидание старта от хоста...' : '⚔ Начать сетевую битву! · 出陣';
+    }
+
+    if (!slotsEl) return;
+    slotsEl.innerHTML = '';
+    for (let i = 0; i < view.playerCount; i++) {
+      const slot = view.slots[i];
+      if (!slot) continue;
+      const col = TEAM_COLORS[slot.team] ?? TEAM_COLORS[0];
+      const row = document.createElement('div');
+      row.className = `mp-slot-row${slot.team === view.myTeam && view.role !== 'idle' ? ' is-me' : ''}`;
+
+      const swatch = document.createElement('div');
+      swatch.className = 'mp-slot-swatch';
+      swatch.style.background = col.primary;
+      swatch.textContent = `${slot.team + 1}`;
+
+      const info = document.createElement('div');
+      const roleLabel = slot.isHost ? 'Хост (ПК)' : slot.isHuman ? 'Игрок (сеть)' : 'ИИ Сёгуната';
+      info.innerHTML = `<div class="mp-slot-name">${slot.name.replace(/</g, '&lt;')}</div><div class="mp-slot-role">${roleLabel} · ${col.label}</div>`;
+
+      const civSel = document.createElement('select');
+      civSel.className = 'mp-slot-civ';
+      for (const c of CIV_LIST) {
+        const opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = `${c.name.replace('Клан ', '')} ${c.kanji}`;
+        if (c.id === slot.civ) opt.selected = true;
+        civSel.appendChild(opt);
+      }
+      const canEdit =
+        (isHost && (slot.team === view.myTeam || !slot.isHuman)) ||
+        (isClient && slot.team === view.myTeam);
+      civSel.disabled = !canEdit;
+      civSel.addEventListener('change', () => {
+        this.callbacks.onMpSelectCiv?.(slot.team, civSel.value as CivId);
+      });
+
+      row.append(swatch, info, civSel);
+      slotsEl.appendChild(row);
+    }
   }
 }

@@ -214,7 +214,7 @@ export class AssetManager {
       url = `./assets/${path}`;
     }
     if (url.toLowerCase().endsWith('.glb') && !url.includes('?')) {
-      return `${url}?v=okami5`;
+      return `${url}?v=okami7`;
     }
     return url;
   }
@@ -1246,6 +1246,9 @@ export class AssetManager {
         path.includes('era') ||
         path.includes('yokai_') ||
         path.includes('hero_onijutsu') ||
+        path.includes('hero_dzumamoto') ||
+        path.includes('hero_shiro') ||
+        path.includes('terracotta_warrior') ||
         path.includes('hero_altar')
       ) {
         continue;

@@ -10,20 +10,26 @@ import type {
   BuildingKind,
   CivId,
   DamageType,
+  EdoiaQuestState,
   FormationKind,
   GameConfig,
   GameMode,
   LavaFissureEntity,
   MythGuardianKind,
+  PlayableTeamId,
+  PlayerCount,
   PlayerState,
   ProjectileEntity,
   ProjectileKind,
+  QuestDialogPrompt,
   ResourceKind,
   ResourceNode,
   Resources,
+  SamuraiQuestState,
   SimEvent,
   SimEventType,
   SimSnapshot,
+  SolarSunEntity,
   TeamId,
   TechId,
   TreasureEntity,
@@ -32,6 +38,12 @@ import type {
   UnitKind,
   UnitStance,
   Vec2,
+} from '../data/types.ts';
+import {
+  isPlayableTeam,
+  NEUTRAL_TEAM_EDOIA,
+  NEUTRAL_TEAM_QUEST,
+  NEUTRAL_TEAM_SHUMON,
 } from '../data/types.ts';
 import { UNITS } from '../data/units.ts';
 import { getAIDifficultyEcoMultiplier, StrategicAI } from './ai.ts';
@@ -46,13 +58,14 @@ const DEATH_DESPAWN_SECONDS = 3.5;
 const TREE_FALL_SECONDS = 1.85;
 
 export interface HeroSkillMeta {
-  slot: 0 | 1 | 2;
+  slot: 0 | 1 | 2 | 3;
   hotkey: string;
   name: string;
   shortLabel: string;
   iconPath: string;
   manaCost: number;
   cooldown: number;
+  isUltimate?: boolean;
   desc: string;
 }
 
@@ -63,7 +76,7 @@ export const HERO_ONIJUTSU_SKILLS: readonly HeroSkillMeta[] = [
     name: 'Огненный Разлом · 裂焔',
     shortLabel: 'Разлом',
     iconPath: 'icons/skill_lava_fissure.png',
-    manaCost: 55,
+    manaCost: 50,
     cooldown: 14,
     desc: 'Ударяет булавой по земле и раскалывает почву пылающей трещиной с лавой (12.5м, 5.5с). Лава стремительно сжигает вражеские отряды и поджигает их.',
   },
@@ -73,9 +86,9 @@ export const HERO_ONIJUTSU_SKILLS: readonly HeroSkillMeta[] = [
     name: 'Орда Терракоты · 陶軍',
     shortLabel: 'Терракота',
     iconPath: 'icons/skill_terracotta_horde.png',
-    manaCost: 85,
+    manaCost: 80,
     cooldown: 28,
-    desc: 'Поднимает из-под земли строй из 10 терракотовых воинов (на 28с, без лимита населения). Они не слишком сильны поодиночке, но способны перевернуть исход битвы.',
+    desc: 'Ударяет по земле — из трещин восстают 10 терракотовых статуй. У статуй по очереди вспыхивают золотые глаза, и они оживают в бою (32с, без лимита населения).',
   },
   {
     slot: 2,
@@ -83,11 +96,116 @@ export const HERO_ONIJUTSU_SKILLS: readonly HeroSkillMeta[] = [
     name: 'Пожирание · 喰魂',
     shortLabel: 'Пожирание',
     iconPath: 'icons/skill_devour.png',
-    manaCost: 45,
-    cooldown: 16,
-    desc: 'Мгновенно пожирает любого вражеского воина (кроме командиров Даймё и Героев), восстанавливая Демону Онидзюцу здоровье и даруя дополнительный опыт.',
+    manaCost: 0,
+    cooldown: 20,
+    desc: 'Без затрат маны (КД 20с): хватает любого вражеского воина (кроме командиров Даймё и Героев) и отправляет его прямо в пасть, восстанавливая здоровье. У конницы хватает всадника, а лошадь в панике убегает!',
+  },
+  {
+    slot: 3,
+    hotkey: '4',
+    name: 'УЛЬТ: Демонический Легион · 魔軍',
+    shortLabel: 'Легион',
+    iconPath: 'icons/skill_demon_legion.png',
+    manaCost: 105,
+    cooldown: 42,
+    isUltimate: true,
+    desc: 'Воскрешает 10 случайных павших юнитов (как вражеских, так и союзных) в виде красных рогатых демонических копий с аурой огня и полным иммунитетом к огню (32с).',
   },
 ] as const;
+
+export const HERO_DZUMAMOTO_SKILLS: readonly HeroSkillMeta[] = [
+  {
+    slot: 0,
+    hotkey: '1',
+    name: 'Сферы Гармонии · 光球',
+    shortLabel: 'Сферы',
+    iconPath: 'icons/skill_solar_orbs.png',
+    manaCost: 45,
+    cooldown: 13,
+    desc: 'Массово навешивает сияющие золотые сферы регенерации на всех союзников вокруг (14м, 10с): мгновенно лечит +22 HP и непрерывно восстанавливает +11 HP/сек.',
+  },
+  {
+    slot: 1,
+    hotkey: '2',
+    name: 'Солнечная Неуязвимость · 天盾',
+    shortLabel: 'Щит 5с',
+    iconPath: 'icons/skill_solar_aegis.png',
+    manaCost: 75,
+    cooldown: 26,
+    desc: 'Окружает Дзумамото сияющим полем Солнца (11.5м), даруя герою и всем союзникам в радиусе ПОЛНУЮ неуязвимость ко всему урону на 5 секунд.',
+  },
+  {
+    slot: 2,
+    hotkey: '3',
+    name: 'Проклятие Затмения · 日蝕',
+    shortLabel: 'Затмение',
+    iconPath: 'icons/skill_eclipse_curse.png',
+    manaCost: 50,
+    cooldown: 15,
+    desc: 'Проклинает отряды противников в области (9.5м, 8с): враги под мраком затмения наносят на 38% меньше урона и замедляются на 45%.',
+  },
+  {
+    slot: 3,
+    hotkey: '4',
+    name: 'УЛЬТ: Призыв Солнца · 天照',
+    shortLabel: 'Солнце',
+    iconPath: 'icons/skill_solar_zenith.png',
+    manaCost: 105,
+    cooldown: 45,
+    isUltimate: true,
+    desc: 'Из вихря частиц света над головой Дзумамото рождается реалистичное Солнце: испепеляет 10 случайных врагов (кроме командиров и героев) и даёт союзникам +40% скорости атаки и +40% урона на 8с!',
+  },
+] as const;
+
+export const HERO_SHIRO_SKILLS: readonly HeroSkillMeta[] = [
+  {
+    slot: 0,
+    hotkey: '1',
+    name: 'Небесный Взлёт · 昇龍',
+    shortLabel: 'Взлёт',
+    iconPath: 'icons/skill_dragon_flight.png',
+    manaCost: 40,
+    cooldown: 16,
+    desc: 'Дракон Кансай взмывает в небо на 6.5с: +42% скорости передвижения и свободный полёт над любыми преградами (реками, скалами, лесами, стенами и зданиями).',
+  },
+  {
+    slot: 1,
+    hotkey: '2',
+    name: 'Пламя Кансая · 龍炎球',
+    shortLabel: 'Файрбол',
+    iconPath: 'icons/skill_dragon_fireball.png',
+    manaCost: 55,
+    cooldown: 14,
+    desc: 'Кансай плюётся направленным огненным шаром (дальность 17м), который взрывается по области (3.5м) и поджигает всех врагов в зоне поражения.',
+  },
+  {
+    slot: 2,
+    hotkey: '3',
+    name: 'Град Стрел · 矢雨',
+    shortLabel: 'Град стрел',
+    iconPath: 'icons/skill_arrow_hail.png',
+    manaCost: 50,
+    cooldown: 15,
+    desc: 'Широ выпускает в область (4.4м) залп из 5 стрел + по 1 стреле за каждого союзного лучника рядом (до 15м, макс. 15 стрел). Каждая стрела усиливает сплеш-урон!',
+  },
+  {
+    slot: 3,
+    hotkey: '4',
+    name: 'УЛЬТ: Разъединение с Драконом · 龍分離',
+    shortLabel: 'Кансай 12с',
+    iconPath: 'icons/skill_dragon_split.png',
+    manaCost: 100,
+    cooldown: 45,
+    isUltimate: true,
+    desc: 'Дракон Кансай вылетает из-под ног Широ на 12с как самостоятельный летающий юнит: устремляется к врагам и жжёт их сплеш-огнём. Драконом можно управлять отдельно, затем он возвращается к Широ! Если Широ погибнет, Кансай погибнет вместе с ним.',
+  },
+] as const;
+
+export function getHeroSkills(kind: UnitKind): readonly HeroSkillMeta[] {
+  if (kind === 'hero_dzumamoto') return HERO_DZUMAMOTO_SKILLS;
+  if (kind === 'hero_shiro') return HERO_SHIRO_SKILLS;
+  return HERO_ONIJUTSU_SKILLS;
+}
 const BASE_SPIRIT_REGEN = 1.5;
 const SOHEI_SPIRIT_RATE = 0.4;
 const AMATERASU_BLESSING_COOLDOWN = 20.0;
@@ -152,14 +270,17 @@ function lerpAngle(current: number, target: number, t: number): number {
 export class GameSimulation implements SimCommandHost {
   private readonly config: GameConfig;
   private readonly mode: GameMode;
+  private readonly playerCount: PlayerCount;
+  private readonly activeTeams: PlayableTeamId[];
   private readonly map: MapData;
   private readonly nav: NavGrid;
   private readonly fog: FogOfWar;
-  private readonly ai: StrategicAI;
+  private readonly ais: StrategicAI[] = [];
   private readonly rng: () => number;
 
   private aiEnabled: boolean;
   private nextId = 1;
+  private nextDialogId = 1;
   private tick = 0;
   private elapsedSeconds = 0;
   private accumulator = 0;
@@ -167,9 +288,25 @@ export class GameSimulation implements SimCommandHost {
   private gameSpeed = 1.0;
   private winner: TeamId | null = null;
   private navDirty = false;
-  private lastUnderAttackEventTime: Record<TeamId, number> = { 0: -999, 1: -999 };
+  private lastUnderAttackEventTime: Record<TeamId, number> = {
+    0: -999,
+    1: -999,
+    2: -999,
+    3: -999,
+    4: -999,
+    5: -999,
+    6: -999,
+    7: -999,
+  };
   private marketTradesCount: Record<ResourceKind, number> = { wood: 0, food: 0, gold: 0, stone: 0 };
   private amaterasuBlessingTimer = 0;
+  private questAccum = 0;
+  private sunmoPeaceTimer = 0;
+  private sunmoPeaceCasterTeam: TeamId | null = null;
+  private activeDialog: QuestDialogPrompt | null = null;
+  private dialogClearTimer = 0;
+  private samuraiQuest!: SamuraiQuestState;
+  private edoiaQuest!: EdoiaQuestState;
 
   private players: Record<TeamId, PlayerState>;
   private units: UnitEntity[] = [];
@@ -179,12 +316,18 @@ export class GameSimulation implements SimCommandHost {
   private treasures: TreasureEntity[] = [];
   private projectiles: ProjectileEntity[] = [];
   private lavaFissures: LavaFissureEntity[] = [];
+  private solarSuns: SolarSunEntity[] = [];
+  private fallenUnits: Array<{ kind: UnitKind; team: TeamId }> = [];
   private events: SimEvent[] = [];
 
   constructor(partialConfig: Partial<GameConfig> = {}) {
     const mode: GameMode = partialConfig.mode ?? 'skirmish';
     this.mode = mode;
     this.aiEnabled = mode !== 'training';
+
+    const rawCount = partialConfig.playerCount ?? 2;
+    this.playerCount = (rawCount === 3 || rawCount === 4 || rawCount === 5 ? rawCount : 2) as PlayerCount;
+    this.activeTeams = Array.from({ length: this.playerCount }, (_, i) => i as PlayableTeamId);
 
     const resolvedStartingAge = Math.max(1, Math.min(4, partialConfig.startingAge ?? 1)) as Age;
     const resolvedResources = partialConfig.startingResources
@@ -197,6 +340,7 @@ export class GameSimulation implements SimCommandHost {
       ...DEFAULT_CONFIG,
       ...partialConfig,
       mode,
+      playerCount: this.playerCount,
       startingAge: resolvedStartingAge,
       startingResources: resolvedResources,
       populationLimit:
@@ -204,21 +348,52 @@ export class GameSimulation implements SimCommandHost {
       revealMap: partialConfig.revealMap ?? (mode === 'training' ? true : DEFAULT_CONFIG.revealMap),
     };
 
-    this.rng = createMulberry32(this.config.seed ^ 0x9e3779b9);
-    this.map = generateMap(this.config.seed, this.config.playerCiv, this.config.aiCiv);
-    this.nav = new NavGrid(this.map);
-    this.fog = new FogOfWar(this.map, this.config.revealMap);
-    this.ai = new StrategicAI(1, this.config.difficulty);
+    const defaultCivCycle: CivId[] = [
+      this.config.playerCiv,
+      this.config.aiCiv,
+      'tokugawa',
+      'iga',
+      'uesugi',
+    ];
+    const slotCivs: CivId[] = Array.from({ length: 5 }, (_, idx) => this.config.slotCivs?.[idx] ?? defaultCivCycle[idx] ?? 'oda');
+    const humanSet = new Set<TeamId>(this.config.humanTeams && this.config.humanTeams.length > 0 ? this.config.humanTeams : [0]);
 
-    this.players = {
-      0: this.createPlayerState(0, this.config.playerCiv, 'Игрок'),
-      1: this.createPlayerState(1, this.config.aiCiv, 'Сёгунат ИИ'),
-    };
+    this.rng = createMulberry32(this.config.seed ^ 0x9e3779b9);
+    this.map = generateMap(this.config.seed, slotCivs[0], slotCivs[1], this.playerCount);
+    this.nav = new NavGrid(this.map);
+    this.fog = new FogOfWar(this.map, this.config.revealMap, this.config.localTeam ?? 0);
+
+    for (const t of this.activeTeams) {
+      if (!humanSet.has(t)) {
+        this.ais.push(new StrategicAI(t, this.config.difficulty));
+      }
+    }
+
+    const customNames = this.config.playerNames ?? {};
+    const playerRecord = {} as Record<TeamId, PlayerState>;
+    for (let t = 0 as TeamId; t <= 4; t = (t + 1) as TeamId) {
+      const isActive = t < this.playerCount;
+      const defaultName = humanSet.has(t)
+        ? t === 0
+          ? 'Игрок'
+          : `Игрок ${t + 1}`
+        : `Сёгунат ИИ ${t + 1}`;
+      playerRecord[t] = this.createPlayerState(t, slotCivs[t] ?? 'oda', customNames[t] ?? defaultName);
+      if (!isActive) {
+        playerRecord[t].defeated = true;
+      }
+    }
+    playerRecord[NEUTRAL_TEAM_EDOIA] = this.createPlayerState(NEUTRAL_TEAM_EDOIA, 'uesugi', 'Племя Эдуя');
+    playerRecord[NEUTRAL_TEAM_SHUMON] = this.createPlayerState(NEUTRAL_TEAM_SHUMON, 'takeda', 'Кочевники Шумоны');
+    playerRecord[NEUTRAL_TEAM_QUEST] = this.createPlayerState(NEUTRAL_TEAM_QUEST, 'tokugawa', 'Самурай усадьбы');
+    this.players = playerRecord;
 
     this.spawnInitialWorld();
+    this.spawnQuestSettlements();
     this.nav.rebuildObstacles(this.buildings, this.resources);
-    this.recomputePopulation(0);
-    this.recomputePopulation(1);
+    for (const t of this.activeTeams) {
+      this.recomputePopulation(t);
+    }
     this.autoStartVillageLife();
     this.fog.update(0, this.units, this.buildings, true);
   }
@@ -560,20 +735,72 @@ export class GameSimulation implements SimCommandHost {
     return false;
   }
 
+  private countActiveOrQueuedDaimyo(team: TeamId): number {
+    let count = 0;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (u.team === team && u.hp > 0 && u.kind === 'daimyo') count++;
+    }
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (b.team !== team || b.hp <= 0) continue;
+      for (let q = 0; q < b.queue.length; q++) {
+        const item = b.queue[q]!;
+        if (item.kind === 'unit' && item.id === 'daimyo') count++;
+      }
+    }
+    return count;
+  }
+
+  /** When a unit or building is hit from long range (e.g. Ozutsu siege cannon at 24m),
+   *  alert the victim & nearby idle military defenders to immediately counter-charge the attacker! */
+  private triggerLongRangeCounterAggro(victim: UnitEntity, fromX: number, fromZ: number): void {
+    if (victim.hp <= 0 || victim.garrisonedInId !== null) return;
+    if (victim.kind !== 'villager' && victim.stance !== 'stand_ground' && victim.order.kind === 'idle') {
+      this.issueMove([victim.id], fromX, fromZ, true);
+    }
+    this.alertDefendersNearPoint(victim.team, victim.x, victim.z, fromX, fromZ, 12.0);
+  }
+
+  private alertDefendersNearPoint(
+    team: TeamId,
+    centerX: number,
+    centerZ: number,
+    attackerX: number,
+    attackerZ: number,
+    radius: number,
+  ): void {
+    const radSq = radius * radius;
+    const responders: number[] = [];
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (u.team !== team || u.hp <= 0 || u.garrisonedInId !== null) continue;
+      if (u.kind === 'villager' || u.stance === 'stand_ground' || u.order.kind !== 'idle') continue;
+      const dx = u.x - centerX;
+      const dz = u.z - centerZ;
+      if (dx * dx + dz * dz <= radSq) {
+        responders.push(u.id);
+      }
+    }
+    if (responders.length > 0) {
+      this.issueMove(responders, attackerX, attackerZ, true);
+    }
+  }
+
   private applyHeroLevelStats(u: UnitEntity, level: number, refillVitals: boolean): void {
     const clamped = Math.max(1, Math.min(10, level));
     const stats = UNITS[u.kind];
     u.heroLevel = clamped;
     u.heroPrimaryAttr = stats.heroPrimaryAttr ?? 'fire';
-    // Dota 2-style scaling: Fire (primary) +3.4/lvl, Steel +2.2/lvl, Spirit +1.8/lvl
-    u.heroAttrFire = Math.round((24 + (clamped - 1) * 3.4) * 10) / 10;
+    const isSpiritHero = u.heroPrimaryAttr === 'spirit';
+    u.heroAttrFire = Math.round(((isSpiritHero ? 16 : 24) + (clamped - 1) * (isSpiritHero ? 1.8 : 3.4)) * 10) / 10;
     u.heroAttrSteel = Math.round((18 + (clamped - 1) * 2.2) * 10) / 10;
-    u.heroAttrSpirit = Math.round((16 + (clamped - 1) * 1.8) * 10) / 10;
+    u.heroAttrSpirit = Math.round(((isSpiritHero ? 26 : 16) + (clamped - 1) * (isSpiritHero ? 3.6 : 1.8)) * 10) / 10;
     u.heroXpNext = Math.round(120 * Math.pow(1.42, clamped - 1));
     const prevMaxHp = u.maxHp;
-    const nextMaxHp = Math.round(stats.hp + (clamped - 1) * 58);
+    const nextMaxHp = Math.round(stats.hp + (clamped - 1) * (isSpiritHero ? 46 : 58));
     u.maxHp = nextMaxHp;
-    const nextMaxMana = Math.round(140 + (clamped - 1) * 24);
+    const nextMaxMana = Math.round((isSpiritHero ? 165 : 145) + (clamped - 1) * (isSpiritHero ? 28 : 24));
     u.heroMaxMana = nextMaxMana;
     if (refillVitals) {
       u.hp = nextMaxHp;
@@ -671,10 +898,13 @@ export class GameSimulation implements SimCommandHost {
     if (stats.isAltarHero) {
       const savedLvl = player.heroSavedKind === kind ? (player.heroSavedLevel ?? 1) : 1;
       unit.heroXp = player.heroSavedKind === kind ? (player.heroSavedXp ?? 0) : 0;
-      unit.heroSkillCooldowns = [0, 0, 0];
+      unit.heroSkillCooldowns = [0, 0, 0, 0];
       unit.heroCastAnimTimer = 0;
       unit.heroCastAnimState = null;
       unit.devourTargetUnitId = null;
+      if (kind === 'hero_onijutsu') {
+        unit.fireImmune = true;
+      }
       this.applyHeroLevelStats(unit, savedLvl, true);
       player.heroSavedKind = kind;
       player.heroSavedLevel = unit.heroLevel;
@@ -885,8 +1115,11 @@ export class GameSimulation implements SimCommandHost {
   }
 
   public sandboxSpawnUnit(kind: UnitKind, x: number, z: number, team: TeamId = 0): number | null {
-    // Enforce strict max-1 Altar Hero rule per team even in Sandbox!
-    if (UNITS[kind].isAltarHero && this.hasActiveOrQueuedAltarHero(team)) {
+    // In Sandbox/Training mode allow spawning 1 of each distinct Altar Hero so players can test Onijutsu & Dzumamoto side-by-side!
+    if (
+      UNITS[kind].isAltarHero &&
+      this.units.some((u) => u.team === team && u.hp > 0 && u.kind === kind)
+    ) {
       return null;
     }
     const margin = 2.5;
@@ -1094,6 +1327,8 @@ export class GameSimulation implements SimCommandHost {
       paused: this.paused,
       gameSpeed: this.gameSpeed,
       winner: this.winner,
+      playerCount: this.playerCount,
+      activeTeams: this.activeTeams,
       players: this.players,
       units: this.units,
       buildings: this.buildings,
@@ -1102,29 +1337,115 @@ export class GameSimulation implements SimCommandHost {
       treasures: this.treasures,
       projectiles: this.projectiles,
       lavaFissures: this.lavaFissures,
+      solarSuns: this.solarSuns,
+      samuraiQuest: this.samuraiQuest,
+      edoiaQuest: this.edoiaQuest,
+      sunmoPeaceTimer: this.sunmoPeaceTimer,
+      sunmoPeaceCasterTeam: this.sunmoPeaceCasterTeam,
+      activeDialog: this.activeDialog,
       events: this.events,
     };
+  }
+
+  public dismissActiveDialog(): void {
+    this.activeDialog = null;
+    this.dialogClearTimer = 0;
+  }
+
+  public areTeamsHostile(a: TeamId, b: TeamId): boolean {
+    if (a === b) return false;
+    // Edoia Pacifist Tribe (team 5) is ALWAYS protected by the unbreakable Shield of Goddess Sunmo!
+    if (a === NEUTRAL_TEAM_EDOIA || b === NEUTRAL_TEAM_EDOIA) return false;
+    // Quest Samurai & Wife (team 7) are friendly/neutral; only Bandits (team 6) can harm Wife during active rescue!
+    if (a === NEUTRAL_TEAM_QUEST || b === NEUTRAL_TEAM_QUEST) {
+      if (
+        (a === NEUTRAL_TEAM_SHUMON && b === NEUTRAL_TEAM_QUEST) &&
+        (this.samuraiQuest?.phase === 'active' || this.samuraiQuest?.phase === 'rescued')
+      ) {
+        return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /** Gift of Sunmo (unlocked by saving Edoia from Shumon Nomads): 30s Global Ceasefire across the entire map, 3-min CD!
+   *  Hunting wild animals (deer/fox) remains allowed! */
+  public castSunmoGift(team: TeamId): { ok: boolean; reason?: string } {
+    const player = this.players[team];
+    if (!player) return { ok: false, reason: 'Клан не найден' };
+    if (!player.sunmoGiftUnlocked && this.mode !== 'training') {
+      return { ok: false, reason: 'Выполните квест племени Эдуя (уничтожьте Шумонов), чтобы получить Дар Суньмо!' };
+    }
+    if ((player.sunmoGiftCooldown ?? 0) > 0.05) {
+      return { ok: false, reason: `Дар Суньмо перезаряжается (${Math.ceil(player.sunmoGiftCooldown ?? 0)}с)` };
+    }
+    if (this.sunmoPeaceTimer > 0.05) {
+      return { ok: false, reason: 'Мир богини Суньмо уже действует!' };
+    }
+    this.sunmoPeaceTimer = 30.0;
+    this.sunmoPeaceCasterTeam = team;
+    player.sunmoGiftCooldown = 180.0; // Once every 3 minutes!
+
+    // Immediately halt all active PvP / PvE combat (except hunting wild animals!)
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (u.hp <= 0) continue;
+      if (u.pendingAttackTargetType === 'unit' || u.pendingAttackTargetType === 'building') {
+        this.cancelPendingAttack(u);
+      }
+      if (u.order.kind === 'attack_unit' || u.order.kind === 'attack_building') {
+        u.order = { kind: 'idle' };
+        u.waypoints = [];
+        u.animState = 'Idle';
+      }
+    }
+
+    const base = this.map.playerBases[team as PlayableTeamId] ?? this.map.playerBase;
+    this.activeDialog = {
+      id: this.nextDialogId++,
+      speaker: 'Богиня Суньмо · 孫母',
+      title: 'Дар Суньмо активирован (30 сек)',
+      text: 'Над всей долиной Синсю разлился священный свет Суньмо! На 30 секунд никто на карте не может атаковать друг друга (охота на животных разрешена).',
+      questKind: 'sunmo',
+    };
+    this.dialogClearTimer = 9.0;
+    this.events.push({
+      type: 'sunmo_gift',
+      team,
+      pos: { x: base.x, y: this.map.sampleHeight(base.x, base.z) + 2.0, z: base.z },
+      detail: '30',
+    });
+    return { ok: true };
   }
 
   public castHeroSkill(
     team: TeamId,
     heroUnitId: number,
-    slot: 0 | 1 | 2,
+    slot: 0 | 1 | 2 | 3,
     targetX?: number,
     targetZ?: number,
     targetUnitId?: number
   ): { ok: boolean; reason?: string } {
     const hero = this.units.find(
-      (u) => u.id === heroUnitId && u.team === team && u.hp > 0 && u.garrisonedInId === null && u.kind === 'hero_onijutsu'
+      (u) =>
+        u.id === heroUnitId &&
+        u.team === team &&
+        u.hp > 0 &&
+        u.garrisonedInId === null &&
+        UNITS[u.kind].isAltarHero
     );
     if (!hero) return { ok: false, reason: 'Герой не найден' };
     if ((hero.stunTimer ?? 0) > 0 || hero.grappledByAnimalId != null) {
       return { ok: false, reason: 'Герой оглушён' };
     }
 
-    const meta = HERO_ONIJUTSU_SKILLS[slot];
+    const skills = getHeroSkills(hero.kind);
+    const meta = skills[slot];
     if (!meta) return { ok: false, reason: 'Неизвестная способность' };
-    if (!hero.heroSkillCooldowns) hero.heroSkillCooldowns = [0, 0, 0];
+    if (!hero.heroSkillCooldowns || hero.heroSkillCooldowns.length < 4) {
+      hero.heroSkillCooldowns = [0, 0, 0, 0];
+    }
     if (hero.heroSkillCooldowns[slot] > 0.05) {
       return { ok: false, reason: `Перезарядка: ${Math.ceil(hero.heroSkillCooldowns[slot])}с` };
     }
@@ -1135,6 +1456,445 @@ export class GameSimulation implements SimCommandHost {
 
     const enemyTeam: TeamId = team === 0 ? 1 : 0;
     const lvl = hero.heroLevel ?? 1;
+
+    // =========================================================================
+    // HERO: DZUMAMOTO — MESSENGER OF THE SUN (Посланник Солнца)
+    // =========================================================================
+    if (hero.kind === 'hero_dzumamoto') {
+      // ── SKILL 1 [1]: ORBS OF HARMONY (Массовые сферы регенерации союзникам) ──
+      if (slot === 0) {
+        hero.heroMana = Math.max(0, mana - meta.manaCost);
+        hero.heroSkillCooldowns[0] = meta.cooldown;
+        this.cancelPendingAttack(hero);
+        hero.vx = 0;
+        hero.vz = 0;
+        hero.heroCastAnimState = 'CastSlam';
+        hero.heroCastAnimTimer = 0.78;
+        hero.animState = 'CastSlam';
+
+        const radius = 14.5;
+        const instantHeal = 22 + lvl * 3;
+        let affected = 0;
+        for (let i = 0; i < this.units.length; i++) {
+          const ally = this.units[i]!;
+          if (ally.team !== team || ally.hp <= 0 || ally.garrisonedInId !== null) continue;
+          if (Math.hypot(ally.x - hero.x, ally.z - hero.z) <= radius) {
+            ally.hp = Math.min(ally.maxHp, ally.hp + instantHeal);
+            ally.regenOrbTimer = Math.max(ally.regenOrbTimer ?? 0, 10.0);
+            ally.regenOrbTickTimer = 0.5;
+            affected++;
+          }
+        }
+        this.events.push({
+          type: 'hero_solar_orbs',
+          team,
+          pos: { x: hero.x, y: hero.y + 1.4, z: hero.z },
+          entityId: hero.id,
+          detail: String(affected),
+        });
+        return { ok: true };
+      }
+
+      // ── SKILL 2 [2]: SOLAR TRANSCENDENCE (Полная неуязвимость 5с в радиусе!) ──
+      if (slot === 1) {
+        hero.heroMana = Math.max(0, mana - meta.manaCost);
+        hero.heroSkillCooldowns[1] = meta.cooldown;
+        this.cancelPendingAttack(hero);
+        hero.vx = 0;
+        hero.vz = 0;
+        hero.heroCastAnimState = 'CastSummon';
+        hero.heroCastAnimTimer = 1.15;
+        hero.animState = 'CastSummon';
+
+        const radius = 11.5;
+        const dur = 5.0;
+        hero.transcendenceTimer = dur;
+        hero.invulnerableTimer = Math.max(hero.invulnerableTimer ?? 0, dur);
+        let shielded = 0;
+        for (let i = 0; i < this.units.length; i++) {
+          const ally = this.units[i]!;
+          if (ally.team !== team || ally.hp <= 0 || ally.garrisonedInId !== null) continue;
+          if (Math.hypot(ally.x - hero.x, ally.z - hero.z) <= radius) {
+            ally.invulnerableTimer = Math.max(ally.invulnerableTimer ?? 0, dur);
+            shielded++;
+          }
+        }
+        this.events.push({
+          type: 'hero_solar_aegis',
+          team,
+          pos: { x: hero.x, y: hero.y + 1.2, z: hero.z },
+          entityId: hero.id,
+          detail: String(shielded),
+        });
+        return { ok: true };
+      }
+
+      // ── SKILL 3 [3]: ECLIPSE CURSE (Проклятие отрядов врага: -38% урона и замедление) ──
+      if (slot === 2) {
+        let cx = hero.x + Math.sin(hero.rotation) * 7.5;
+        let cz = hero.z + Math.cos(hero.rotation) * 7.5;
+        if (typeof targetX === 'number' && typeof targetZ === 'number' && Number.isFinite(targetX) && Number.isFinite(targetZ)) {
+          const dx = targetX - hero.x;
+          const dz = targetZ - hero.z;
+          const dist = Math.hypot(dx, dz);
+          const maxCastRange = 16.0;
+          if (dist > maxCastRange && dist > 0.01) {
+            cx = hero.x + (dx / dist) * maxCastRange;
+            cz = hero.z + (dz / dist) * maxCastRange;
+          } else {
+            cx = targetX;
+            cz = targetZ;
+          }
+        } else {
+          const nearEnemy = this.findNearestEnemyUnitInRange(hero.x, hero.z, enemyTeam, 18, 0);
+          if (nearEnemy) {
+            cx = nearEnemy.x;
+            cz = nearEnemy.z;
+          }
+        }
+        cx = clamp(cx, -MAP_HALF + 2, MAP_HALF - 2);
+        cz = clamp(cz, -MAP_HALF + 2, MAP_HALF - 2);
+
+        hero.rotation = Math.atan2(cx - hero.x, cz - hero.z);
+        hero.heroMana = Math.max(0, mana - meta.manaCost);
+        hero.heroSkillCooldowns[2] = meta.cooldown;
+        this.cancelPendingAttack(hero);
+        hero.vx = 0;
+        hero.vz = 0;
+        hero.heroCastAnimState = 'CastSlam';
+        hero.heroCastAnimTimer = 0.78;
+        hero.animState = 'CastSlam';
+
+        const radius = 9.5;
+        let cursed = 0;
+        for (let i = 0; i < this.units.length; i++) {
+          const enemy = this.units[i]!;
+          if (enemy.team === team || enemy.hp <= 0 || enemy.garrisonedInId !== null) continue;
+          if ((enemy.invulnerableTimer ?? 0) > 0) continue;
+          if (Math.hypot(enemy.x - cx, enemy.z - cz) <= radius) {
+            enemy.curseTimer = Math.max(enemy.curseTimer ?? 0, 8.0);
+            enemy.slowTimer = Math.max(enemy.slowTimer ?? 0, 8.0);
+            cursed++;
+          }
+        }
+        this.events.push({
+          type: 'hero_eclipse_curse',
+          team,
+          pos: { x: cx, y: this.map.sampleHeight(cx, cz) + 0.6, z: cz },
+          entityId: hero.id,
+          detail: String(cursed),
+        });
+        return { ok: true };
+      }
+
+      // ── ULTIMATE [4]: SUMMON THE SUN (Призыв Солнца: испепелить 10 целей кроме командиров +40% atk/spd на 8с!) ──
+      hero.heroMana = Math.max(0, mana - meta.manaCost);
+      hero.heroSkillCooldowns[3] = meta.cooldown;
+      this.cancelPendingAttack(hero);
+      hero.vx = 0;
+      hero.vz = 0;
+      hero.heroCastAnimState = 'CastDevour'; // Skyward dual-hand Solar Summon pose!
+      hero.heroCastAnimTimer = 1.65;
+      hero.animState = 'CastDevour';
+
+      const sunEntity: SolarSunEntity = {
+        id: this.nextId++,
+        team,
+        casterUnitId: hero.id,
+        x: hero.x,
+        y: hero.y + 5.2,
+        z: hero.z,
+        age: 0,
+        maxLife: 4.8,
+        detonated: false,
+      };
+      this.solarSuns.push(sunEntity);
+      this.events.push({
+        type: 'hero_solar_zenith_start',
+        team,
+        pos: { x: hero.x, y: hero.y + 5.2, z: hero.z },
+        entityId: hero.id,
+      });
+      return { ok: true };
+    }
+
+    // =========================================================================
+    // HERO: SHIRO — DRAGON RIDER ON KANSAI (Всадник Драконов Широ и Кансай)
+    // =========================================================================
+    if (hero.kind === 'hero_shiro') {
+      const isSeparated = (hero.shiroDismountedTimer ?? 0) > 0.05;
+
+      // ── SKILL 1 [1]: CELESTIAL FLIGHT (Взлёт: +42% скорость и полёт над преградами 6.5с!) ──
+      if (slot === 0) {
+        if (isSeparated) {
+          return { ok: false, reason: 'Дракон Кансай сейчас летит отдельно от Широ!' };
+        }
+        hero.heroMana = Math.max(0, mana - meta.manaCost);
+        hero.heroSkillCooldowns[0] = meta.cooldown;
+        hero.flyingTimer = 6.5;
+        hero.heroCastAnimState = 'CastSummon';
+        hero.heroCastAnimTimer = 0.45;
+        hero.animState = 'CastSummon';
+        // Convert existing route into a direct straight-line flight path!
+        if (hero.waypoints.length > 0) {
+          const dest = hero.waypoints[hero.waypoints.length - 1]!;
+          hero.waypoints = [{ x: dest.x, z: dest.z }];
+        }
+        this.events.push({
+          type: 'hero_dragon_flight',
+          team,
+          pos: { x: hero.x, y: hero.y + 1.2, z: hero.z },
+          entityId: hero.id,
+        });
+        return { ok: true };
+      }
+
+      // ── SKILL 2 [2]: KANSAI FIREBALL (Направленный взрывающийся и поджигающий файрбол!) ──
+      if (slot === 1) {
+        const activeDragon = isSeparated
+          ? this.units.find((d) => d.kind === 'kansai_dragon' && d.dragonOwnerHeroId === hero.id && d.hp > 0)
+          : hero;
+        const origin = activeDragon ?? hero;
+        let tx = origin.x + Math.sin(origin.rotation) * 10.5;
+        let tz = origin.z + Math.cos(origin.rotation) * 10.5;
+        if (typeof targetX === 'number' && typeof targetZ === 'number' && Number.isFinite(targetX) && Number.isFinite(targetZ)) {
+          const dx = targetX - origin.x;
+          const dz = targetZ - origin.z;
+          const dist = Math.hypot(dx, dz);
+          const maxCastRange = 17.0;
+          if (dist > maxCastRange && dist > 0.01) {
+            tx = origin.x + (dx / dist) * maxCastRange;
+            tz = origin.z + (dz / dist) * maxCastRange;
+          } else if (dist > 0.8) {
+            tx = targetX;
+            tz = targetZ;
+          }
+        } else {
+          const nearEnemy = this.findNearestEnemyUnitInRange(origin.x, origin.z, enemyTeam, 18, 0);
+          if (nearEnemy) {
+            tx = nearEnemy.x;
+            tz = nearEnemy.z;
+          }
+        }
+        tx = clamp(tx, -MAP_HALF + 2, MAP_HALF - 2);
+        tz = clamp(tz, -MAP_HALF + 2, MAP_HALF - 2);
+
+        origin.rotation = Math.atan2(tx - origin.x, tz - origin.z);
+        hero.heroMana = Math.max(0, mana - meta.manaCost);
+        hero.heroSkillCooldowns[1] = meta.cooldown;
+        this.cancelPendingAttack(origin);
+        origin.vx = 0;
+        origin.vz = 0;
+        origin.heroCastAnimState = 'CastSlam';
+        origin.heroCastAnimTimer = 0.72;
+        origin.animState = 'CastSlam';
+
+        const fwdX = Math.sin(origin.rotation);
+        const fwdZ = Math.cos(origin.rotation);
+        const mouthY = origin.y + (this.isUnitFlying(origin) ? 3.5 : 2.15);
+        const ty = this.map.sampleHeight(tx, tz) + 0.5;
+        this.spawnProjectile({
+          kind: 'dragon_fireball',
+          team,
+          damage: 34 + lvl * 4,
+          damageType: 'spirit',
+          bonusVsBuilding: 12,
+          splashRadius: 3.5,
+          startPos: { x: origin.x + fwdX * 1.9, y: mouthY, z: origin.z + fwdZ * 1.9 },
+          targetPos: { x: tx, y: ty, z: tz },
+          targetId: null,
+          targetType: 'ground',
+          speed: 18.5,
+          arcHeight: 1.4,
+          isFlaming: true,
+          effectBurn: 4.5,
+          knockbackForce: 2.2,
+        });
+        this.events.push({
+          type: 'hero_dragon_fireball',
+          team,
+          pos: { x: origin.x + fwdX * 1.9, y: mouthY, z: origin.z + fwdZ * 1.9 },
+          entityId: origin.id,
+        });
+        return { ok: true };
+      }
+
+      // ── SKILL 3 [3]: HAIL OF ARROWS (5 базовых стрел + 1 за каждого лучника рядом -> сплеш-урон!) ──
+      if (slot === 2) {
+        let tx = hero.x + Math.sin(hero.rotation) * 9.0;
+        let tz = hero.z + Math.cos(hero.rotation) * 9.0;
+        if (typeof targetX === 'number' && typeof targetZ === 'number' && Number.isFinite(targetX) && Number.isFinite(targetZ)) {
+          const dx = targetX - hero.x;
+          const dz = targetZ - hero.z;
+          const dist = Math.hypot(dx, dz);
+          const maxCastRange = 16.5;
+          if (dist > maxCastRange && dist > 0.01) {
+            tx = hero.x + (dx / dist) * maxCastRange;
+            tz = hero.z + (dz / dist) * maxCastRange;
+          } else {
+            tx = targetX;
+            tz = targetZ;
+          }
+        } else {
+          const nearEnemy = this.findNearestEnemyUnitInRange(hero.x, hero.z, enemyTeam, 18, 0);
+          if (nearEnemy) {
+            tx = nearEnemy.x;
+            tz = nearEnemy.z;
+          }
+        }
+        tx = clamp(tx, -MAP_HALF + 2, MAP_HALF - 2);
+        tz = clamp(tz, -MAP_HALF + 2, MAP_HALF - 2);
+
+        hero.rotation = Math.atan2(tx - hero.x, tz - hero.z);
+        hero.heroMana = Math.max(0, mana - meta.manaCost);
+        hero.heroSkillCooldowns[2] = meta.cooldown;
+        this.cancelPendingAttack(hero);
+        hero.vx = 0;
+        hero.vz = 0;
+        hero.heroCastAnimState = null; // Shiro draws bow & launches volley toward target!
+        hero.heroCastAnimTimer = 0;
+        hero.animState = 'Attack';
+        hero.attackSeq++;
+        hero.attackCooldown = Math.max(hero.attackCooldown, 0.72);
+
+        // Find nearby allied archers (yumi, oda_tanegashima, teppo) within 15m of Shiro —
+        // EVERY nearby archer turns toward target, plays Attack animation, and shoots an arrow into the volley!
+        const archerSenseRad = 15.0;
+        const nearbyArcherList: UnitEntity[] = [];
+        for (let i = 0; i < this.units.length; i++) {
+          const ally = this.units[i]!;
+          if (ally.team !== team || ally.id === hero.id || ally.hp <= 0 || ally.garrisonedInId !== null) continue;
+          const isArcher = ally.kind === 'yumi' || ally.kind === 'oda_tanegashima' || ally.kind === 'teppo';
+          if (isArcher && Math.hypot(ally.x - hero.x, ally.z - hero.z) <= archerSenseRad) {
+            nearbyArcherList.push(ally);
+            if (nearbyArcherList.length >= 10) break;
+          }
+        }
+        for (let a = 0; a < nearbyArcherList.length; a++) {
+          const ally = nearbyArcherList[a]!;
+          ally.rotation = Math.atan2(tx - ally.x, tz - ally.z);
+          ally.animState = 'Attack';
+          ally.attackSeq++;
+        }
+
+        const nearbyArchers = nearbyArcherList.length;
+        const totalArrows = Math.min(15, 5 + nearbyArchers);
+        // Balanced cumulative splash damage: each arrow adds +6 (+0.6/lvl) damage!
+        const perArrowDmg = 6 + Math.floor((lvl - 1) * 0.6);
+        const totalSplashDamage = totalArrows * perArrowDmg;
+        const hailRadius = 4.4;
+
+        if (this.sunmoPeaceTimer <= 0) {
+          for (let i = 0; i < this.units.length; i++) {
+            const enemy = this.units[i]!;
+            if (!this.areTeamsHostile(team, enemy.team) || enemy.hp <= 0 || enemy.garrisonedInId !== null) continue;
+            const d = Math.hypot(enemy.x - tx, enemy.z - tz);
+            if (d <= hailRadius + enemy.radius) {
+              const falloff = 1.0 - (d / (hailRadius + enemy.radius)) * 0.35;
+              this.applyDamageToUnit(enemy, Math.max(6, Math.round(totalSplashDamage * falloff)), 'pierce', team, 0.22);
+            }
+          }
+          for (let i = 0; i < this.buildings.length; i++) {
+            const b = this.buildings[i]!;
+            if (!this.areTeamsHostile(team, b.team) || b.hp <= 0) continue;
+            const d = Math.hypot(b.x - tx, b.z - tz);
+            if (d <= hailRadius + b.radius) {
+              this.applyDamageToBuilding(b, Math.round(totalSplashDamage * 0.45), 'pierce', team);
+            }
+          }
+        }
+
+        // Encode exact bow origin points: 5 arrows from Shiro's bow + 1 from each nearby archer!
+        const shiroBowY = hero.y + (isSeparated ? 1.65 : (hero.flyingTimer ?? 0) > 0 ? 4.35 : 2.35);
+        const origins: string[] = [];
+        for (let s = 0; s < 5; s++) {
+          const spread = (s - 2) * 0.24;
+          const ox = hero.x + Math.cos(hero.rotation) * spread;
+          const oz = hero.z - Math.sin(hero.rotation) * spread;
+          origins.push(`${ox.toFixed(2)},${shiroBowY.toFixed(2)},${oz.toFixed(2)}`);
+        }
+        for (let a = 0; a < nearbyArcherList.length; a++) {
+          const ally = nearbyArcherList[a]!;
+          origins.push(`${ally.x.toFixed(2)},${(ally.y + 1.55).toFixed(2)},${ally.z.toFixed(2)}`);
+        }
+
+        const ty = this.map.sampleHeight(tx, tz);
+        this.events.push({
+          type: 'hero_arrow_hail',
+          team,
+          pos: { x: tx, y: ty + 0.35, z: tz },
+          entityId: hero.id,
+          detail: `${totalArrows}|${origins.join(';')}`,
+        });
+        return { ok: true };
+      }
+
+      // ── ULTIMATE [4]: DRAGON SEPARATION (Кансай вылетает из-под ног Широ на 12с, им можно управлять!) ──
+      if (isSeparated) {
+        return { ok: false, reason: 'Кансай уже в свободном полёте!' };
+      }
+      hero.heroMana = Math.max(0, mana - meta.manaCost);
+      hero.heroSkillCooldowns[3] = meta.cooldown;
+      this.cancelPendingAttack(hero);
+
+      // If Shiro was flying over water/trees/walls, place dismounted Shiro safely on nearest walkable tile!
+      hero.flyingTimer = 0;
+      if (!this.nav.isWorldWalkable(hero.x, hero.z)) {
+        const cell = this.map.worldToCell(hero.x, hero.z);
+        const safe = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 12);
+        if (safe) {
+          const w = this.map.cellToWorld(safe.cx, safe.cz);
+          hero.x = w.x;
+          hero.z = w.z;
+          hero.y = this.map.sampleHeight(w.x, w.z);
+        }
+      }
+      hero.shiroDismountedTimer = 12.0;
+      hero.heroCastAnimState = 'CastSummon';
+      hero.heroCastAnimTimer = 0.55;
+      hero.animState = 'CastSummon';
+
+      // Spawn controllable flying Dragon Kansai surging forward from beneath Shiro!
+      const fwdX = Math.sin(hero.rotation);
+      const fwdZ = Math.cos(hero.rotation);
+      const dxSpawn = clamp(hero.x + fwdX * 2.2, -MAP_HALF + 3, MAP_HALF - 3);
+      const dzSpawn = clamp(hero.z + fwdZ * 2.2, -MAP_HALF + 3, MAP_HALF - 3);
+      const dragon = this.spawnUnitEntity(team, 'kansai_dragon', dxSpawn, dzSpawn, hero.rotation);
+      dragon.summonTimer = 12.0;
+      dragon.summonMaxTimer = 12.0;
+      dragon.flyingTimer = 12.5;
+      dragon.dragonOwnerHeroId = hero.id;
+      dragon.fireImmune = true;
+      dragon.animState = 'Fly';
+      const dragonHp = 340 + (lvl - 1) * 28;
+      dragon.maxHp = dragonHp;
+      dragon.hp = dragonHp;
+
+      // Immediately launch Kansai toward the nearest enemy!
+      const nearEnemy = this.findNearestEnemyUnitInRange(dragon.x, dragon.z, enemyTeam, 34, 0);
+      const nearBldg = !nearEnemy ? this.findNearestEnemyBuildingInRange(dragon.x, dragon.z, enemyTeam, 34) : null;
+      if (nearEnemy) {
+        this.issueMove([dragon.id], nearEnemy.x, nearEnemy.z, true);
+      } else if (nearBldg) {
+        this.issueMove([dragon.id], nearBldg.x, nearBldg.z, true);
+      } else {
+        const flyX = clamp(dragon.x + fwdX * 12, -MAP_HALF + 4, MAP_HALF - 4);
+        const flyZ = clamp(dragon.z + fwdZ * 12, -MAP_HALF + 4, MAP_HALF - 4);
+        this.issueMove([dragon.id], flyX, flyZ, true);
+      }
+
+      this.events.push({
+        type: 'hero_dragon_split',
+        team,
+        pos: { x: hero.x, y: hero.y + 1.4, z: hero.z },
+        entityId: dragon.id,
+      });
+      return { ok: true };
+    }
+
+    // =========================================================================
+    // HERO: DEMON ONIJUTSU (Демон Онидзюцу)
+    // =========================================================================
 
     // ── SKILL 1 [1]: LAVA FISSURE (Огненный Разлом) ──
     if (slot === 0) {
@@ -1203,7 +1963,7 @@ export class GameSimulation implements SimCommandHost {
       return { ok: true };
     }
 
-    // ── SKILL 2 [2]: TERRACOTTA HORDE (Орда Терракоты — 10 воинов) ──
+    // ── SKILL 2 [2]: TERRACOTTA HORDE (Орда Терракоты — герой бьёт по земле, восстают 10 статуй и по очереди зажигают глаза!) ──
     if (slot === 1) {
       hero.heroMana = Math.max(0, mana - meta.manaCost);
       hero.heroSkillCooldowns[1] = meta.cooldown;
@@ -1211,40 +1971,91 @@ export class GameSimulation implements SimCommandHost {
       hero.devourTargetUnitId = null;
       hero.vx = 0;
       hero.vz = 0;
+      const nearEnemy = this.findNearestEnemyUnitInRange(hero.x, hero.z, enemyTeam, 24, 0);
+      if (nearEnemy) {
+        hero.rotation = Math.atan2(nearEnemy.x - hero.x, nearEnemy.z - hero.z);
+      }
       hero.heroCastAnimState = 'CastSummon';
-      hero.heroCastAnimTimer = 0.95;
+      hero.heroCastAnimTimer = 1.05;
+      hero.animState = 'CastSummon';
+      // Trigger the 10 emerging Qin Terracotta Statues on the exact Kanabo ground-pound frame!
+      hero.pendingSummonTimer = 0.36;
+      return { ok: true };
+    }
+
+    // ── ULTIMATE [4]: DEMONIC LEGION (Воскрешает 10 случайных павших юнитов как красных рогатых демонов с аурой огня!) ──
+    if (slot === 3) {
+      hero.heroMana = Math.max(0, mana - meta.manaCost);
+      hero.heroSkillCooldowns[3] = meta.cooldown;
+      this.cancelPendingAttack(hero);
+      hero.devourTargetUnitId = null;
+      hero.vx = 0;
+      hero.vz = 0;
+      hero.heroCastAnimState = 'CastSummon';
+      hero.heroCastAnimTimer = 1.05;
       hero.animState = 'CastSummon';
 
-      const nearEnemy = this.findNearestEnemyUnitInRange(hero.x, hero.z, enemyTeam, 24, 0);
-      const marchX = nearEnemy ? nearEnemy.x : clamp(hero.x + Math.sin(hero.rotation) * 10, -MAP_HALF + 4, MAP_HALF - 4);
-      const marchZ = nearEnemy ? nearEnemy.z : clamp(hero.z + Math.cos(hero.rotation) * 10, -MAP_HALF + 4, MAP_HALF - 4);
+      const fallbackKinds: UnitKind[] = ['samurai', 'ashigaru', 'cavalry', 'yumi', 'shinobi', 'sohei', 'teppo'];
+      const chosenKinds: UnitKind[] = [];
+      if (this.fallenUnits.length > 0) {
+        const pool = this.fallenUnits.map((f) => f.kind);
+        // Shuffle pool deterministically so 10 random fallen warriors (both enemy & ally) rise!
+        for (let i = pool.length - 1; i > 0; i--) {
+          const j = Math.floor(this.rng() * (i + 1));
+          const tmp = pool[i]!;
+          pool[i] = pool[j]!;
+          pool[j] = tmp;
+        }
+        for (let i = 0; i < 10; i++) {
+          if (i < pool.length) {
+            chosenKinds.push(pool[i]!);
+          } else {
+            chosenKinds.push(pool[Math.floor(this.rng() * pool.length)]!);
+          }
+        }
+      } else {
+        for (let i = 0; i < 10; i++) {
+          chosenKinds.push(fallbackKinds[Math.floor(this.rng() * fallbackKinds.length)]!);
+        }
+      }
 
-      const count = 10;
-      const summonedIds: number[] = [];
-      for (let i = 0; i < count; i++) {
+      const demonIds: number[] = [];
+      for (let i = 0; i < chosenKinds.length; i++) {
+        const kind = chosenKinds[i]!;
         const ring = i < 5 ? 0 : 1;
         const idxInRing = i % 5;
-        const arcSpan = Math.PI * 1.45;
-        const baseAngle = hero.rotation - arcSpan * 0.5 + (idxInRing / 4) * arcSpan + ring * 0.16;
-        const rad = ring === 0 ? 2.15 : 3.35;
-        const sx = clamp(hero.x + Math.sin(baseAngle) * rad, -MAP_HALF + 3, MAP_HALF - 3);
-        const sz = clamp(hero.z + Math.cos(baseAngle) * rad, -MAP_HALF + 3, MAP_HALF - 3);
-        const w = this.spawnUnitEntity(team, 'terracotta_warrior', sx, sz, hero.rotation);
-        w.summonTimer = 28.0;
-        w.summonMaxTimer = 28.0;
-        // Scale terracotta warriors gently with Hero level so they stay impactful late-game
-        const lvlHpBonus = (lvl - 1) * 7;
-        w.maxHp += lvlHpBonus;
-        w.hp = w.maxHp;
-        summonedIds.push(w.id);
+        const angle = hero.rotation - Math.PI * 0.72 + (idxInRing / 4) * Math.PI * 1.44 + ring * 0.22;
+        const rad = ring === 0 ? 2.4 : 3.8;
+        const sx = clamp(hero.x + Math.sin(angle) * rad, -MAP_HALF + 3, MAP_HALF - 3);
+        const sz = clamp(hero.z + Math.cos(angle) * rad, -MAP_HALF + 3, MAP_HALF - 3);
+        const clone = this.spawnUnitEntity(team, kind, sx, sz, hero.rotation);
+        clone.isDemonCopy = true;
+        clone.fireImmune = true;
+        clone.demonFireAuraTick = 0.4 + (i % 5) * 0.1;
+        clone.summonTimer = 32.0;
+        clone.summonMaxTimer = 32.0;
+        // Physically climb/rise straight up out of fiery earth cracks (1.15s)!
+        const riseDur = 1.12 + (i % 5) * 0.08;
+        clone.emergeTimer = riseDur;
+        clone.emergeMaxTimer = riseDur;
+        clone.animState = 'Emerge';
+        // Demonic vitality boost scaled gently by Hero level
+        clone.maxHp = Math.round(clone.maxHp * 1.15 + (lvl - 1) * 8);
+        clone.hp = clone.maxHp;
+        demonIds.push(clone.id);
       }
-      this.issueMove(summonedIds, marchX, marchZ, true);
       this.events.push({
-        type: 'hero_terracotta_horde',
+        type: 'hero_demon_legion',
         team,
-        pos: { x: hero.x, y: hero.y + 0.6, z: hero.z },
+        pos: { x: hero.x, y: hero.y + 0.8, z: hero.z },
         entityId: hero.id,
-        detail: String(count),
+        detail: demonIds
+          .map((id) => {
+            const c = this.units.find((u) => u.id === id);
+            return c ? `${c.x.toFixed(1)},${c.z.toFixed(1)}` : '';
+          })
+          .filter(Boolean)
+          .join(';'),
       });
       return { ok: true };
     }
@@ -1255,6 +2066,7 @@ export class GameSimulation implements SimCommandHost {
       u.garrisonedInId === null &&
       u.id !== hero.id &&
       u.kind !== 'daimyo' &&
+      u.kind !== 'kansai_dragon' &&
       !UNITS[u.kind].isAltarHero;
 
     let victim: UnitEntity | null = null;
@@ -1297,8 +2109,12 @@ export class GameSimulation implements SimCommandHost {
 
   private executeHeroDevour(hero: UnitEntity, victim: UnitEntity): void {
     const meta = HERO_ONIJUTSU_SKILLS[2]!;
-    if (!hero.heroSkillCooldowns) hero.heroSkillCooldowns = [0, 0, 0];
+    if (!hero.heroSkillCooldowns || hero.heroSkillCooldowns.length < 4) hero.heroSkillCooldowns = [0, 0, 0, 0];
     if ((hero.heroMana ?? 0) < meta.manaCost || hero.heroSkillCooldowns[2] > 0.05) {
+      hero.devourTargetUnitId = null;
+      return;
+    }
+    if (victim.devouredByHeroId != null || victim.hp <= 0) {
       hero.devourTargetUnitId = null;
       return;
     }
@@ -1307,30 +2123,36 @@ export class GameSimulation implements SimCommandHost {
     hero.heroSkillCooldowns[2] = meta.cooldown;
     hero.devourTargetUnitId = null;
     this.cancelPendingAttack(hero);
+    this.cancelPendingAttack(victim);
     hero.vx = 0;
     hero.vz = 0;
     hero.rotation = Math.atan2(victim.x - hero.x, victim.z - hero.z);
     hero.heroCastAnimState = 'CastDevour';
-    hero.heroCastAnimTimer = 0.82;
+    hero.heroCastAnimTimer = 1.28;
     hero.animState = 'CastDevour';
 
-    const healAmount = Math.round(90 + victim.maxHp * 0.25);
-    hero.hp = Math.min(hero.maxHp, hero.hp + healAmount);
+    // Begin 1.28s physical grab -> lift over open jaws -> shove into mouth -> CHOMP sequence!
+    const isCavalry = victim.kind === 'cavalry' || victim.kind === 'takeda_akazonae';
+    hero.devourVictimId = victim.id;
+    hero.devourProgress = 0;
+    hero.devourChomped = false;
 
-    // Instantly devour the warrior!
-    const vx = victim.x;
-    const vy = victim.y;
-    const vz = victim.z;
-    this.applyDamageToUnit(victim, victim.hp + 9999, 'spirit', hero.team, 0.35);
-    victim.deathTimer = Math.max(victim.deathTimer, DEATH_DESPAWN_SECONDS - 0.15);
-    this.grantHeroXpNear(hero.team, hero.x, hero.z, 22);
+    victim.devouredByHeroId = hero.id;
+    victim.devourDismounted = isCavalry;
+    victim.vx = 0;
+    victim.vz = 0;
+    victim.order = { kind: 'idle' };
+    victim.waypoints = [];
+    victim.selected = false;
 
+    // Emit grab event immediately so if victim is cavalry, the riderless horse bolts away in panic!
+    const awayYaw = Math.atan2(victim.x - hero.x, victim.z - hero.z);
     this.events.push({
-      type: 'hero_devour',
+      type: 'hero_devour_grab',
       team: hero.team,
-      pos: { x: vx, y: vy + 1.0, z: vz },
-      entityId: hero.id,
-      detail: `+${healAmount}`,
+      pos: { x: victim.x, y: victim.y + 0.9, z: victim.z },
+      entityId: victim.id,
+      detail: isCavalry ? `cavalry:${victim.team}:${victim.kind}:${awayYaw.toFixed(2)}` : 'infantry',
     });
   }
 
@@ -1423,9 +2245,16 @@ export class GameSimulation implements SimCommandHost {
     return idleVills[(currentlySelected + 1) % idleVills.length]!;
   }
 
+  private isUnitFlying(u: UnitEntity): boolean {
+    return (u.flyingTimer ?? 0) > 0 || u.kind === 'kansai_dragon';
+  }
+
   private findUnitPath(u: UnitEntity, tx: number, tz: number): Vec2[] {
     const cx = clamp(tx, -MAP_HALF + 2, MAP_HALF - 2);
     const cz = clamp(tz, -MAP_HALF + 2, MAP_HALF - 2);
+    if (this.isUnitFlying(u)) {
+      return [{ x: cx, z: cz }];
+    }
     return this.nav.findPath(u.x, u.z, cx, cz);
   }
 
@@ -1604,9 +2433,13 @@ export class GameSimulation implements SimCommandHost {
   public issueAttackUnit(unitIds: number[], targetId: number): void {
     const target = this.units.find((u) => u.id === targetId && u.hp > 0 && u.garrisonedInId === null);
     if (!target) return;
+    // Shield of Goddess Sunmo: Edoia tribe can NEVER be attacked!
+    if (target.team === NEUTRAL_TEAM_EDOIA) return;
+    // Gift of Sunmo global 30s peace: nobody can attack units!
+    if (this.sunmoPeaceTimer > 0) return;
     const units = this.getAliveUnitsByIds(unitIds);
     for (const u of units) {
-      if (u.team === target.team) continue;
+      if (!this.areTeamsHostile(u.team, target.team)) continue;
       u.gatherTool = null;
       u.order = {
         kind: 'attack_unit',
@@ -1620,9 +2453,11 @@ export class GameSimulation implements SimCommandHost {
   public issueAttackBuilding(unitIds: number[], targetId: number): void {
     const target = this.buildings.find((b) => b.id === targetId && b.hp > 0);
     if (!target) return;
+    if (target.team === NEUTRAL_TEAM_EDOIA) return;
+    if (this.sunmoPeaceTimer > 0) return;
     const units = this.getAliveUnitsByIds(unitIds);
     for (const u of units) {
-      if (u.team === target.team) continue;
+      if (!this.areTeamsHostile(u.team, target.team)) continue;
       u.gatherTool = null;
       u.order = {
         kind: 'attack_building',
@@ -2116,6 +2951,7 @@ export class GameSimulation implements SimCommandHost {
     const uStats = UNITS[unitKind];
     if (uStats.civOnly && uStats.civOnly !== player.civ) return false;
     if (uStats.isAltarHero && this.hasActiveOrQueuedAltarHero(bldg.team)) return false;
+    if (unitKind === 'daimyo' && this.countActiveOrQueuedDaimyo(bldg.team) >= 3) return false;
     if (this.mode !== 'training' && player.age < uStats.ageReq) return false;
     if (bldg.queue.length >= 5) return false;
 
@@ -2278,10 +3114,27 @@ export class GameSimulation implements SimCommandHost {
       this.navDirty = false;
     }
 
-    // 1. Update Strategic AI
+    // 1. Update Strategic AIs (supports 2, 3, 4, or 5 players!)
     if (this.aiEnabled) {
-      this.ai.update(dt, this);
+      for (let i = 0; i < this.ais.length; i++) {
+        this.ais[i]!.update(dt, this);
+      }
     }
+
+    // 1b. Tick Gift of Sunmo Global Peace Timer & Story Quests (Samurai Wife + Edoia/Shumon Nomads)
+    if (this.sunmoPeaceTimer > 0) {
+      this.sunmoPeaceTimer = Math.max(0, this.sunmoPeaceTimer - dt);
+      if (this.sunmoPeaceTimer <= 0) {
+        this.sunmoPeaceCasterTeam = null;
+      }
+    }
+    if (this.dialogClearTimer > 0) {
+      this.dialogClearTimer = Math.max(0, this.dialogClearTimer - dt);
+      if (this.dialogClearTimer <= 0) {
+        this.activeDialog = null;
+      }
+    }
+    this.updateQuests(dt);
 
     // 2. Update Spirit regeneration, Brush cooldowns & active buffs
     this.updateSpiritAndBuffs(dt);
@@ -2296,9 +3149,10 @@ export class GameSimulation implements SimCommandHost {
     this.updateAnimals(dt);
     this.updateTreasures();
 
-    // 6. Update Projectiles & Hero Lava Fissures
+    // 6. Update Projectiles, Hero Lava Fissures & Summoned Solar Suns
     this.updateProjectiles(dt);
     this.updateLavaFissures(dt);
+    this.updateSolarSuns(dt);
 
     // 7. Update Falling Trees & Cleanup Destroyed Entities
     this.updateResourcesAndCleanup(dt);
@@ -2313,13 +3167,16 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private updateSpiritAndBuffs(dt: number): void {
-    for (const team of [0, 1] as const) {
+    for (const team of this.activeTeams) {
       const player = this.players[team];
       if (player.defeated) continue;
 
       player.brushCooldowns.bloom = Math.max(0, player.brushCooldowns.bloom - dt);
       player.brushCooldowns.thunder = Math.max(0, player.brushCooldowns.thunder - dt);
       player.brushCooldowns.gale = Math.max(0, player.brushCooldowns.gale - dt);
+      if (player.sunmoGiftCooldown && player.sunmoGiftCooldown > 0) {
+        player.sunmoGiftCooldown = Math.max(0, player.sunmoGiftCooldown - dt);
+      }
 
       if (this.mode === 'training' && team === 0) {
         player.spirit = player.maxSpirit;
@@ -2456,7 +3313,7 @@ export class GameSimulation implements SimCommandHost {
       }
 
       // Defensive Town Center / Yagura Watch Tower / Shogunate Castle fire
-      if (stats.attack > 0) {
+      if (stats.attack > 0 && this.sunmoPeaceTimer <= 0 && b.team !== NEUTRAL_TEAM_EDOIA) {
         b.attackCooldown = Math.max(0, b.attackCooldown - dt);
         if (b.attackCooldown <= 0) {
           const hasCastleArchers = player.researchedTechs.includes('castle_archers');
@@ -2490,8 +3347,7 @@ export class GameSimulation implements SimCommandHost {
             b.kind === 'castle' && hasCastleArchers ? (TECHS.castle_archers.effects.castleExtraArrows ?? 2) : 0;
           const arrowCount = stats.arrowCount + garrisonExtra + castleBonusArrows + towerExtra + tcExtra;
 
-          const enemyTeam: TeamId = b.team === 0 ? 1 : 0;
-          const target = this.findNearestEnemyUnitInRange(b.x, b.z, enemyTeam, effRange, effMinRange);
+          const target = this.findNearestHostileUnit(b.x, b.z, b.team, effRange, effMinRange);
           if (target) {
             b.targetEntityId = target.id;
             b.attackCooldown = stats.attackRate;
@@ -2675,14 +3531,133 @@ export class GameSimulation implements SimCommandHost {
         u.heroSkillCooldowns[0] = Math.max(0, u.heroSkillCooldowns[0] - dt);
         u.heroSkillCooldowns[1] = Math.max(0, u.heroSkillCooldowns[1] - dt);
         u.heroSkillCooldowns[2] = Math.max(0, u.heroSkillCooldowns[2] - dt);
+        u.heroSkillCooldowns[3] = Math.max(0, (u.heroSkillCooldowns[3] ?? 0) - dt);
       }
 
-      // Temporary summoned warriors (e.g. Terracotta Horde) crumble cleanly after lifetime expires
+      // Tick Hero status buffs/debuffs (Orbs of Harmony, Solar Aegis 5s Invuln, Eclipse Curse, Solar Zenith +40%)
+      if (u.regenOrbTimer && u.regenOrbTimer > 0 && u.hp > 0) {
+        u.regenOrbTimer = Math.max(0, u.regenOrbTimer - dt);
+        u.regenOrbTickTimer = (u.regenOrbTickTimer ?? 0.5) - dt;
+        if (u.regenOrbTickTimer <= 0) {
+          u.regenOrbTickTimer = 0.5;
+          if (u.hp < u.maxHp) {
+            u.hp = Math.min(u.maxHp, u.hp + 5.5);
+          }
+        }
+      }
+      if (u.invulnerableTimer && u.invulnerableTimer > 0) {
+        u.invulnerableTimer = Math.max(0, u.invulnerableTimer - dt);
+      }
+      if (u.transcendenceTimer && u.transcendenceTimer > 0 && u.hp > 0) {
+        u.transcendenceTimer = Math.max(0, u.transcendenceTimer - dt);
+        const radSq = 11.5 * 11.5;
+        for (let ai = 0; ai < this.units.length; ai++) {
+          const ally = this.units[ai]!;
+          if (ally.team !== u.team || ally.hp <= 0 || ally.garrisonedInId !== null) continue;
+          const dx = ally.x - u.x;
+          const dz = ally.z - u.z;
+          if (dx * dx + dz * dz <= radSq) {
+            ally.invulnerableTimer = Math.max(ally.invulnerableTimer ?? 0, 0.3);
+          }
+        }
+      }
+      if (u.curseTimer && u.curseTimer > 0) {
+        u.curseTimer = Math.max(0, u.curseTimer - dt);
+      }
+      if (u.solarBuffTimer && u.solarBuffTimer > 0) {
+        u.solarBuffTimer = Math.max(0, u.solarBuffTimer - dt);
+      }
+      // Demon Copy burning Fire Aura (Onijutsu Ultimate 4): scorches & ignites nearby enemies!
+      if (u.isDemonCopy && u.hp > 0 && u.garrisonedInId === null) {
+        u.demonFireAuraTick = (u.demonFireAuraTick ?? 0.65) - dt;
+        if (u.demonFireAuraTick <= 0) {
+          u.demonFireAuraTick = 0.65;
+          const auraRadSq = 2.85 * 2.85;
+          for (let ei = 0; ei < this.units.length; ei++) {
+            const enemy = this.units[ei]!;
+            if (enemy.team === u.team || enemy.hp <= 0 || enemy.garrisonedInId !== null) continue;
+            if (enemy.fireImmune || enemy.isDemonCopy) continue;
+            const dx = enemy.x - u.x;
+            const dz = enemy.z - u.z;
+            if (dx * dx + dz * dz <= auraRadSq) {
+              this.applyDamageToUnit(enemy, 6, 'spirit', u.team, 0.16, true);
+              if (enemy.hp > 0 && (enemy.invulnerableTimer ?? 0) <= 0) {
+                enemy.burnTimer = Math.max(enemy.burnTimer ?? 0, 2.5);
+              }
+            }
+          }
+        }
+      }
+
+      // Shiro Celestial Flight timer [1] & Dragon Separation [4] timer
+      if (u.flyingTimer && u.flyingTimer > 0 && u.kind !== 'kansai_dragon') {
+        u.flyingTimer = Math.max(0, u.flyingTimer - dt);
+        if (u.flyingTimer <= 0 && !this.nav.isWorldWalkable(u.x, u.z)) {
+          // Land cleanly on the nearest walkable ground if flight ended over river, cliff, trees, or walls!
+          const cell = this.map.worldToCell(u.x, u.z);
+          const safe = this.nav.findNearestWalkableCell(cell.cx, cell.cz, 16);
+          if (safe) {
+            const w = this.map.cellToWorld(safe.cx, safe.cz);
+            u.x = w.x;
+            u.z = w.z;
+            u.y = this.map.sampleHeight(w.x, w.z);
+          }
+        }
+      }
+      if (u.shiroDismountedTimer && u.shiroDismountedTimer > 0) {
+        u.shiroDismountedTimer = Math.max(0, u.shiroDismountedTimer - dt);
+        if (u.shiroDismountedTimer <= 0) {
+          this.events.push({
+            type: 'hero_dragon_reunite',
+            team: u.team,
+            pos: { x: u.x, y: u.y + 1.5, z: u.z },
+            entityId: u.id,
+          });
+        }
+      }
+
+      // Temporary summoned warriors (Terracotta Horde & separate Dragon Kansai)
       if (u.summonTimer !== undefined && u.hp > 0) {
         u.summonTimer -= dt;
         if (u.summonTimer <= 0) {
-          u.hp = 0;
-          u.deathTimer = Math.max(u.deathTimer, DEATH_DESPAWN_SECONDS - 0.65);
+          if (u.kind === 'kansai_dragon') {
+            // Reunite Kansai seamlessly back under Shiro!
+            const owner =
+              u.dragonOwnerHeroId != null
+                ? this.units.find((h) => h.id === u.dragonOwnerHeroId && h.hp > 0)
+                : null;
+            if (owner) {
+              owner.shiroDismountedTimer = 0;
+              this.events.push({
+                type: 'hero_dragon_reunite',
+                team: owner.team,
+                pos: { x: owner.x, y: owner.y + 1.6, z: owner.z },
+                entityId: owner.id,
+              });
+            }
+            u.hp = 0;
+            u.selected = false;
+            u.deathTimer = DEATH_DESPAWN_SECONDS + 0.5; // Vanish immediately upon returning to Shiro
+          } else {
+            u.hp = 0;
+            u.deathTimer = Math.max(u.deathTimer, DEATH_DESPAWN_SECONDS - 0.65);
+          }
+        }
+      }
+
+      // Separate Dragon Kansai auto-hunts nearest enemies if idle (while still allowing player manual orders!)
+      if (u.kind === 'kansai_dragon' && u.hp > 0 && u.order.kind === 'idle') {
+        const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+        const nearEnemy = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, 30, 0);
+        if (nearEnemy) {
+          u.order = { kind: 'attack_unit', targetId: nearEnemy.id };
+          u.waypoints = [{ x: nearEnemy.x, z: nearEnemy.z }];
+        } else {
+          const nearBldg = this.findNearestEnemyBuildingInRange(u.x, u.z, enemyTeam, 30);
+          if (nearBldg) {
+            u.order = { kind: 'attack_building', targetId: nearBldg.id };
+            u.waypoints = [{ x: nearBldg.x, z: nearBldg.z }];
+          }
         }
       }
 
@@ -2713,14 +3688,18 @@ export class GameSimulation implements SimCommandHost {
         u.slowTimer = Math.max(0, u.slowTimer - dt);
       }
       if (u.burnTimer && u.burnTimer > 0) {
-        u.burnTimer = Math.max(0, u.burnTimer - dt);
-        u.burnTickTimer = (u.burnTickTimer ?? 0.65) - dt;
-        if (u.burnTickTimer <= 0) {
-          u.burnTickTimer = 0.7;
-          const oppTeam: TeamId = u.team === 0 ? 1 : 0;
-          this.applyDamageToUnit(u, 5, 'spirit', oppTeam);
-          if (u.hp <= 0) {
-            continue;
+        if (u.fireImmune || u.isDemonCopy || (u.invulnerableTimer ?? 0) > 0) {
+          u.burnTimer = 0;
+        } else {
+          u.burnTimer = Math.max(0, u.burnTimer - dt);
+          u.burnTickTimer = (u.burnTickTimer ?? 0.65) - dt;
+          if (u.burnTickTimer <= 0) {
+            u.burnTickTimer = 0.7;
+            const oppTeam: TeamId = u.team === 0 ? 1 : 0;
+            this.applyDamageToUnit(u, 5, 'spirit', oppTeam, 0.18, true);
+            if (u.hp <= 0) {
+              continue;
+            }
           }
         }
       }
@@ -2772,6 +3751,158 @@ export class GameSimulation implements SimCommandHost {
         u.animState = 'Idle';
         u.y = this.map.sampleHeight(u.x, u.z);
         continue;
+      }
+
+      // Cinematic Rising-From-The-Ground Lifecycle (Terracotta Horde [2] AND Demonic Legion [4]!):
+      if ((u.emergeTimer ?? 0) > 0) {
+        u.emergeTimer = Math.max(0, (u.emergeTimer ?? 0) - dt);
+        u.vx = 0;
+        u.vz = 0;
+        u.animState = u.kind === 'terracotta_warrior' ? 'Emerge' : 'Walk';
+        u.y = this.map.sampleHeight(u.x, u.z);
+        if (u.emergeTimer <= 0 && (u.awakenDelay ?? 0) <= 0) {
+          // Demon Legion copies immediately charge into battle right after clawing out of the ground!
+          const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+          const nearEnemy = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, 28, 0);
+          const marchX = nearEnemy ? nearEnemy.x : clamp(u.x + Math.sin(u.rotation) * 11, -MAP_HALF + 4, MAP_HALF - 4);
+          const marchZ = nearEnemy ? nearEnemy.z : clamp(u.z + Math.cos(u.rotation) * 11, -MAP_HALF + 4, MAP_HALF - 4);
+          this.issueMove([u.id], marchX, marchZ, true);
+        }
+        continue;
+      }
+      if ((u.awakenDelay ?? 0) > 0) {
+        u.awakenDelay = Math.max(0, (u.awakenDelay ?? 0) - dt);
+        u.vx = 0;
+        u.vz = 0;
+        u.animState = 'Statue';
+        u.y = this.map.sampleHeight(u.x, u.z);
+        if (u.awakenDelay <= 0) {
+          u.eyesAwakened = true;
+          u.awakenTimer = 0.50;
+          u.animState = 'Awaken';
+          this.events.push({
+            type: 'terracotta_eye_ignite',
+            team: u.team,
+            pos: { x: u.x, y: u.y + 1.72, z: u.z },
+            entityId: u.id,
+          });
+        }
+        continue;
+      }
+      if ((u.awakenTimer ?? 0) > 0) {
+        u.awakenTimer = Math.max(0, (u.awakenTimer ?? 0) - dt);
+        u.vx = 0;
+        u.vz = 0;
+        u.animState = 'Awaken';
+        u.y = this.map.sampleHeight(u.x, u.z);
+        if (u.awakenTimer <= 0) {
+          const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+          const nearEnemy = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, 26, 0);
+          const marchX = nearEnemy ? nearEnemy.x : clamp(u.x + Math.sin(u.rotation) * 11, -MAP_HALF + 4, MAP_HALF - 4);
+          const marchZ = nearEnemy ? nearEnemy.z : clamp(u.z + Math.cos(u.rotation) * 11, -MAP_HALF + 4, MAP_HALF - 4);
+          this.issueMove([u.id], marchX, marchZ, true);
+        }
+        continue;
+      }
+
+      // Delayed Terracotta Ground-Pound Impact Trigger (fires on exact Kanabo impact frame!)
+      if (u.pendingSummonTimer && u.pendingSummonTimer > 0) {
+        u.pendingSummonTimer = Math.max(0, u.pendingSummonTimer - dt);
+        if (u.pendingSummonTimer <= 0) {
+          u.pendingSummonTimer = 0;
+          const lvl = u.heroLevel ?? 1;
+          const count = 10;
+          const fwdX = Math.sin(u.rotation);
+          const fwdZ = Math.cos(u.rotation);
+          const rightX = Math.cos(u.rotation);
+          const rightZ = -Math.sin(u.rotation);
+          const spawnCoords: string[] = [];
+          for (let ti = 0; ti < count; ti++) {
+            const rank = ti < 5 ? 0 : 1; // 2 disciplined Qin phalanx ranks (front 5, rear 5)
+            const col = (ti % 5) - 2;    // -2, -1, 0, +1, +2
+            const forwardDist = rank === 0 ? 3.55 : 2.15;
+            const lateralDist = col * 1.28 + (rank === 1 ? 0.32 : 0);
+            const sx = clamp(u.x + fwdX * forwardDist + rightX * lateralDist, -MAP_HALF + 3, MAP_HALF - 3);
+            const sz = clamp(u.z + fwdZ * forwardDist + rightZ * lateralDist, -MAP_HALF + 3, MAP_HALF - 3);
+            const w = this.spawnUnitEntity(u.team, 'terracotta_warrior', sx, sz, u.rotation);
+            w.summonTimer = 32.0;
+            w.summonMaxTimer = 32.0;
+            const riseDur = 1.15 + (ti % 5) * 0.08;
+            w.emergeTimer = riseDur;
+            w.emergeMaxTimer = riseDur;
+            w.awakenDelay = 0.24 + ti * 0.145; // Sequential eye-ignition wave across all 10 statues!
+            w.awakenTimer = 0;
+            w.eyesAwakened = false;
+            w.animState = 'Emerge';
+            const lvlHpBonus = (lvl - 1) * 7;
+            w.maxHp += lvlHpBonus;
+            w.hp = w.maxHp;
+            spawnCoords.push(`${sx.toFixed(1)},${sz.toFixed(1)}`);
+          }
+          this.events.push({
+            type: 'hero_terracotta_horde',
+            team: u.team,
+            pos: { x: u.x, y: u.y + 0.6, z: u.z },
+            entityId: u.id,
+            detail: spawnCoords.join(';'),
+          });
+        }
+      }
+
+      // Helpless enemy currently being lifted into Demon Onijutsu's jaws!
+      if (u.devouredByHeroId != null) {
+        const eater = this.units.find(
+          (h) => h.id === u.devouredByHeroId && h.hp > 0 && h.devourVictimId === u.id
+        );
+        if (!eater) {
+          u.devouredByHeroId = null;
+          u.devourDismounted = false;
+        } else {
+          u.vx = 0;
+          u.vz = 0;
+          u.animState = 'Idle';
+          continue;
+        }
+      }
+
+      // Active Hero Devour Grab -> Hoist -> Chomp Progression on Demon Onijutsu
+      if (u.devourVictimId != null) {
+        const nextProg = Math.min(1.0, (u.devourProgress ?? 0) + dt / 1.28);
+        u.devourProgress = nextProg;
+        const victim = this.units.find((v) => v.id === u.devourVictimId);
+        if (!victim || victim.hp <= 0) {
+          if (nextProg >= 1.0) {
+            u.devourVictimId = null;
+            u.devourProgress = 0;
+            u.devourChomped = false;
+          }
+        } else if (nextProg >= 0.72 && !u.devourChomped) {
+          // EXACT CHOMP FRAME: swallow victim inside Demon Onijutsu's jaws & heal!
+          u.devourChomped = true;
+          const healAmount = Math.round(90 + victim.maxHp * 0.25);
+          u.hp = Math.min(u.maxHp, u.hp + healAmount);
+          const mx = u.x + Math.sin(u.rotation) * 0.55;
+          const mz = u.z + Math.cos(u.rotation) * 0.55;
+          const my = u.y + 2.55;
+          victim.devouredByHeroId = null;
+          victim.invulnerableTimer = 0;
+          this.applyDamageToUnit(victim, victim.hp + 9999, 'spirit', u.team, 0.25);
+          // Immediately despawn swallowed victim so no corpse falls back out of Onijutsu's mouth!
+          victim.deathTimer = DEATH_DESPAWN_SECONDS + 0.5;
+          this.grantHeroXpNear(u.team, u.x, u.z, 22);
+          this.events.push({
+            type: 'hero_devour',
+            team: u.team,
+            pos: { x: mx, y: my, z: mz },
+            entityId: u.id,
+            detail: `+${healAmount}`,
+          });
+        }
+        if (nextProg >= 1.0) {
+          u.devourVictimId = null;
+          u.devourProgress = 0;
+          u.devourChomped = false;
+        }
       }
 
       // Active Hero Skill Cast Animation Lock (CastSlam / CastSummon / CastDevour)
@@ -2990,7 +4121,17 @@ export class GameSimulation implements SimCommandHost {
     }
 
     const stats = UNITS[u.kind];
-    if (u.kind === 'villager' && u.stance !== 'aggressive') {
+    if (
+      u.kind === 'edoia_villager' ||
+      u.kind === 'quest_wife' ||
+      u.team === NEUTRAL_TEAM_EDOIA ||
+      (u.kind === 'quest_samurai' && u.team === NEUTRAL_TEAM_QUEST) ||
+      (u.kind === 'villager' && u.stance !== 'aggressive')
+    ) {
+      return;
+    }
+
+    if (this.sunmoPeaceTimer > 0) {
       return;
     }
 
@@ -3001,8 +4142,7 @@ export class GameSimulation implements SimCommandHost {
           ? Math.max(7.5, this.getEffectiveUnitRange(u) + 2.5)
           : Math.max(stats.los * 0.75, this.getEffectiveUnitRange(u) + 4.5);
 
-    const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
-    const targetUnit = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, aggroRange, 0);
+    const targetUnit = this.findNearestHostileUnit(u.x, u.z, u.team, aggroRange, 0);
     if (targetUnit) {
       if (u.stance === 'stand_ground') {
         this.performUnitAttackOnUnit(u, targetUnit);
@@ -3018,7 +4158,7 @@ export class GameSimulation implements SimCommandHost {
     }
 
     if (u.stance === 'aggressive') {
-      const targetBldg = this.findNearestEnemyBuildingInRange(u.x, u.z, enemyTeam, aggroRange);
+      const targetBldg = this.findNearestHostileBuilding(u.x, u.z, u.team, aggroRange);
       if (targetBldg) {
         u.order = {
           kind: 'attack_building',
@@ -3032,7 +4172,7 @@ export class GameSimulation implements SimCommandHost {
 
     // Organic idle life: subtle facing adjustment toward nearby threats
     const threatScan = Math.max(stats.los + 4, 22);
-    const nearThreat = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, threatScan, 0);
+    const nearThreat = this.findNearestHostileUnit(u.x, u.z, u.team, threatScan, 0);
     if (nearThreat) {
       const targetRot = Math.atan2(nearThreat.x - u.x, nearThreat.z - u.z);
       u.rotation = lerpAngle(u.rotation, targetRot, Math.min(1, dt * 2.5));
@@ -3042,10 +4182,9 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private tickUnitMove(u: UnitEntity, dt: number, attackMove: boolean): void {
-    if (attackMove && u.kind !== 'villager') {
-      const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+    if (attackMove && u.kind !== 'villager' && this.sunmoPeaceTimer <= 0 && u.team !== NEUTRAL_TEAM_EDOIA) {
       const scanRange = Math.max(UNITS[u.kind].los * 0.75, this.getEffectiveUnitRange(u) + 4);
-      const enemy = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, scanRange, 0);
+      const enemy = this.findNearestHostileUnit(u.x, u.z, u.team, scanRange, 0);
       if (enemy) {
         const dist = Math.hypot(enemy.x - u.x, enemy.z - u.z);
         if (dist <= this.getEffectiveUnitRange(u) + enemy.radius + u.radius) {
@@ -3057,7 +4196,7 @@ export class GameSimulation implements SimCommandHost {
           return;
         }
       }
-      const enemyBldg = this.findNearestEnemyBuildingInRange(u.x, u.z, enemyTeam, scanRange);
+      const enemyBldg = this.findNearestHostileBuilding(u.x, u.z, u.team, scanRange);
       if (enemyBldg) {
         const dist = Math.hypot(enemyBldg.x - u.x, enemyBldg.z - u.z);
         if (dist <= this.getEffectiveUnitRange(u) + enemyBldg.radius + u.radius) {
@@ -3082,10 +4221,9 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private tickUnitPatrol(u: UnitEntity, dt: number): void {
-    if (u.kind !== 'villager') {
-      const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+    if (u.kind !== 'villager' && this.sunmoPeaceTimer <= 0 && u.team !== NEUTRAL_TEAM_EDOIA) {
       const scanRange = Math.max(10, this.getEffectiveUnitRange(u) + 3);
-      const enemy = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, scanRange, 0);
+      const enemy = this.findNearestHostileUnit(u.x, u.z, u.team, scanRange, 0);
       if (enemy) {
         const dist = Math.hypot(enemy.x - u.x, enemy.z - u.z);
         if (dist <= this.getEffectiveUnitRange(u) + enemy.radius + u.radius) {
@@ -3714,11 +4852,35 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private getEffectiveAttackRate(u: UnitEntity): number {
-    const base = UNITS[u.kind].attackRate;
-    return u.buffTimer && u.buffTimer > 0 ? base / 1.3 : base;
+    let rate = UNITS[u.kind].attackRate;
+    if (u.buffTimer && u.buffTimer > 0) rate /= 1.3;
+    if (u.solarBuffTimer && u.solarBuffTimer > 0) rate /= 1.4; // Dzumamoto Solar Zenith +40% attack speed!
+    return rate;
+  }
+
+  /** Tight, realistic animation-synced windup before projectile launch / melee impact (fixes 3s delayed shots!). */
+  private getAttackWindupSeconds(u: UnitEntity, rate: number): number {
+    const stats = UNITS[u.kind];
+    if (u.kind === 'ozutsu') return Math.min(rate * 0.3, 0.48); // Fuse ignition -> instant cannon boom + recoil!
+    if (u.kind === 'teppo' || u.kind === 'oda_tanegashima') return Math.min(rate * 0.3, 0.30);
+    if (u.kind === 'shinobi' || u.kind === 'iga_jonin') return Math.min(rate * 0.3, 0.22);
+    if (stats.projectileKind) return Math.min(rate * 0.35, 0.36);
+    return Math.min(0.42, rate * (stats.hitTiming ?? 0.35));
+  }
+
+  /** How long the Attack animation clip visibly plays before returning to ready/reload Idle stance. */
+  private getAttackAnimWindow(u: UnitEntity, rate: number): number {
+    const stats = UNITS[u.kind];
+    if (u.kind === 'ozutsu') return 1.15;
+    if (stats.projectileKind) return Math.min(rate, 0.88);
+    return Math.min(rate, 0.92);
   }
 
   private performUnitAttackOnUnit(u: UnitEntity, target: UnitEntity): void {
+    if (this.sunmoPeaceTimer > 0 || !this.areTeamsHostile(u.team, target.team)) {
+      u.animState = 'Idle';
+      return;
+    }
     const stats = UNITS[u.kind];
     const rate = this.getEffectiveAttackRate(u);
     u.vx = 0;
@@ -3728,17 +4890,29 @@ export class GameSimulation implements SimCommandHost {
 
     if (u.attackCooldown <= 0) {
       u.attackSeq++;
-      u.animState = !stats.projectileKind && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+      const useAlt =
+        u.kind === 'hero_shiro' && (u.shiroDismountedTimer ?? 0) <= 0
+          ? u.attackSeq % 2 === 0
+          : !stats.projectileKind && u.attackSeq % 2 === 0;
+      u.animState = useAlt ? 'Attack2' : 'Attack';
       u.attackCooldown = rate;
-      u.pendingAttackTimer = rate * (stats.hitTiming ?? 0.35);
+      u.pendingAttackTimer = this.getAttackWindupSeconds(u, rate);
       u.pendingAttackTargetId = target.id;
       u.pendingAttackTargetType = 'unit';
     } else {
-      u.animState = !stats.projectileKind && u.attackSeq > 0 && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+      const elapsedSinceShot = rate - u.attackCooldown;
+      if (elapsedSinceShot > this.getAttackAnimWindow(u, rate)) {
+        // Reload / recovery stance between shots — never loop phantom firing animations!
+        u.animState = 'Idle';
+      }
     }
   }
 
   private performUnitAttackOnBuilding(u: UnitEntity, target: BuildingEntity): void {
+    if (this.sunmoPeaceTimer > 0 || !this.areTeamsHostile(u.team, target.team)) {
+      u.animState = 'Idle';
+      return;
+    }
     const stats = UNITS[u.kind];
     const rate = this.getEffectiveAttackRate(u);
     u.vx = 0;
@@ -3748,13 +4922,20 @@ export class GameSimulation implements SimCommandHost {
 
     if (u.attackCooldown <= 0) {
       u.attackSeq++;
-      u.animState = !stats.projectileKind && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+      const useAlt =
+        u.kind === 'hero_shiro' && (u.shiroDismountedTimer ?? 0) <= 0
+          ? u.attackSeq % 2 === 0
+          : !stats.projectileKind && u.attackSeq % 2 === 0;
+      u.animState = useAlt ? 'Attack2' : 'Attack';
       u.attackCooldown = rate;
-      u.pendingAttackTimer = rate * (stats.hitTiming ?? 0.35);
+      u.pendingAttackTimer = this.getAttackWindupSeconds(u, rate);
       u.pendingAttackTargetId = target.id;
       u.pendingAttackTargetType = 'building';
     } else {
-      u.animState = !stats.projectileKind && u.attackSeq > 0 && u.attackSeq % 2 === 0 ? 'Attack2' : 'Attack';
+      const elapsedSinceShot = rate - u.attackCooldown;
+      if (elapsedSinceShot > this.getAttackAnimWindow(u, rate)) {
+        u.animState = 'Idle';
+      }
     }
   }
 
@@ -3766,7 +4947,10 @@ export class GameSimulation implements SimCommandHost {
         return 'musket_fired';
       case 'shuriken':
         return 'shuriken_fired';
+      case 'dragon_fireball':
+        return 'hero_dragon_fireball';
       case 'arrow':
+      case 'shiro_arrow':
       case 'spirit_bolt':
       default:
         return 'arrow_fired';
@@ -3775,7 +4959,8 @@ export class GameSimulation implements SimCommandHost {
 
   private getProjectileArcHeight(kind: ProjectileKind, isBuildingTarget: boolean): number {
     if (kind === 'boulder') return isBuildingTarget ? 8.5 : 7.5;
-    if (kind === 'arrow') return isBuildingTarget ? 2.0 : 1.8;
+    if (kind === 'arrow' || kind === 'shiro_arrow') return isBuildingTarget ? 2.0 : 1.7;
+    if (kind === 'dragon_fireball') return 1.1;
     return 0;
   }
 
@@ -3893,7 +5078,7 @@ export class GameSimulation implements SimCommandHost {
             arcHeight,
             isFlaming: isFlaming || undefined,
             effectSlow: u.kind === 'iga_jonin' ? 2.2 : undefined,
-            effectBurn: u.kind === 'iga_jonin' ? 2.6 : undefined,
+            effectBurn: u.kind === 'iga_jonin' ? 2.6 : u.kind === 'kansai_dragon' ? 3.0 : undefined,
           });
         }
         this.events.push({
@@ -3902,6 +5087,29 @@ export class GameSimulation implements SimCommandHost {
           pos: { x: u.x, y: startY, z: u.z },
           entityId: u.id,
         });
+
+        // Mounted Shiro & Dragon Kansai simultaneous combat:
+        // Shiro fires his bow AND if an enemy is within melee bite/claw reach, Kansai bites/claws them!
+        if (u.kind === 'hero_shiro' && (u.shiroDismountedTimer ?? 0) <= 0) {
+          const meleeReach = 3.05;
+          let biteTarget: UnitEntity | null =
+            Math.hypot(target.x - u.x, target.z - u.z) <= meleeReach + target.radius ? target : null;
+          if (!biteTarget) {
+            const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
+            biteTarget = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, meleeReach + 0.5, 0);
+          }
+          if (biteTarget && biteTarget.hp > 0) {
+            const biteDmg = 10 + Math.floor(((u.heroLevel ?? 1) - 1) * 1.5);
+            this.applyDamageToUnit(biteTarget, biteDmg, 'melee', u.team, 0.2);
+            this.events.push({
+              type: 'melee_hit',
+              team: u.team,
+              pos: { x: biteTarget.x, y: biteTarget.y + 1.0, z: biteTarget.z },
+              entityId: u.id,
+              detail: 'dragon_claw',
+            });
+          }
+        }
       } else if ((u.kind === 'cavalry' || u.kind === 'takeda_akazonae') && u.isCharged) {
         u.isCharged = false;
         u.chargeTimer = 0;
@@ -4173,8 +5381,9 @@ export class GameSimulation implements SimCommandHost {
 
     const candX = clamp(u.x + vx * dt, -MAP_HALF + 2, MAP_HALF - 2);
     const candZ = clamp(u.z + vz * dt, -MAP_HALF + 2, MAP_HALF - 2);
+    const flying = this.isUnitFlying(u);
 
-    if (this.nav.isWorldWalkable(candX, candZ)) {
+    if (flying || this.nav.isWorldWalkable(candX, candZ)) {
       u.x = candX;
       u.z = candZ;
     } else if (this.nav.isWorldWalkable(candX, u.z)) {
@@ -4215,8 +5424,9 @@ export class GameSimulation implements SimCommandHost {
       }
     }
 
-    u.animState =
-      u.order.kind === 'return_resource' && u.carryAmount > 0
+    u.animState = flying
+      ? 'Fly'
+      : u.order.kind === 'return_resource' && u.carryAmount > 0
         ? 'Carry'
         : run
           ? 'Run'
@@ -5037,14 +6247,16 @@ export class GameSimulation implements SimCommandHost {
     });
 
     if (p.splashRadius > 0) {
-      const enemyTeam: TeamId = p.team === 0 ? 1 : 0;
       const isNeutralYokai = p.sourceAnimalId !== undefined;
       for (const u of this.units) {
-        if ((!isNeutralYokai && u.team !== enemyTeam) || u.hp <= 0 || u.garrisonedInId !== null) continue;
+        if ((!isNeutralYokai && !this.areTeamsHostile(p.team, u.team)) || u.hp <= 0 || u.garrisonedInId !== null) continue;
         const d = Math.hypot(u.x - p.targetPos.x, u.z - p.targetPos.z);
         if (d <= p.splashRadius + u.radius) {
           const falloff = 1 - (d / (p.splashRadius + u.radius)) * 0.45;
           this.applyDamageToUnit(u, Math.round(p.damage * falloff), p.damageType, p.team);
+          if (u.hp > 0 && !isNeutralYokai) {
+            this.triggerLongRangeCounterAggro(u, p.startPos.x, p.startPos.z);
+          }
           if (p.kind === 'boulder') {
             this.applyKnockback(u, p.targetPos.x, p.targetPos.z, 7.8 * falloff);
           } else {
@@ -5054,10 +6266,13 @@ export class GameSimulation implements SimCommandHost {
       }
       if (!isNeutralYokai || p.bonusVsBuilding > 0) {
         for (const b of this.buildings) {
-          if (b.team !== enemyTeam || b.hp <= 0) continue;
+          if (!this.areTeamsHostile(p.team, b.team) || b.hp <= 0) continue;
           const d = Math.hypot(b.x - p.targetPos.x, b.z - p.targetPos.z);
           if (d <= p.splashRadius + b.radius) {
             this.applyDamageToBuilding(b, p.damage + p.bonusVsBuilding, p.damageType, p.team);
+            if (!isNeutralYokai) {
+              this.alertDefendersNearPoint(b.team, b.x, b.z, p.startPos.x, p.startPos.z, 15.0);
+            }
           }
         }
       }
@@ -5068,6 +6283,9 @@ export class GameSimulation implements SimCommandHost {
       const target = this.units.find((u) => u.id === p.targetId && u.hp > 0);
       if (target) {
         this.applyDamageToUnit(target, p.damage, p.damageType, p.team);
+        if (target.hp > 0 && p.sourceAnimalId === undefined) {
+          this.triggerLongRangeCounterAggro(target, p.startPos.x, p.startPos.z);
+        }
         if (p.kind === 'musket_ball') {
           this.applyKnockback(target, p.startPos.x, p.startPos.z, 3.8);
         } else {
@@ -5078,6 +6296,9 @@ export class GameSimulation implements SimCommandHost {
       const bldg = this.buildings.find((b) => b.id === p.targetId && b.hp > 0);
       if (bldg) {
         this.applyDamageToBuilding(bldg, p.damage + p.bonusVsBuilding, p.damageType, p.team);
+        if (p.sourceAnimalId === undefined) {
+          this.alertDefendersNearPoint(bldg.team, bldg.x, bldg.z, p.startPos.x, p.startPos.z, 15.0);
+        }
       }
     } else if (p.targetType === 'animal' && p.targetId !== null) {
       const animal = this.animals.find((a) => a.id === p.targetId && !a.dead);
@@ -5206,6 +6427,11 @@ export class GameSimulation implements SimCommandHost {
     if (u.stealthTimer && u.stealthTimer > 0) {
       speed *= 1.22;
     }
+    if (u.kind === 'hero_shiro' && (u.flyingTimer ?? 0) > 0) {
+      speed *= 1.42;
+    } else if (u.kind === 'hero_shiro' && (u.shiroDismountedTimer ?? 0) > 0) {
+      speed *= 0.84;
+    }
     if (u.slowTimer && u.slowTimer > 0) {
       speed *= 0.55;
     }
@@ -5234,6 +6460,7 @@ export class GameSimulation implements SimCommandHost {
       for (let j = 0; j < this.units.length; j++) {
         const u = this.units[j]!;
         if (u.team === f.team || u.hp <= 0 || u.garrisonedInId !== null) continue;
+        if (u.fireImmune || u.isDemonCopy || (u.invulnerableTimer ?? 0) > 0) continue;
         const apx = u.x - f.startX;
         const apz = u.z - f.startZ;
         const t = clamp((apx * abx + apz * abz) / abLenSq, 0, 1);
@@ -5241,8 +6468,10 @@ export class GameSimulation implements SimCommandHost {
         const cz = f.startZ + abz * t;
         const dist = Math.hypot(u.x - cx, u.z - cz);
         if (dist <= halfW + u.radius) {
-          this.applyDamageToUnit(u, tickDmg, 'spirit', f.team, 0.24);
-          u.burnTimer = Math.max(u.burnTimer ?? 0, 4.0);
+          this.applyDamageToUnit(u, tickDmg, 'spirit', f.team, 0.24, true);
+          if (u.hp > 0) {
+            u.burnTimer = Math.max(u.burnTimer ?? 0, 4.0);
+          }
         }
       }
       // Also scorch hostile mythic yokai caught in the lava crack!
@@ -5258,6 +6487,84 @@ export class GameSimulation implements SimCommandHost {
           const heroSrc = this.units.find((u) => u.id === f.sourceUnitId) ?? null;
           this.applyDamageToAnimal(a, tickDmg, heroSrc);
         }
+      }
+    }
+  }
+
+  private updateSolarSuns(dt: number): void {
+    for (let i = this.solarSuns.length - 1; i >= 0; i--) {
+      const s = this.solarSuns[i]!;
+      s.age += dt;
+      const caster = this.units.find((u) => u.id === s.casterUnitId && u.hp > 0 && u.garrisonedInId === null);
+      if (caster) {
+        s.x = caster.x;
+        s.y = caster.y + 5.2;
+        s.z = caster.z;
+      }
+
+      // At 1.35s: Sun reaches full solar zenith -> incinerate 10 random non-commander enemies & grant +40% atk/spd for 8s!
+      if (!s.detonated && s.age >= 1.35) {
+        s.detonated = true;
+        const strikeRadSq = 28.0 * 28.0;
+        const candidates: UnitEntity[] = [];
+        for (let j = 0; j < this.units.length; j++) {
+          const u = this.units[j]!;
+          if (u.team === s.team || u.hp <= 0 || u.garrisonedInId !== null) continue;
+          if (u.kind === 'daimyo' || UNITS[u.kind].isAltarHero) continue; // Exclude Commanders & Heroes!
+          if ((u.invulnerableTimer ?? 0) > 0) continue;
+          const dx = u.x - s.x;
+          const dz = u.z - s.z;
+          if (dx * dx + dz * dz <= strikeRadSq) {
+            candidates.push(u);
+          }
+        }
+        // Deterministic Fisher-Yates shuffle to pick 10 random enemy targets
+        for (let k = candidates.length - 1; k > 0; k--) {
+          const r = Math.floor(this.rng() * (k + 1));
+          const tmp = candidates[k]!;
+          candidates[k] = candidates[r]!;
+          candidates[r] = tmp;
+        }
+        const victims = candidates.slice(0, 10);
+        for (let k = 0; k < victims.length; k++) {
+          const v = victims[k]!;
+          const vx = v.x;
+          const vy = v.y;
+          const vz = v.z;
+          this.applyDamageToUnit(v, v.maxHp + 9999, 'spirit', s.team, 0.42, false);
+          this.events.push({
+            type: 'hero_solar_zenith_strike',
+            team: s.team,
+            pos: { x: vx, y: vy + 0.8, z: vz },
+            entityId: v.id,
+            detail: `${s.x.toFixed(1)},${s.y.toFixed(1)},${s.z.toFixed(1)}`,
+          });
+        }
+        // Grant +40% attack speed & +40% attack damage for 8 seconds to Dzumamoto and all nearby allies!
+        const buffRadSq = 18.0 * 18.0;
+        for (let j = 0; j < this.units.length; j++) {
+          const ally = this.units[j]!;
+          if (ally.team !== s.team || ally.hp <= 0 || ally.garrisonedInId !== null) continue;
+          const dx = ally.x - s.x;
+          const dz = ally.z - s.z;
+          if (dx * dx + dz * dz <= buffRadSq) {
+            ally.solarBuffTimer = Math.max(ally.solarBuffTimer ?? 0, 8.0);
+          }
+        }
+        // Always emit a zenith climax pulse even if no non-commander enemies were in range
+        if (victims.length === 0) {
+          this.events.push({
+            type: 'hero_solar_zenith_strike',
+            team: s.team,
+            pos: { x: s.x, y: s.y - 3.5, z: s.z },
+            entityId: s.casterUnitId,
+            detail: `${s.x.toFixed(1)},${s.y.toFixed(1)},${s.z.toFixed(1)}`,
+          });
+        }
+      }
+
+      if (s.age >= s.maxLife) {
+        this.solarSuns.splice(i, 1);
       }
     }
   }
@@ -5344,6 +6651,12 @@ export class GameSimulation implements SimCommandHost {
     if (this.hasDaimyoAura(attacker)) {
       atk = Math.round(atk * 1.2);
     }
+    if (attacker.solarBuffTimer && attacker.solarBuffTimer > 0) {
+      atk = Math.round(atk * 1.4); // Dzumamoto Solar Zenith +40% damage!
+    }
+    if (attacker.curseTimer && attacker.curseTimer > 0) {
+      atk = Math.max(1, Math.round(atk * 0.62)); // Dzumamoto Eclipse Curse -38% damage!
+    }
 
     let bonus = 0;
     if (target) {
@@ -5368,9 +6681,24 @@ export class GameSimulation implements SimCommandHost {
     rawDamage: number,
     damageType: DamageType,
     attackerTeam: TeamId,
-    flashDuration = 0.22
+    flashDuration = 0.22,
+    isFire = false
   ): void {
     if (target.hp <= 0) return;
+    // Shield of Goddess Sunmo (Edoia Pacifists) & Active Gift of Sunmo (30s Global Peace): ZERO damage!
+    if (target.team === NEUTRAL_TEAM_EDOIA || this.sunmoPeaceTimer > 0) return;
+    // Shumon Nomads steal gold & food when raiding villagers!
+    if (attackerTeam === NEUTRAL_TEAM_SHUMON && target.kind === 'villager' && isPlayableTeam(target.team)) {
+      const victimPlayer = this.players[target.team];
+      victimPlayer.resources.food = Math.max(0, victimPlayer.resources.food - 25);
+      victimPlayer.resources.gold = Math.max(0, victimPlayer.resources.gold - 25);
+    }
+    // Full Invulnerability (Dzumamoto 5s Solar Transcendence), Devour-grabbed victim & emerging Terracotta protection!
+    if ((target.invulnerableTimer ?? 0) > 0) return;
+    if (target.devouredByHeroId != null) return;
+    if ((target.emergeTimer ?? 0) > 0 || (target.awakenDelay ?? 0) > 0) return;
+    // Fire resistance / immunity (Demon Copies & Demon Onijutsu)!
+    if (isFire && (target.fireImmune || target.isDemonCopy)) return;
     const stats = UNITS[target.kind];
     const targetPlayer = this.players[target.team];
 
@@ -5445,6 +6773,48 @@ export class GameSimulation implements SimCommandHost {
         targetPlayer.heroSavedKind = target.kind;
         targetPlayer.heroSavedLevel = target.heroLevel ?? 1;
         targetPlayer.heroSavedXp = target.heroXp ?? 0;
+        // Fate-link: if Dragon Rider Shiro dies while separated, Dragon Kansai dies with him!
+        if (target.kind === 'hero_shiro') {
+          for (let di = 0; di < this.units.length; di++) {
+            const dr = this.units[di]!;
+            if (dr.kind === 'kansai_dragon' && dr.dragonOwnerHeroId === target.id && dr.hp > 0) {
+              dr.hp = 0;
+              dr.animState = 'Death';
+              dr.deathTimer = 0;
+              dr.vx = 0;
+              dr.vz = 0;
+              dr.selected = false;
+              dr.order = { kind: 'idle' };
+              this.events.push({
+                type: 'unit_died',
+                team: dr.team,
+                pos: { x: dr.x, y: dr.y + 1.2, z: dr.z },
+                entityId: dr.id,
+              });
+            }
+          }
+        }
+      } else if (target.kind === 'kansai_dragon') {
+        // If separate Kansai falls early, immediately reunite his spirit back with Shiro!
+        const owner =
+          target.dragonOwnerHeroId != null
+            ? this.units.find((h) => h.id === target.dragonOwnerHeroId && h.hp > 0)
+            : null;
+        if (owner) {
+          owner.shiroDismountedTimer = 0;
+          this.events.push({
+            type: 'hero_dragon_reunite',
+            team: owner.team,
+            pos: { x: owner.x, y: owner.y + 1.6, z: owner.z },
+            entityId: owner.id,
+          });
+        }
+      } else if (target.kind !== 'daimyo' && target.kind !== 'terracotta_warrior' && !target.isDemonCopy) {
+        // Record fallen regular warriors (both enemy & ally) for Demon Onijutsu's Ultimate [4]!
+        this.fallenUnits.push({ kind: target.kind, team: target.team });
+        if (this.fallenUnits.length > 64) {
+          this.fallenUnits.shift();
+        }
       }
       targetPlayer.stats.unitsLost++;
       if (attackerTeam !== target.team) {
@@ -5471,6 +6841,7 @@ export class GameSimulation implements SimCommandHost {
 
   private applyKnockback(target: UnitEntity, fromX: number, fromZ: number, impulse: number): void {
     if (target.hp <= 0 || target.garrisonedInId !== null) return;
+    if ((target.invulnerableTimer ?? 0) > 0) return;
     const scale = target.kind === 'ozutsu' ? 0.2 : 1.0;
     const dx = target.x - fromX;
     const dz = target.z - fromZ;
@@ -5505,6 +6876,16 @@ export class GameSimulation implements SimCommandHost {
     attackerTeam: TeamId
   ): void {
     if (target.hp <= 0) return;
+    if (target.team === NEUTRAL_TEAM_EDOIA || this.sunmoPeaceTimer > 0) return;
+    if (
+      attackerTeam === NEUTRAL_TEAM_SHUMON &&
+      isPlayableTeam(target.team) &&
+      (target.kind === 'town_center' || target.kind === 'mill' || target.kind === 'mining_camp' || target.kind === 'market')
+    ) {
+      const vp = this.players[target.team];
+      vp.resources.food = Math.max(0, vp.resources.food - 15);
+      vp.resources.gold = Math.max(0, vp.resources.gold - 15);
+    }
     const stats = BUILDINGS[target.kind];
     const targetPlayer = this.players[target.team];
 
@@ -5671,7 +7052,7 @@ export class GameSimulation implements SimCommandHost {
     const player = this.players[team];
     let pop = 0;
     for (const u of this.units) {
-      if (u.team === team && u.hp > 0) {
+      if (u.team === team && u.hp > 0 && !u.isDemonCopy) {
         pop += UNITS[u.kind].popCost;
       }
     }
@@ -5691,14 +7072,21 @@ export class GameSimulation implements SimCommandHost {
 
   private checkVictoryConditions(): void {
     if (this.mode === 'training' || this.tick < 20 || this.winner !== null) return;
-    for (const team of [0, 1] as const) {
+    let aliveTeams: PlayableTeamId[] = [];
+    for (const team of this.activeTeams) {
+      if (this.players[team].defeated) continue;
       const hasAliveBuilding = this.buildings.some((b) => b.team === team && b.hp > 0);
       const hasAliveUnit = this.units.some((u) => u.team === team && u.hp > 0);
       if (!hasAliveBuilding && !hasAliveUnit) {
         this.players[team].defeated = true;
-        this.winner = team === 0 ? 1 : 0;
-        break;
+      } else {
+        aliveTeams.push(team);
       }
+    }
+    if (aliveTeams.length === 1) {
+      this.winner = aliveTeams[0]!;
+    } else if (aliveTeams.length === 0) {
+      this.winner = this.activeTeams[0] ?? 0;
     }
   }
 
@@ -5760,10 +7148,10 @@ export class GameSimulation implements SimCommandHost {
     return best;
   }
 
-  private findNearestEnemyUnitInRange(
+  private findNearestHostileUnit(
     x: number,
     z: number,
-    enemyTeam: TeamId,
+    myTeam: TeamId,
     maxRange: number,
     minRange: number
   ): UnitEntity | null {
@@ -5771,7 +7159,9 @@ export class GameSimulation implements SimCommandHost {
     let bestDist = Infinity;
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i]!;
-      if (u.team !== enemyTeam || u.hp <= 0 || u.garrisonedInId !== null || (u.stealthTimer ?? 0) > 0) continue;
+      if (!this.areTeamsHostile(myTeam, u.team) || u.hp <= 0 || u.garrisonedInId !== null || (u.stealthTimer ?? 0) > 0) {
+        continue;
+      }
       const d = Math.hypot(u.x - x, u.z - z);
       if (d <= maxRange + u.radius && d >= minRange && d < bestDist) {
         bestDist = d;
@@ -5779,6 +7169,459 @@ export class GameSimulation implements SimCommandHost {
       }
     }
     return best;
+  }
+
+  private findNearestHostileBuilding(
+    x: number,
+    z: number,
+    myTeam: TeamId,
+    maxRange: number
+  ): BuildingEntity | null {
+    let best: BuildingEntity | null = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (!this.areTeamsHostile(myTeam, b.team) || b.hp <= 0) continue;
+      const d = Math.hypot(b.x - x, b.z - z);
+      if (d <= maxRange + b.radius && d < bestDist) {
+        bestDist = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  private spawnQuestSettlements(): void {
+    const qz = this.map.questZones;
+
+    const placeQuestBuilding = (team: TeamId, kind: BuildingKind, x: number, z: number, rot = 0): BuildingEntity => {
+      const stats = BUILDINGS[kind];
+      const maxHp = Math.round(stats.hp * (team === NEUTRAL_TEAM_EDOIA ? 10 : 0.85));
+      const b: BuildingEntity = {
+        id: this.nextId++,
+        kind,
+        team,
+        civ: this.players[team].civ,
+        x,
+        y: this.map.sampleHeight(x, z),
+        z,
+        rotation: rot,
+        hp: maxHp,
+        maxHp,
+        radius: stats.footprintRadius,
+        isConstructed: true,
+        buildProgress: 1,
+        queue: [],
+        rallyPoint: null,
+        garrisonedUnitIds: [],
+        attackCooldown: 0,
+        targetEntityId: null,
+        selected: false,
+        controlGroup: null,
+      };
+      this.buildings.push(b);
+      return b;
+    };
+
+    // 1. QUEST 1: Samurai's Grand Yashiki Homestead + Quest Samurai & Bandit Hideout with Captive Wife!
+    placeQuestBuilding(NEUTRAL_TEAM_QUEST, 'town_center', qz.samuraiHouse.x, qz.samuraiHouse.z, 0.3);
+    placeQuestBuilding(NEUTRAL_TEAM_QUEST, 'house', qz.samuraiHouse.x - 5.2, qz.samuraiHouse.z + 3.2, 0.6);
+    const sam = this.spawnUnitEntity(NEUTRAL_TEAM_QUEST, 'quest_samurai', qz.samuraiHouse.x + 5.2, qz.samuraiHouse.z - 3.0, -0.5);
+    sam.stance = 'stand_ground';
+
+    placeQuestBuilding(NEUTRAL_TEAM_SHUMON, 'lumber_camp', qz.banditCamp.x - 3.6, qz.banditCamp.z - 2.6, 0.7);
+    const wife = this.spawnUnitEntity(NEUTRAL_TEAM_QUEST, 'quest_wife', qz.banditCamp.x, qz.banditCamp.z, 0.2);
+    wife.stance = 'stand_ground';
+
+    const banditIds: number[] = [];
+    const banditOffsets: Array<{ kind: UnitKind; dx: number; dz: number }> = [
+      { kind: 'bandit_raider', dx: 2.8, dz: 1.6 },
+      { kind: 'bandit_raider', dx: -2.6, dz: 2.2 },
+      { kind: 'bandit_raider', dx: 1.4, dz: -2.8 },
+      { kind: 'yumi', dx: -3.2, dz: -1.4 },
+      { kind: 'yumi', dx: 3.4, dz: -1.6 },
+    ];
+    for (const bo of banditOffsets) {
+      const bUnit = this.spawnUnitEntity(NEUTRAL_TEAM_SHUMON, bo.kind, qz.banditCamp.x + bo.dx, qz.banditCamp.z + bo.dz, Math.atan2(-bo.dx, -bo.dz));
+      bUnit.stance = 'defensive';
+      banditIds.push(bUnit.id);
+    }
+
+    this.samuraiQuest = {
+      phase: 'inactive',
+      acceptedByTeam: null,
+      samuraiUnitId: sam.id,
+      wifeUnitId: wife.id,
+      housePos: { ...qz.samuraiHouse },
+      campPos: { ...qz.banditCamp },
+      banditIds,
+      banditsAlive: banditIds.length,
+    };
+
+    // 2. QUEST 2: Peaceful Edoia Pacifist City (Shield of Goddess Sunmo) & Shumon Nomad Village!
+    const ec = qz.edoiaCity;
+    placeQuestBuilding(NEUTRAL_TEAM_EDOIA, 'shrine', ec.x, ec.z, 0.2);
+    placeQuestBuilding(NEUTRAL_TEAM_EDOIA, 'house', ec.x - 6.2, ec.z + 3.4, 0.6);
+    placeQuestBuilding(NEUTRAL_TEAM_EDOIA, 'house', ec.x + 6.0, ec.z + 3.2, -0.5);
+    placeQuestBuilding(NEUTRAL_TEAM_EDOIA, 'house', ec.x + 0.4, ec.z - 6.4, 0.1);
+    for (let i = 0; i < 5; i++) {
+      const ang = (i / 5) * Math.PI * 2;
+      const ev = this.spawnUnitEntity(NEUTRAL_TEAM_EDOIA, 'edoia_villager', ec.x + Math.cos(ang) * 4.4, ec.z + Math.sin(ang) * 4.4, ang + Math.PI);
+      ev.stance = 'stand_ground';
+      ev.invulnerableTimer = 999999;
+    }
+
+    // Shumon Nomad Camp (2 Stables + Camp Center + Houses + 8 anti-cavalry Shumon Nomad Riders!)
+    const sc = qz.shumonVillage;
+    const shumonBldgs: BuildingEntity[] = [
+      placeQuestBuilding(NEUTRAL_TEAM_SHUMON, 'town_center', sc.x, sc.z, -0.4),
+      placeQuestBuilding(NEUTRAL_TEAM_SHUMON, 'stable', sc.x - 7.8, sc.z + 2.8, 0.4),
+      placeQuestBuilding(NEUTRAL_TEAM_SHUMON, 'stable', sc.x + 7.4, sc.z - 3.2, -0.6),
+      placeQuestBuilding(NEUTRAL_TEAM_SHUMON, 'house', sc.x - 4.2, sc.z - 7.2, 0.2),
+      placeQuestBuilding(NEUTRAL_TEAM_SHUMON, 'house', sc.x + 4.8, sc.z + 6.8, -0.3),
+    ];
+    const shumonUnitIds: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2;
+      const rad = i % 2 === 0 ? 5.6 : 8.4;
+      const rider = this.spawnUnitEntity(
+        NEUTRAL_TEAM_SHUMON,
+        'shumon_rider',
+        sc.x + Math.cos(ang) * rad,
+        sc.z + Math.sin(ang) * rad,
+        ang
+      );
+      rider.stance = 'defensive';
+      shumonUnitIds.push(rider.id);
+    }
+
+    this.edoiaQuest = {
+      phase: 'inactive',
+      acceptedByTeam: null,
+      edoiaCenter: { ...ec },
+      shumonCenter: { ...sc },
+      shumonBuildingIds: shumonBldgs.map((b) => b.id),
+      shumonUnitIds,
+      shumonRemaining: shumonBldgs.length + shumonUnitIds.length,
+      nextRaidTime: 600.0, // Autonomous Shumon Nomad Raids begin after minute 10 (600s)!
+    };
+  }
+
+  private updateQuests(dt: number): void {
+    this.questAccum += dt;
+    if (this.questAccum < 0.25) return;
+    this.questAccum = 0;
+
+    // --- QUEST 1: SAMURAI'S CAPTIVE WIFE ---
+    const sq = this.samuraiQuest;
+    const samurai = sq.samuraiUnitId != null ? this.units.find((u) => u.id === sq.samuraiUnitId && u.hp > 0) : null;
+    const wife = sq.wifeUnitId != null ? this.units.find((u) => u.id === sq.wifeUnitId && u.hp > 0) : null;
+
+    // Update live bandit count
+    let aliveBandits = 0;
+    for (let i = 0; i < sq.banditIds.length; i++) {
+      const bu = this.units.find((u) => u.id === sq.banditIds[i] && u.hp > 0);
+      if (bu) aliveBandits++;
+    }
+    sq.banditsAlive = aliveBandits;
+
+    if (sq.phase === 'inactive' && samurai) {
+      // Check if any playable clan's warrior approaches the Samurai!
+      const visitor = this.units.find(
+        (u) => isPlayableTeam(u.team) && u.hp > 0 && u.garrisonedInId === null && Math.hypot(u.x - samurai.x, u.z - samurai.z) <= 9.5
+      );
+      if (visitor) {
+        sq.phase = 'active';
+        sq.acceptedByTeam = visitor.team;
+        this.fog.revealAreaForTeam(visitor.team, sq.campPos.x, sq.campPos.z, 13);
+        this.activeDialog = {
+          id: this.nextDialogId++,
+          speaker: 'Самурай-хозяин усадьбы',
+          title: 'Квест: Пленница разбойников',
+          text: 'Остановись, благородный воин! Разбойники напали на мой дом и увели мою жену в своё логово! Я отметил место на карте. Перебей бандитов и приведи её ко мне живой — я щедро отблагодарю тебя!',
+          questKind: 'samurai',
+          targetPos: { ...sq.campPos },
+        };
+        this.dialogClearTimer = 14.0;
+        this.events.push({
+          type: 'quest_accepted',
+          team: visitor.team,
+          pos: { x: sq.campPos.x, y: this.map.sampleHeight(sq.campPos.x, sq.campPos.z) + 1.0, z: sq.campPos.z },
+          detail: 'samurai_wife',
+        });
+      }
+    } else if ((sq.phase === 'active' || sq.phase === 'rescued') && !wife) {
+      // Wife was killed! Wait for player to return to Samurai for tragic confrontation!
+      sq.phase = 'wife_dead';
+      this.activeDialog = {
+        id: this.nextDialogId++,
+        speaker: 'Вестник битвы',
+        title: 'Жена самурая погибла!',
+        text: 'Связанная пленница погибла в бою... Будьте осторожны, если вернётесь к дому самурая с этой вестью!',
+        questKind: 'samurai',
+        targetPos: { ...sq.housePos },
+      };
+      this.dialogClearTimer = 10.0;
+      this.events.push({
+        type: 'quest_failed',
+        team: sq.acceptedByTeam ?? 0,
+        pos: { x: sq.housePos.x, y: this.map.sampleHeight(sq.housePos.x, sq.housePos.z) + 1.0, z: sq.housePos.z },
+        detail: 'wife_dead',
+      });
+    } else if (sq.phase === 'wife_dead' && samurai) {
+      // Player approaches grieving Samurai -> he erupts in fury and attacks!
+      const visitor = this.units.find(
+        (u) => isPlayableTeam(u.team) && u.hp > 0 && u.garrisonedInId === null && Math.hypot(u.x - samurai.x, u.z - samurai.z) <= 10.5
+      );
+      if (visitor) {
+        sq.phase = 'hostile';
+        samurai.team = NEUTRAL_TEAM_SHUMON;
+        samurai.maxHp = 560;
+        samurai.hp = 560;
+        samurai.stance = 'aggressive';
+        samurai.order = { kind: 'attack_unit', targetId: visitor.id, targetPos: { x: visitor.x, z: visitor.z } };
+        samurai.waypoints = this.findUnitPath(samurai, visitor.x, visitor.z);
+        this.activeDialog = {
+          id: this.nextDialogId++,
+          speaker: 'Обезумевший Самурай',
+          title: 'Месть за жену!',
+          text: 'Ты не уберёг её!! Моя жена мертва по твоей вине! Обнажай клинок — сегодня ты заплатишь за это жизнью!',
+          questKind: 'samurai',
+          targetPos: { x: samurai.x, z: samurai.z },
+        };
+        this.dialogClearTimer = 11.0;
+      }
+    } else if (sq.phase === 'active' && aliveBandits === 0 && wife) {
+      // All bandits slain -> Wife is freed & ready to be escorted back to her husband!
+      sq.phase = 'rescued';
+      if (sq.acceptedByTeam === null) {
+        const rescuer = this.units.find(
+          (u) => isPlayableTeam(u.team) && u.hp > 0 && Math.hypot(u.x - wife.x, u.z - wife.z) <= 20
+        );
+        sq.acceptedByTeam = rescuer?.team ?? 0;
+      }
+      this.activeDialog = {
+        id: this.nextDialogId++,
+        speaker: 'Жена самурая',
+        title: 'Пленница освобождена!',
+        text: 'Спасибо за спасение! Пожалуйста, проводи меня обратно к дому мужа — я буду идти прямо за твоими воинами!',
+        questKind: 'samurai',
+        targetPos: { ...sq.housePos },
+      };
+      this.dialogClearTimer = 12.0;
+      this.events.push({
+        type: 'quest_updated',
+        team: sq.acceptedByTeam ?? 0,
+        pos: { x: wife.x, y: wife.y + 1.0, z: wife.z },
+        detail: 'wife_rescued',
+      });
+    } else if (sq.phase === 'rescued' && wife) {
+      // Wife follows nearest friendly unit of rescuer team (or walks directly to husband if close!)
+      const targetHome = samurai ? { x: samurai.x, z: samurai.z } : sq.housePos;
+      const distHome = Math.hypot(wife.x - targetHome.x, wife.z - targetHome.z);
+      if (distHome <= 8.5) {
+        // QUEST 1 COMPLETED!! Grant generous reward + Samurai & Wife mount horse and ride off map!
+        sq.phase = 'completed';
+        const winTeam = sq.acceptedByTeam ?? 0;
+        const p = this.players[winTeam];
+        if (p) {
+          p.resources.gold += 450;
+          p.resources.food += 350;
+          p.resources.wood += 250;
+        }
+        this.grantHeroXpNear(winTeam, targetHome.x, targetHome.z, 200);
+        this.activeDialog = {
+          id: this.nextDialogId++,
+          speaker: 'Самурай и его жена',
+          title: 'Квест выполнен! (+450 Золота, +350 Еды, +250 Дерева)',
+          text: 'Благодарю от всего сердца! Прими это золото и припасы. Теперь мы садимся на коня и уезжаем прочь от этой войны. Да хранят тебя ками!',
+          questKind: 'samurai',
+        };
+        this.dialogClearTimer = 12.0;
+
+        // Calculate yaw riding straight off the nearest map edge!
+        const rideYaw = Math.atan2(targetHome.x, targetHome.z);
+        this.events.push({
+          type: 'quest_samurai_depart',
+          team: winTeam,
+          pos: { x: targetHome.x, y: this.map.sampleHeight(targetHome.x, targetHome.z), z: targetHome.z },
+          detail: `${rideYaw.toFixed(2)}`,
+        });
+        this.events.push({
+          type: 'quest_completed',
+          team: winTeam,
+          pos: { x: targetHome.x, y: this.map.sampleHeight(targetHome.x, targetHome.z) + 1.2, z: targetHome.z },
+          detail: 'samurai_wife',
+        });
+
+        // Cleanly remove both Samurai & Wife so the mounted pair rides away smoothly!
+        if (samurai) {
+          samurai.hp = 0;
+          samurai.deathTimer = DEATH_DESPAWN_SECONDS + 1;
+        }
+        wife.hp = 0;
+        wife.deathTimer = DEATH_DESPAWN_SECONDS + 1;
+      } else if (distHome <= 16.0) {
+        // Wife sees her husband's home and runs eagerly toward him!
+        wife.order = { kind: 'move', targetPos: { ...targetHome } };
+        wife.waypoints = this.findUnitPath(wife, targetHome.x, targetHome.z);
+      } else {
+        // Follow nearest escorting unit of acceptedByTeam within 16m
+        const escortTeam = sq.acceptedByTeam ?? 0;
+        let escort: UnitEntity | null = null;
+        let bestD = 16.5;
+        for (let i = 0; i < this.units.length; i++) {
+          const u = this.units[i]!;
+          if (u.team !== escortTeam || u.hp <= 0 || u.garrisonedInId !== null) continue;
+          const d = Math.hypot(u.x - wife.x, u.z - wife.z);
+          if (d < bestD) {
+            bestD = d;
+            escort = u;
+          }
+        }
+        if (escort && bestD > 3.2) {
+          wife.order = { kind: 'move', targetPos: { x: escort.x, z: escort.z } };
+          wife.waypoints = this.findUnitPath(wife, escort.x, escort.z);
+        }
+      }
+    }
+
+    // --- QUEST 2: EDOIA PACIFIST TRIBE & SHUMON NOMADS + GIFT OF SUNMO ---
+    const eq = this.edoiaQuest;
+    let aliveShumonBldgs = 0;
+    for (let i = 0; i < eq.shumonBuildingIds.length; i++) {
+      const b = this.buildings.find((x) => x.id === eq.shumonBuildingIds[i] && x.hp > 0);
+      if (b) aliveShumonBldgs++;
+    }
+    let aliveShumonUnits = 0;
+    for (let i = 0; i < eq.shumonUnitIds.length; i++) {
+      const u = this.units.find((x) => x.id === eq.shumonUnitIds[i] && x.hp > 0);
+      if (u) aliveShumonUnits++;
+    }
+    eq.shumonRemaining = aliveShumonBldgs + aliveShumonUnits;
+
+    // Trigger Edoia introduction when any playable unit nears Edoia City
+    if (eq.phase === 'inactive') {
+      const visitor = this.units.find(
+        (u) => isPlayableTeam(u.team) && u.hp > 0 && u.garrisonedInId === null && Math.hypot(u.x - eq.edoiaCenter.x, u.z - eq.edoiaCenter.z) <= 14.5
+      );
+      if (visitor) {
+        eq.phase = eq.shumonRemaining === 0 ? 'ready_turnin' : 'active';
+        eq.acceptedByTeam = visitor.team;
+        this.fog.revealAreaForTeam(visitor.team, eq.shumonCenter.x, eq.shumonCenter.z, 16);
+        this.activeDialog = {
+          id: this.nextDialogId++,
+          speaker: 'Старейшина племени Эдуя',
+          title: 'Квест: Племя Эдуя и Кочевники Шумоны',
+          text: 'Мир тебе, путник. Щит богини Суньмо оберегает наш город, но наша вера запрещает насилие. Кочевники Шумоны на быстрых конях грабят наше золото и еду! Разгроми их стойбище и вернись к нам — мы наградим тебя ресурсами и раскроем Дар Суньмо!',
+          questKind: 'edoia',
+          targetPos: { ...eq.shumonCenter },
+        };
+        this.dialogClearTimer = 15.0;
+        this.events.push({
+          type: 'quest_accepted',
+          team: visitor.team,
+          pos: { x: eq.shumonCenter.x, y: this.map.sampleHeight(eq.shumonCenter.x, eq.shumonCenter.z) + 1.0, z: eq.shumonCenter.z },
+          detail: 'edoia_shumon',
+        });
+      }
+    }
+
+    // Check if Shumon Village has been completely crushed!
+    if (eq.phase === 'active' && eq.shumonRemaining === 0) {
+      eq.phase = 'ready_turnin';
+      this.activeDialog = {
+        id: this.nextDialogId++,
+        speaker: 'Старейшина племени Эдуя',
+        title: 'Шумоны разгромлены! Вернитесь к Эдуя',
+        text: 'Стойбище кочевников Шумонов уничтожено! Возвращайтесь в город Эдуя, чтобы получить богатую награду и способность «Дар Суньмо»!',
+        questKind: 'edoia',
+        targetPos: { ...eq.edoiaCenter },
+      };
+      this.dialogClearTimer = 13.0;
+      this.events.push({
+        type: 'quest_updated',
+        team: eq.acceptedByTeam ?? 0,
+        pos: { x: eq.edoiaCenter.x, y: this.map.sampleHeight(eq.edoiaCenter.x, eq.edoiaCenter.z) + 1.0, z: eq.edoiaCenter.z },
+        detail: 'shumon_cleared',
+      });
+    }
+
+    // Turn-in at Edoia City -> Resources + Permanently Unlock «Дар Суньмо»!
+    if (eq.phase === 'ready_turnin') {
+      const visitor = this.units.find(
+        (u) => isPlayableTeam(u.team) && u.hp > 0 && u.garrisonedInId === null && Math.hypot(u.x - eq.edoiaCenter.x, u.z - eq.edoiaCenter.z) <= 15.5
+      );
+      if (visitor) {
+        eq.phase = 'completed';
+        const winTeam = visitor.team;
+        const p = this.players[winTeam];
+        if (p) {
+          p.resources.gold += 600;
+          p.resources.food += 500;
+          p.resources.wood += 400;
+          p.resources.stone += 200;
+          p.sunmoGiftUnlocked = true;
+          p.sunmoGiftCooldown = 0;
+        }
+        this.activeDialog = {
+          id: this.nextDialogId++,
+          speaker: 'Жрица Богини Суньмо (Эдуя)',
+          title: 'Награда Эдуя · Открыт «Дар Суньмо»!',
+          text: 'Племя Эдуя свободно! Прими +600 Золота, +500 Еды, +400 Дерева, +200 Камня и священный ДАР СУНЬМО (кнопка вверху / [P]): раз в 3 минуты ты можешь остановить ВСЕ бои на карте на 30 секунд (кроме охоты на животных)!',
+          questKind: 'sunmo',
+        };
+        this.dialogClearTimer = 15.0;
+        this.events.push({
+          type: 'quest_completed',
+          team: winTeam,
+          pos: { x: eq.edoiaCenter.x, y: this.map.sampleHeight(eq.edoiaCenter.x, eq.edoiaCenter.z) + 1.6, z: eq.edoiaCenter.z },
+          detail: 'edoia_sunmo_gift',
+        });
+      }
+    }
+
+    // AUTONOMOUS SHUMON NOMAD RAIDS AFTER MINUTE 10 (600s) WHILE SHUMON VILLAGE STILL STANDS!
+    if (aliveShumonBldgs > 0 && this.elapsedSeconds >= eq.nextRaidTime && this.sunmoPeaceTimer <= 0) {
+      eq.nextRaidTime = this.elapsedSeconds + 115.0;
+      const aliveClans = this.activeTeams.filter((t) => !this.players[t].defeated);
+      if (aliveClans.length > 0) {
+        const victimTeam = aliveClans[Math.floor(this.rng() * aliveClans.length)]!;
+        const targetVill = this.units.find((u) => u.team === victimTeam && u.kind === 'villager' && u.hp > 0 && u.garrisonedInId === null);
+        const targetBase = targetVill
+          ? { x: targetVill.x, z: targetVill.z }
+          : this.map.playerBases[victimTeam] ?? this.map.playerBase;
+
+        const raidIds: number[] = [];
+        for (let r = 0; r < 4; r++) {
+          const ang = (r / 4) * Math.PI * 2;
+          const sx = clamp(eq.shumonCenter.x + Math.cos(ang) * 6.5, -MAP_HALF + 4, MAP_HALF - 4);
+          const sz = clamp(eq.shumonCenter.z + Math.sin(ang) * 6.5, -MAP_HALF + 4, MAP_HALF - 4);
+          const raider = this.spawnUnitEntity(NEUTRAL_TEAM_SHUMON, 'shumon_rider', sx, sz, Math.atan2(targetBase.x - sx, targetBase.z - sz));
+          raider.stance = 'aggressive';
+          raidIds.push(raider.id);
+        }
+        this.issueMove(raidIds, targetBase.x, targetBase.z, true);
+        this.events.push({
+          type: 'shumon_raid',
+          team: victimTeam,
+          pos: { x: targetBase.x, y: this.map.sampleHeight(targetBase.x, targetBase.z) + 1.0, z: targetBase.z },
+          detail: `${victimTeam}`,
+        });
+      }
+    }
+  }
+
+  private findNearestEnemyUnitInRange(
+    x: number,
+    z: number,
+    enemyTeam: TeamId,
+    maxRange: number,
+    minRange: number
+  ): UnitEntity | null {
+    // Support multi-team & neutral hostility cleanly
+    const sourceTeam: TeamId = enemyTeam === 1 ? 0 : enemyTeam === 0 ? 1 : 0;
+    return this.findNearestHostileUnit(x, z, sourceTeam, maxRange, minRange);
   }
 
   public sandboxSpawnYokai(kind: MythGuardianKind, x: number, z: number): AnimalEntity {
@@ -5829,17 +7672,7 @@ export class GameSimulation implements SimCommandHost {
     enemyTeam: TeamId,
     maxRange: number
   ): BuildingEntity | null {
-    let best: BuildingEntity | null = null;
-    let bestDist = Infinity;
-    for (let i = 0; i < this.buildings.length; i++) {
-      const b = this.buildings[i]!;
-      if (b.team !== enemyTeam || b.hp <= 0) continue;
-      const d = Math.hypot(b.x - x, b.z - z);
-      if (d <= maxRange + b.radius && d < bestDist) {
-        bestDist = d;
-        best = b;
-      }
-    }
-    return best;
+    const sourceTeam: TeamId = enemyTeam === 1 ? 0 : enemyTeam === 0 ? 1 : 0;
+    return this.findNearestHostileBuilding(x, z, sourceTeam, maxRange);
   }
 }

@@ -169,6 +169,39 @@
     <!-- Celestial Brush Powers Bar (Suzuribako Ink-Stone Palette) -->
     <div id="brush-bar" class="aoe-panel brush-bar" hidden role="toolbar" aria-label="Силы Небесной Кисти"></div>
 
+    <!-- Gift of Goddess Sunmo: 30s Global Peace Countdown Banner -->
+    <div id="sunmo-peace-banner" class="sunmo-peace-banner" hidden aria-live="polite">
+      <span class="sunmo-peace-seal">孫母</span>
+      <span id="sunmo-peace-text" class="sunmo-peace-text">ДАР БОГИНИ СУНЬМО · Всеобщее перемирие: 30с (разрешена только охота на зверей)</span>
+    </div>
+
+    <!-- Collapsible Story Quests Scroll Tracker (Top-Left) -->
+    <aside id="quest-tracker" class="aoe-panel quest-tracker" hidden aria-label="Свиток заданий">
+      <button id="quest-tracker-toggle" class="quest-tracker-header" type="button">
+        <span><span class="hanko-mini">務</span> Задания долины · 任務</span>
+        <span id="quest-tracker-arrow">▾</span>
+      </button>
+      <div id="quest-tracker-list" class="quest-tracker-list"></div>
+    </aside>
+
+    <!-- Story Quest Scroll Dialog Modal -->
+    <div id="quest-dialog-overlay" class="quest-dialog-overlay" hidden>
+      <div class="quest-dialog-card washi-scroll-card">
+        <div class="quest-dialog-head">
+          <span id="quest-dialog-badge" class="hanko-stamp-sm">話</span>
+          <div>
+            <div id="quest-dialog-speaker" class="quest-dialog-speaker">Самурай-ронин</div>
+            <h3 id="quest-dialog-title" class="quest-dialog-title">Просьба о помощи</h3>
+          </div>
+        </div>
+        <p id="quest-dialog-body" class="quest-dialog-body"></p>
+        <div class="quest-dialog-actions">
+          <button id="btn-quest-dialog-focus" class="menu-secondary-btn" type="button" hidden>📍 Показать на карте</button>
+          <button id="btn-quest-dialog-ok" class="gold-cta-btn" type="button">Понятно · 承知</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Collapsible Training / Sandbox Dojo Scroll Panel -->
     <aside id="training-panel" class="aoe-panel training-panel" hidden aria-label="Свиток тренировки">
       <button id="training-collapse-btn" class="training-header-btn" type="button">
@@ -287,9 +320,20 @@
       </div>
     </div>
 
-    <!-- Bottom 3-Column Emakimono Command Deck -->
+    <!-- Bottom 3-Column Emakimono Command Deck (Minimap LEFT · Selection CENTER · Skills/Commands RIGHT) -->
     <footer id="bottom-hud" hidden>
-      <!-- Left: Portrait & Selection / Queue -->
+      <!-- Left: Ukiyo-e Cartographer's Isometric Diamond Minimap -->
+      <section id="minimap-wrap" class="aoe-panel hud-col-right">
+        <div class="minimap-frame">
+          <canvas id="minimap-canvas" width="244" height="162"></canvas>
+          <div class="minimap-corner mc-top"></div>
+          <div class="minimap-corner mc-right"></div>
+          <div class="minimap-corner mc-bottom"></div>
+          <div class="minimap-corner mc-left"></div>
+        </div>
+      </section>
+
+      <!-- Center: Portrait & Selection / Queue -->
       <section id="hud-selection-panel" class="aoe-panel hud-col-left">
         <div id="selection-empty" class="selection-empty">
           <div class="empty-seal">大神</div>
@@ -344,24 +388,13 @@
         </div>
       </section>
 
-      <!-- Center: 4x3 Shoji Manga Action Command Grid -->
+      <!-- Right: 4x3 Shoji Manga Action Command Grid -->
       <section id="hud-command-panel" class="aoe-panel hud-col-center">
         <div class="command-header">
           <span id="cmd-context-title" class="cmd-context-title">ПРИКАЗЫ · 号令</span>
           <span id="cmd-build-banner" class="cmd-build-banner" hidden></span>
         </div>
         <div id="command-grid" class="command-grid" role="group" aria-label="Сетка команд"></div>
-      </section>
-
-      <!-- Right: Ukiyo-e Cartographer's Isometric Diamond Minimap -->
-      <section id="minimap-wrap" class="aoe-panel hud-col-right">
-        <div class="minimap-frame">
-          <canvas id="minimap-canvas" width="244" height="162"></canvas>
-          <div class="minimap-corner mc-top"></div>
-          <div class="minimap-corner mc-right"></div>
-          <div class="minimap-corner mc-bottom"></div>
-          <div class="minimap-corner mc-left"></div>
-        </div>
       </section>
     </footer>
 
@@ -456,6 +489,10 @@
               <span>⚔ Начать игру</span>
               <span class="btn-kanji-sub">出陣</span>
             </button>
+            <button id="btn-menu-mp" class="menu-secondary-btn main-menu-cta menu-mp-btn" type="button">
+              <span>🌐 Мультиплеер (Локальный сервер)</span>
+              <span class="btn-kanji-sub">対戦</span>
+            </button>
             <button id="btn-menu-training" class="menu-secondary-btn main-menu-cta" type="button">
               <span>⚒ Тренировка</span>
               <span class="btn-kanji-sub">稽古</span>
@@ -510,6 +547,16 @@
             <h2 class="setup-section-title">Свиток схватки · 合戦条項</h2>
 
             <div class="form-grid">
+              <label class="form-field">
+                <span>Количество игроков (Карта)</span>
+                <select id="cfg-player-count">
+                  <option value="2" selected>2 игрока · Долина Реки</option>
+                  <option value="3">3 игрока · Тройное Кольцо</option>
+                  <option value="4">4 игрока · Перекрёсток Кланов</option>
+                  <option value="5">5 игроков · Кольцо Сёгуната</option>
+                </select>
+              </label>
+
               <label class="form-field">
                 <span>Эпоха старта</span>
                 <select id="cfg-start-age">
@@ -574,6 +621,112 @@
               <button id="btn-start-skirmish" class="gold-cta-btn" type="button">
                 ⚔ В поход! · 出陣
               </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Multiplayer Host-on-PC & Client Lobby Modal (対戦 · СЕТЕВАЯ БИТВА) -->
+    <div id="mp-overlay" class="overlay-backdrop setup-backdrop" hidden>
+      <div class="setup-modal mp-modal washi-scroll-card">
+        <header class="setup-header">
+          <div class="hanko-stamp-sm">対</div>
+          <div class="setup-header-text">
+            <h1 class="setup-title">МУЛЬТИПЛЕЕР · 対戦</h1>
+            <p class="setup-subtitle">Создайте сервер на своём ПК или подключитесь по IP к хосту (2–5 игроков)</p>
+          </div>
+          <div class="hanko-stamp-sm">戦</div>
+        </header>
+
+        <div class="mp-tabs" role="tablist">
+          <button id="mp-tab-host" class="mp-tab-btn is-active" type="button">🏰 Создать сервер (Хост)</button>
+          <button id="mp-tab-join" class="mp-tab-btn" type="button">⚡ Подключиться к хосту</button>
+        </div>
+
+        <div class="mp-body">
+          <!-- Left: Connection / Host controls -->
+          <div class="mp-col">
+            <div id="mp-host-pane" class="mp-pane">
+              <div class="form-grid">
+                <label class="form-field">
+                  <span>Имя хоста</span>
+                  <input id="mp-host-name" type="text" value="Сёгун-Хост" maxlength="20" />
+                </label>
+                <label class="form-field">
+                  <span>Порт сервера</span>
+                  <input id="mp-host-port" type="number" value="7777" min="1024" max="65535" />
+                </label>
+                <label class="form-field">
+                  <span>Игроков на карте</span>
+                  <select id="mp-player-count">
+                    <option value="2" selected>2 игрока · Долина</option>
+                    <option value="3">3 игрока · Тройное Кольцо</option>
+                    <option value="4">4 игрока · Крест</option>
+                    <option value="5">5 игроков · Кольцо Сёгуната</option>
+                  </select>
+                </label>
+                <label class="form-field">
+                  <span>Эпоха старта</span>
+                  <select id="mp-start-age">
+                    <option value="1" selected>I · Эпоха Яёй</option>
+                    <option value="2">II · Эпоха Хэйан</option>
+                    <option value="3">III · Эпоха Камакура</option>
+                    <option value="4">IV · Эпоха Сэнгоку</option>
+                  </select>
+                </label>
+              </div>
+              <div class="mp-host-btns">
+                <button id="btn-mp-start-host" class="gold-cta-btn" type="button">▶ Создать сервер на этом ПК</button>
+                <button id="btn-mp-stop-host" class="menu-secondary-btn" type="button" hidden>■ Остановить сервер</button>
+              </div>
+              <div id="mp-host-address-box" class="mp-address-box" hidden>
+                <div class="mp-address-label">Адрес для подключения друзей (LAN / Radmin / ZeroTier):</div>
+                <div class="mp-address-row">
+                  <code id="mp-host-address-val">127.0.0.1:7777</code>
+                  <button id="btn-mp-copy-addr" class="menu-secondary-btn" type="button">📋 Копировать</button>
+                </div>
+                <div id="mp-host-browser-hint" class="mp-address-hint"></div>
+              </div>
+            </div>
+
+            <div id="mp-join-pane" class="mp-pane" hidden>
+              <div class="form-grid">
+                <label class="form-field">
+                  <span>Ваше имя</span>
+                  <input id="mp-join-name" type="text" value="Самурай" maxlength="20" />
+                </label>
+                <label class="form-field">
+                  <span>Адрес хоста (IP:Порт)</span>
+                  <input id="mp-join-addr" type="text" value="127.0.0.1:7777" placeholder="192.168.1.10:7777" />
+                </label>
+              </div>
+              <div class="mp-host-btns">
+                <button id="btn-mp-connect" class="gold-cta-btn" type="button">⚡ Подключиться к хосту</button>
+                <button id="btn-mp-disconnect" class="menu-secondary-btn" type="button" hidden>✕ Отключиться</button>
+              </div>
+            </div>
+
+            <div id="mp-status-bar" class="mp-status-bar">Сервер не запущен. Создайте сервер или введите IP хоста.</div>
+
+            <!-- Lobby Chat -->
+            <div class="mp-chat-box">
+              <div id="mp-chat-log" class="mp-chat-log"></div>
+              <div class="mp-chat-input-row">
+                <input id="mp-chat-input" type="text" placeholder="Сообщение в лобби..." maxlength="140" />
+                <button id="btn-mp-chat-send" class="menu-secondary-btn" type="button">Отпр.</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Live Player Slots & Match Launch -->
+          <div class="mp-col">
+            <h2 class="setup-section-title">Участники битвы · 武将一覧</h2>
+            <div id="mp-slots-list" class="mp-slots-list"></div>
+
+            <div class="setup-actions mp-footer-actions">
+              <button id="btn-mp-back" class="menu-secondary-btn" type="button">← Главное меню</button>
+              <button id="btn-mp-launch" class="gold-cta-btn" type="button" disabled>⚔ Начать сетевую битву! · 出陣</button>
             </div>
           </div>
         </div>

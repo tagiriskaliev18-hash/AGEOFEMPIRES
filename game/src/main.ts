@@ -14,6 +14,8 @@ import type {
   FormationKind,
   GameConfig,
   MythGuardianKind,
+  PlayableTeamId,
+  PlayerCount,
   SimEvent,
   SimSnapshot,
   TeamId,
@@ -22,6 +24,7 @@ import type {
   UnitStance,
 } from './data/types';
 import { UNITS } from './data/units';
+import { MultiplayerSession, type CompactStateSync, type NetCommand } from './net/MultiplayerClient';
 import { AssetManager } from './render/AssetManager';
 import { InputController, type InputCommandSink, type SelectionTarget } from './render/InputController';
 import { WorldRenderer } from './render/WorldRenderer';
@@ -66,6 +69,9 @@ export interface AoeDebugApi {
   startMatch: (overrides?: Partial<GameConfig>) => Promise<void>;
   triggerShowcaseBattle: () => { battleCenter: { x: number; z: number }; constructionBuildingId: number | null };
   setTimeOfDay: (phase: TimeOfDayPhase) => void;
+  getSnapshot: () => SimSnapshot;
+  getLocalTeam: () => PlayableTeamId;
+  sim: () => GameSimulation;
 }
 
 declare global {
@@ -192,12 +198,11 @@ function getDefaultAiCiv(playerCiv: CivId): CivId {
   return playerCiv === 'takeda' ? 'oda' : 'takeda';
 }
 
-function getSelectedPlayerUnitIds(sim: GameSimulation, selection: SelectionTarget): number[] {
+function getSelectedPlayerUnitIds(snap: SimSnapshot, localTeam: TeamId, selection: SelectionTarget): number[] {
   if (selection.kind !== 'units') return [];
-  const snap = sim.getSnapshot();
   const valid = new Set(
     snap.units
-      .filter((u) => u.team === 0 && u.hp > 0 && u.garrisonedInId === null)
+      .filter((u) => u.team === localTeam && u.hp > 0 && u.garrisonedInId === null)
       .map((u) => u.id)
   );
   return selection.unitIds.filter((id) => valid.has(id));
@@ -228,6 +233,12 @@ async function bootstrap(): Promise<void> {
   let sandboxBuildKind: BuildingKind | null = null;
   let activeBrushPower: BrushPowerId | null = null;
   let selectedAnimalId: number | null = null;
+  let selectedResourceId: number | null = null;
+  let localTeam: PlayableTeamId = 0;
+  let remoteSnapshot: SimSnapshot | null = null;
+  let localSelectedUnitIds: number[] = [];
+  let localSelectedBuildingIds: number[] = [];
+  let clientDismissedDialogId: number | null = null;
 
   let fpsFrames = 0;
   let fpsAccum = 0;
@@ -243,6 +254,238 @@ async function bootstrap(): Promise<void> {
   let input: InputController;
   let hud: HudController;
 
+  const isRemoteClient = (): boolean => mp.getRole() === 'client';
+
+  const getActiveSnapshot = (): SimSnapshot => {
+    if (isRemoteClient() && remoteSnapshot) {
+      return remoteSnapshot;
+    }
+    return sim.getSnapshot();
+  };
+
+  const applyLocalSelectionFlags = (snap: SimSnapshot): void => {
+    const uSet = new Set(localSelectedUnitIds);
+    const bSet = new Set(localSelectedBuildingIds);
+    for (let i = 0; i < snap.units.length; i++) {
+      const u = snap.units[i]!;
+      u.selected = uSet.has(u.id);
+    }
+    for (let i = 0; i < snap.buildings.length; i++) {
+      const b = snap.buildings[i]!;
+      b.selected = bSet.has(b.id);
+    }
+  };
+
+  const setLocalTeamEverywhere = (team: PlayableTeamId): void => {
+    localTeam = team;
+    sim.getFog().setLocalTeam(team);
+    worldRenderer.setLocalTeam(team);
+    input.setLocalTeam(team);
+    hud.setLocalTeam(team);
+    sound.setLocalTeam(team);
+  };
+
+  const executeCommandForTeam = (team: PlayableTeamId, cmd: NetCommand): boolean => {
+    const snap = sim.getSnapshot();
+    const filterOwnedUnits = (ids: number[]): number[] =>
+      ids.filter((id) => {
+        const u = snap.units.find((item) => item.id === id);
+        return Boolean(u && u.team === team && u.hp > 0);
+      });
+    const ownsBuilding = (buildingId: number): boolean => {
+      const b = snap.buildings.find((item) => item.id === buildingId);
+      return Boolean(b && b.team === team && b.hp > 0);
+    };
+
+    switch (cmd.type) {
+      case 'move': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueMove(ids, cmd.x, cmd.z, cmd.attackMove);
+        return ids.length > 0;
+      }
+      case 'attack_unit': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueAttackUnit(ids, cmd.targetId);
+        return ids.length > 0;
+      }
+      case 'attack_building': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueAttackBuilding(ids, cmd.targetId);
+        return ids.length > 0;
+      }
+      case 'hunt_animal': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueHuntAnimal(ids, cmd.animalId);
+        return ids.length > 0;
+      }
+      case 'gather': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueGather(ids, cmd.resourceId);
+        return ids.length > 0;
+      }
+      case 'gather_farm': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueGatherFarm(ids, cmd.farmId);
+        return ids.length > 0;
+      }
+      case 'repair': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueRepair(ids, cmd.buildingId);
+        return ids.length > 0;
+      }
+      case 'return_resource': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueReturnResource(ids, cmd.dropoffId);
+        return ids.length > 0;
+      }
+      case 'garrison': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueGarrison(ids, cmd.buildingId);
+        return ids.length > 0;
+      }
+      case 'ungarrison': {
+        if (!ownsBuilding(cmd.buildingId)) return false;
+        sim.issueUngarrison(cmd.buildingId);
+        return true;
+      }
+      case 'set_rally': {
+        if (!ownsBuilding(cmd.buildingId)) return false;
+        sim.setRallyPoint(cmd.buildingId, cmd.x, cmd.z);
+        return true;
+      }
+      case 'build': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length === 0) return false;
+        return Boolean(sim.issueBuild(ids, cmd.kind, cmd.x, cmd.z, cmd.rotation));
+      }
+      case 'build_wall_line': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length === 0) return false;
+        return sim.issueBuildWallLine(ids, cmd.segments).length > 0;
+      }
+      case 'queue_unit':
+        return ownsBuilding(cmd.buildingId) ? sim.queueUnit(cmd.buildingId, cmd.unitKind) : false;
+      case 'queue_tech':
+        return ownsBuilding(cmd.buildingId) ? sim.queueTech(cmd.buildingId, cmd.techId) : false;
+      case 'queue_age_up':
+        return ownsBuilding(cmd.buildingId) ? sim.queueAgeUp(cmd.buildingId, cmd.ageTechId) : false;
+      case 'cancel_queue':
+        if (!ownsBuilding(cmd.buildingId)) return false;
+        sim.cancelQueueItem(cmd.buildingId, cmd.index);
+        return true;
+      case 'cancel_building':
+        return ownsBuilding(cmd.buildingId) ? sim.cancelIncompleteBuilding(cmd.buildingId) : false;
+      case 'market_trade':
+        return sim.marketTrade(team, cmd.action, cmd.kind);
+      case 'set_stance': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueSetStance(ids, cmd.stance);
+        return ids.length > 0;
+      }
+      case 'set_formation': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueSetFormation(ids, cmd.formation);
+        return ids.length > 0;
+      }
+      case 'stop': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        if (ids.length > 0) sim.issueStop(ids);
+        return ids.length > 0;
+      }
+      case 'brush':
+        return sim.castBrushPower(team, cmd.powerId, cmd.x, cmd.z);
+      case 'hero_skill':
+        return sim.castHeroSkill(team, cmd.heroUnitId, cmd.slot, cmd.targetX, cmd.targetZ, cmd.targetUnitId).ok;
+      case 'shinobi_stealth': {
+        const ids = filterOwnedUnits(cmd.unitIds);
+        return ids.length > 0 ? sim.activateShinobiStealth(team, ids).ok : false;
+      }
+      case 'sunmo_gift':
+        return sim.castSunmoGift(team).ok;
+      default:
+        return false;
+    }
+  };
+
+  const dispatchLocalCommand = (cmd: NetCommand): boolean => {
+    if (isRemoteClient()) {
+      mp.sendCommand(cmd);
+      return true;
+    }
+    return executeCommandForTeam(localTeam, cmd);
+  };
+
+  const applyRemoteStateSync = (state: CompactStateSync): void => {
+    const baseSnap = remoteSnapshot ?? sim.getSnapshot();
+    if (state.resourceDeltas.length > 0) {
+      const resById = new Map(baseSnap.resources.map((r) => [r.id, r]));
+      for (let i = 0; i < state.resourceDeltas.length; i++) {
+        const d = state.resourceDeltas[i]!;
+        const r = resById.get(d.id);
+        if (r) {
+          r.amount = d.amount;
+          r.depleted = d.depleted;
+        }
+      }
+    }
+
+    const dlg =
+      state.activeDialog && state.activeDialog.id !== clientDismissedDialogId
+        ? state.activeDialog
+        : null;
+
+    remoteSnapshot = {
+      ...baseSnap,
+      tick: state.tick,
+      elapsedSeconds: state.elapsedSeconds,
+      paused: state.paused,
+      gameSpeed: state.gameSpeed,
+      winner: state.winner,
+      playerCount: state.playerCount,
+      players: state.players,
+      units: state.units,
+      buildings: state.buildings,
+      animals: state.animals,
+      projectiles: state.projectiles,
+      treasures: state.treasures,
+      lavaFissures: state.lavaFissures,
+      solarSuns: state.solarSuns,
+      samuraiQuest: state.samuraiQuest,
+      edoiaQuest: state.edoiaQuest,
+      sunmoPeaceTimer: state.sunmoPeaceTimer,
+      activeDialog: dlg,
+      events: state.events,
+    };
+
+    applyLocalSelectionFlags(remoteSnapshot);
+    sim.getFog().update(0.066, remoteSnapshot.units, remoteSnapshot.buildings, true);
+    if (state.events.length > 0) {
+      handleSimEvents(state.events);
+    }
+    hud.markDirty();
+  };
+
+  const mp = new MultiplayerSession({
+    onLobbyUpdated: (view) => hud.updateMultiplayerLobby(view),
+    onStatus: (msg, tone) => hud.setMpStatus(msg, tone),
+    onChat: (sender, text) => hud.appendMpChat(sender, text),
+    onMatchStart: (cfg, myTeam, isHost) => {
+      void startMultiplayerMatch(cfg, myTeam, isHost);
+    },
+    onRemoteCommand: (team, cmd) => {
+      executeCommandForTeam(team, cmd);
+    },
+    onStateSync: (state) => {
+      applyRemoteStateSync(state);
+    },
+    onHostClosed: (reason) => {
+      isMatchActive = false;
+      remoteSnapshot = null;
+      hud.showMainMenu();
+      hud.showToast('Сервер закрыт', reason, 'danger');
+    },
+  });
+
   const setActiveBrushPower = (power: BrushPowerId | null): void => {
     if (power !== null) {
       sandboxBuildKind = null;
@@ -253,7 +496,7 @@ async function bootstrap(): Promise<void> {
   };
 
   const castBrushPowerAt = (powerId: BrushPowerId, x: number, z: number): boolean => {
-    const ok = sim.castBrushPower(0, powerId, x, z);
+    const ok = dispatchLocalCommand({ type: 'brush', powerId, x, z });
     if (!ok) {
       sound.playError();
       return false;
@@ -263,6 +506,31 @@ async function bootstrap(): Promise<void> {
     return true;
   };
 
+  const triggerSunmoGift = (): void => {
+    if (isRemoteClient()) {
+      const p = getActiveSnapshot().players[localTeam];
+      if (!p?.sunmoGiftUnlocked) {
+        sound.playError();
+        hud.showToast('Дар Суньмо заблокирован', 'Разгромите деревню Шумонов и вернитесь к племени Эдуя!', 'info');
+        return;
+      }
+      if ((p.sunmoGiftCooldown ?? 0) > 0.5) {
+        sound.playError();
+        hud.showToast('Дар Суньмо перезаряжается', `Осталось ${Math.ceil(p.sunmoGiftCooldown ?? 0)}с`, 'danger');
+        return;
+      }
+      mp.sendCommand({ type: 'sunmo_gift' });
+      return;
+    }
+    const res = sim.castSunmoGift(localTeam);
+    if (!res.ok) {
+      sound.playError();
+      if (res.reason) hud.showToast('Дар Богини Суньмо', res.reason, 'info');
+    } else {
+      hud.markDirty();
+    }
+  };
+
   const syncTimeOfDayHud = (announce = false): void => {
     const tod = worldRenderer.getTimeOfDayState();
     hud.updateTimeOfDay(tod.phase, tod.comicIntensity, tod.autoCycle, announce);
@@ -270,9 +538,13 @@ async function bootstrap(): Promise<void> {
 
   const hudCallbacks: HudCallbacks = {
     onStartMatch: (config) => {
+      mp.disconnect(false);
+      remoteSnapshot = null;
       void startMatch(config);
     },
     onOpenSkirmishSetup: () => {
+      mp.disconnect(false);
+      remoteSnapshot = null;
       isMatchActive = false;
       sandboxBuildKind = null;
       setActiveBrushPower(null);
@@ -281,10 +553,28 @@ async function bootstrap(): Promise<void> {
       camera.edgeScrollEnabled = false;
       hud.showTitleScreen();
     },
+    onOpenMultiplayer: () => {
+      isMatchActive = false;
+      sandboxBuildKind = null;
+      setActiveBrushPower(null);
+      sim.setPaused(true);
+      input.setEnabled(false);
+      camera.edgeScrollEnabled = false;
+      hud.updateMultiplayerLobby(mp.getLobbyView());
+      hud.showMultiplayerModal();
+    },
     onStartTraining: () => {
+      mp.disconnect(false);
+      remoteSnapshot = null;
       void startTraining();
     },
     onReturnToMainMenu: () => {
+      if (mp.getRole() === 'host') {
+        void mp.stopHost();
+      } else {
+        mp.disconnect(false);
+      }
+      remoteSnapshot = null;
       isMatchActive = false;
       sandboxBuildKind = null;
       setActiveBrushPower(null);
@@ -292,6 +582,49 @@ async function bootstrap(): Promise<void> {
       input.setEnabled(false);
       camera.edgeScrollEnabled = false;
       hud.showMainMenu();
+    },
+    onCastSunmoGift: () => {
+      triggerSunmoGift();
+    },
+    onDismissQuestDialog: () => {
+      const dlg = getActiveSnapshot().activeDialog;
+      if (dlg) {
+        clientDismissedDialogId = dlg.id;
+      }
+      if (!isRemoteClient()) {
+        sim.dismissActiveDialog();
+      } else if (remoteSnapshot) {
+        remoteSnapshot.activeDialog = null;
+      }
+      hud.markDirty();
+    },
+    onMpHostStart: (hostName, port, playerCount, startAge) => {
+      void mp.startHost(hostName, port, playerCount, startAge);
+    },
+    onMpHostStop: () => {
+      void mp.stopHost();
+    },
+    onMpJoin: (name, address) => {
+      mp.joinHost(name, address);
+    },
+    onMpLeave: () => {
+      if (mp.getRole() === 'host') {
+        void mp.stopHost();
+      } else {
+        mp.disconnect(true);
+      }
+    },
+    onMpSelectCiv: (team, civ) => {
+      mp.setSlotCiv(team, civ);
+    },
+    onMpChangeConfig: (playerCount, startAge) => {
+      mp.updateHostConfig(playerCount, startAge);
+    },
+    onMpSendChat: (text) => {
+      mp.sendChat(text);
+    },
+    onMpLaunchMatch: () => {
+      mp.launchMatch();
     },
     onSandboxSetAge: (age: Age) => {
       sim.sandboxSetAge(age);
@@ -388,47 +721,47 @@ async function bootstrap(): Promise<void> {
       input.cancelBuildPlacement();
     },
     onTrainUnit: (buildingId: number, unitKind: UnitKind) => {
-      if (!sim.queueUnit(buildingId, unitKind)) {
+      if (!dispatchLocalCommand({ type: 'queue_unit', buildingId, unitKind })) {
         sound.playError();
       }
     },
     onResearchTech: (buildingId: number, techId: TechId) => {
-      if (!sim.queueTech(buildingId, techId)) {
+      if (!dispatchLocalCommand({ type: 'queue_tech', buildingId, techId })) {
         sound.playError();
       }
     },
     onAgeUp: (buildingId: number, ageTechId: AgeTechId) => {
-      if (!sim.queueAgeUp(buildingId, ageTechId)) {
+      if (!dispatchLocalCommand({ type: 'queue_age_up', buildingId, ageTechId })) {
         sound.playError();
       }
     },
     onCancelQueue: (buildingId: number, index: number) => {
-      sim.cancelQueueItem(buildingId, index);
+      dispatchLocalCommand({ type: 'cancel_queue', buildingId, index });
     },
     onMarketTrade: (action: 'buy' | 'sell', kind: 'wood' | 'food' | 'stone') => {
-      if (!sim.marketTrade(0, action, kind)) {
+      if (!dispatchLocalCommand({ type: 'market_trade', action, kind })) {
         sound.playError();
       }
     },
     onSetStance: (stance: UnitStance) => {
-      const ids = getSelectedPlayerUnitIds(sim, input.getSelection());
+      const ids = getSelectedPlayerUnitIds(getActiveSnapshot(), localTeam, input.getSelection());
       if (ids.length > 0) {
-        sim.issueSetStance(ids, stance);
+        dispatchLocalCommand({ type: 'set_stance', unitIds: ids, stance });
       }
     },
     onSetFormation: (formation: FormationKind) => {
-      const ids = getSelectedPlayerUnitIds(sim, input.getSelection());
+      const ids = getSelectedPlayerUnitIds(getActiveSnapshot(), localTeam, input.getSelection());
       if (ids.length > 0) {
-        sim.issueSetFormation(ids, formation);
+        dispatchLocalCommand({ type: 'set_formation', unitIds: ids, formation });
       }
     },
     onUngarrison: (buildingId: number) => {
-      sim.issueUngarrison(buildingId);
+      dispatchLocalCommand({ type: 'ungarrison', buildingId });
     },
     onStopUnits: () => {
-      const ids = getSelectedPlayerUnitIds(sim, input.getSelection());
+      const ids = getSelectedPlayerUnitIds(getActiveSnapshot(), localTeam, input.getSelection());
       if (ids.length > 0) {
-        sim.issueStop(ids);
+        dispatchLocalCommand({ type: 'stop', unitIds: ids });
       }
     },
     onAttackMoveMode: () => {
@@ -436,7 +769,11 @@ async function bootstrap(): Promise<void> {
       input.startAttackMoveMode();
     },
     onCastHeroSkill: (heroUnitId, slot) => {
-      const res = sim.castHeroSkill(0, heroUnitId, slot);
+      if (isRemoteClient()) {
+        mp.sendCommand({ type: 'hero_skill', heroUnitId, slot });
+        return;
+      }
+      const res = sim.castHeroSkill(localTeam, heroUnitId, slot);
       if (!res.ok) {
         sound.playError();
         if (res.reason) hud.showToast('Способность Героя', res.reason, 'danger');
@@ -445,7 +782,11 @@ async function bootstrap(): Promise<void> {
       }
     },
     onActivateShinobiStealth: (unitIds) => {
-      const res = sim.activateShinobiStealth(0, unitIds);
+      if (isRemoteClient()) {
+        mp.sendCommand({ type: 'shinobi_stealth', unitIds });
+        return;
+      }
+      const res = sim.activateShinobiStealth(localTeam, unitIds);
       if (!res.ok) {
         sound.playError();
         if (res.reason) hud.showToast('Покров Тени', res.reason, 'danger');
@@ -502,24 +843,25 @@ async function bootstrap(): Promise<void> {
         return;
       }
       const sel = input.getSelection();
-      const unitIds = getSelectedPlayerUnitIds(sim, sel);
+      const snap = getActiveSnapshot();
+      const unitIds = getSelectedPlayerUnitIds(snap, localTeam, sel);
       if (unitIds.length > 0) {
-        sim.issueMove(unitIds, x, z, false);
+        dispatchLocalCommand({ type: 'move', unitIds, x, z, attackMove: false });
         const y = sim.getMap().sampleHeight(x, z);
         vfx.spawnMoveMarker(x, y, z);
         return;
       }
       if (sel.kind === 'building') {
-        const b = sim.getSnapshot().buildings.find((item) => item.id === sel.buildingId);
-        if (b && b.team === 0 && BUILDINGS[b.kind].trainableUnits.length > 0) {
-          sim.setRallyPoint(b.id, x, z);
+        const b = snap.buildings.find((item) => item.id === sel.buildingId);
+        if (b && b.team === localTeam && BUILDINGS[b.kind].trainableUnits.length > 0) {
+          dispatchLocalCommand({ type: 'set_rally', buildingId: b.id, x, z });
           const y = sim.getMap().sampleHeight(x, z);
           vfx.spawnMoveMarker(x, y, z);
         }
       }
     },
     onSelectUnitById: (id: number) => {
-      const snap = sim.getSnapshot();
+      const snap = getActiveSnapshot();
       if (snap.units.some((u) => u.id === id && u.hp > 0)) {
         input.selectUnits([id]);
       } else if (snap.buildings.some((b) => b.id === id && b.hp > 0)) {
@@ -533,56 +875,87 @@ async function bootstrap(): Promise<void> {
   const inputSink: InputCommandSink = {
     onSelectionChanged: (selection: SelectionTarget) => {
       hud.markDirty();
-      const snap = sim.getSnapshot();
+      const snap = getActiveSnapshot();
       if (selection.kind === 'units') {
         selectedAnimalId = null;
+        selectedResourceId = null;
         worldRenderer.setSelectedAnimalId(null);
-        sim.setSelection(selection.unitIds, []);
+        localSelectedUnitIds = [...selection.unitIds];
+        localSelectedBuildingIds = [];
+        if (isRemoteClient() && remoteSnapshot) {
+          applyLocalSelectionFlags(remoteSnapshot);
+        } else {
+          sim.setSelection(selection.unitIds, []);
+        }
         const playerUnits = selection.unitIds
           .map((id) => snap.units.find((u) => u.id === id))
-          .filter((u): u is NonNullable<typeof u> => Boolean(u && u.team === 0 && u.hp > 0));
+          .filter((u): u is NonNullable<typeof u> => Boolean(u && u.team === localTeam && u.hp > 0));
         if (playerUnits.length > 0) {
           const isMilitary = playerUnits.some((u) => u.kind !== 'villager');
           sound.playSelectUnit(isMilitary);
         }
       } else if (selection.kind === 'building') {
         selectedAnimalId = null;
+        selectedResourceId = null;
         worldRenderer.setSelectedAnimalId(null);
-        sim.setSelection([], [selection.buildingId]);
+        localSelectedUnitIds = [];
+        localSelectedBuildingIds = [selection.buildingId];
+        if (isRemoteClient() && remoteSnapshot) {
+          applyLocalSelectionFlags(remoteSnapshot);
+        } else {
+          sim.setSelection([], [selection.buildingId]);
+        }
         const b = snap.buildings.find((item) => item.id === selection.buildingId);
-        if (b && b.team === 0) {
+        if (b && b.team === localTeam) {
           sound.playUiClick();
         }
       } else if (selection.kind === 'animal') {
         selectedAnimalId = selection.animalId;
+        selectedResourceId = null;
         worldRenderer.setSelectedAnimalId(selectedAnimalId);
-        sim.setSelection([], []);
+        localSelectedUnitIds = [];
+        localSelectedBuildingIds = [];
+        if (isRemoteClient() && remoteSnapshot) applyLocalSelectionFlags(remoteSnapshot);
+        else sim.setSelection([], []);
+        sound.playUiClick();
+      } else if (selection.kind === 'resource') {
+        selectedAnimalId = null;
+        selectedResourceId = selection.resourceId;
+        worldRenderer.setSelectedAnimalId(null);
+        localSelectedUnitIds = [];
+        localSelectedBuildingIds = [];
+        if (isRemoteClient() && remoteSnapshot) applyLocalSelectionFlags(remoteSnapshot);
+        else sim.setSelection([], []);
         sound.playUiClick();
       } else {
         selectedAnimalId = null;
+        selectedResourceId = null;
         worldRenderer.setSelectedAnimalId(null);
-        sim.setSelection([], []);
+        localSelectedUnitIds = [];
+        localSelectedBuildingIds = [];
+        if (isRemoteClient() && remoteSnapshot) applyLocalSelectionFlags(remoteSnapshot);
+        else sim.setSelection([], []);
       }
     },
     onMoveUnits: (unitIds, x, z) => {
-      sim.issueMove(unitIds, x, z, false);
+      dispatchLocalCommand({ type: 'move', unitIds, x, z, attackMove: false });
       sound.playMoveOrder();
     },
     onAttackMoveUnits: (unitIds, x, z) => {
-      sim.issueMove(unitIds, x, z, true);
+      dispatchLocalCommand({ type: 'move', unitIds, x, z, attackMove: true });
       sound.playAttackOrder();
     },
     onAttackUnit: (unitIds, targetUnitId) => {
-      sim.issueAttackUnit(unitIds, targetUnitId);
+      dispatchLocalCommand({ type: 'attack_unit', unitIds, targetId: targetUnitId });
       sound.playAttackOrder();
     },
     onAttackBuilding: (unitIds, targetBuildingId) => {
-      sim.issueAttackBuilding(unitIds, targetBuildingId);
+      dispatchLocalCommand({ type: 'attack_building', unitIds, targetId: targetBuildingId });
       sound.playAttackOrder();
     },
     onAttackAnimal: (unitIds, targetAnimalId) => {
-      sim.issueHuntAnimal(unitIds, targetAnimalId);
-      const animal = sim.getSnapshot().animals.find((a) => a.id === targetAnimalId);
+      dispatchLocalCommand({ type: 'hunt_animal', unitIds, animalId: targetAnimalId });
+      const animal = getActiveSnapshot().animals.find((a) => a.id === targetAnimalId);
       if (animal && (animal.isHostile || animal.team === 1)) {
         sound.playAttackOrder();
       } else {
@@ -590,31 +963,31 @@ async function bootstrap(): Promise<void> {
       }
     },
     onGatherResource: (unitIds, resourceId) => {
-      sim.issueGather(unitIds, resourceId);
+      dispatchLocalCommand({ type: 'gather', unitIds, resourceId });
       sound.playMoveOrder();
     },
     onWorkFarm: (unitIds, farmBuildingId) => {
-      sim.issueGatherFarm(unitIds, farmBuildingId);
+      dispatchLocalCommand({ type: 'gather_farm', unitIds, farmId: farmBuildingId });
       sound.playMoveOrder();
     },
     onBuildBuilding: (unitIds, buildingId) => {
-      sim.issueRepair(unitIds, buildingId);
+      dispatchLocalCommand({ type: 'repair', unitIds, buildingId });
       sound.playMoveOrder();
     },
     onRepairBuilding: (unitIds, buildingId) => {
-      sim.issueRepair(unitIds, buildingId);
+      dispatchLocalCommand({ type: 'repair', unitIds, buildingId });
       sound.playMoveOrder();
     },
     onReturnResource: (unitIds, dropoffBuildingId) => {
-      sim.issueReturnResource(unitIds, dropoffBuildingId);
+      dispatchLocalCommand({ type: 'return_resource', unitIds, dropoffId: dropoffBuildingId });
       sound.playMoveOrder();
     },
     onGarrisonUnits: (unitIds, buildingId) => {
-      sim.issueGarrison(unitIds, buildingId);
+      dispatchLocalCommand({ type: 'garrison', unitIds, buildingId });
       sound.playMoveOrder();
     },
     onSetRallyPoint: (buildingId, x, z) => {
-      sim.setRallyPoint(buildingId, x, z);
+      dispatchLocalCommand({ type: 'set_rally', buildingId, x, z });
       sound.playMoveOrder();
     },
     onBuildModeChanged: (kind) => {
@@ -625,7 +998,11 @@ async function bootstrap(): Promise<void> {
     },
     onCastBrushPower: (power, x, z) => castBrushPowerAt(power, x, z),
     onCastHeroSkill: (heroUnitId, slot, targetX, targetZ, targetUnitId) => {
-      const res = sim.castHeroSkill(0, heroUnitId, slot, targetX, targetZ, targetUnitId);
+      if (isRemoteClient()) {
+        mp.sendCommand({ type: 'hero_skill', heroUnitId, slot, targetX, targetZ, targetUnitId });
+        return;
+      }
+      const res = sim.castHeroSkill(localTeam, heroUnitId, slot, targetX, targetZ, targetUnitId);
       if (!res.ok) {
         sound.playError();
         if (res.reason) hud.showToast('Способность Героя', res.reason, 'danger');
@@ -634,7 +1011,11 @@ async function bootstrap(): Promise<void> {
       }
     },
     onActivateShinobiStealth: (unitIds) => {
-      const res = sim.activateShinobiStealth(0, unitIds);
+      if (isRemoteClient()) {
+        mp.sendCommand({ type: 'shinobi_stealth', unitIds });
+        return;
+      }
+      const res = sim.activateShinobiStealth(localTeam, unitIds);
       if (!res.ok) {
         sound.playError();
         if (res.reason) hud.showToast('Покров Тени', res.reason, 'danger');
@@ -643,18 +1024,26 @@ async function bootstrap(): Promise<void> {
         hud.markDirty();
       }
     },
+    onCastSunmoGift: () => {
+      triggerSunmoGift();
+    },
+    onBlockedActionHint: (message) => {
+      sound.playError();
+      hud.showToast('Щит Богини Суньмо', message, 'spirit');
+    },
     onBrushModeChanged: (power) => {
       activeBrushPower = power;
       hud.setActiveBrushPower(power);
       hud.markDirty();
     },
     canPlaceBuilding: (kind, x, z) => {
+      if (isRemoteClient()) return true;
       const ignoreAge = sandboxBuildKind !== null && sim.getMode() === 'training';
-      return sim.canPlaceBuilding(0, kind, x, z, ignoreAge).valid;
+      return sim.canPlaceBuilding(localTeam, kind, x, z, ignoreAge).valid;
     },
     onPlaceBuilding: (kind, x, z, rotation = 0) => {
-      if (sandboxBuildKind !== null && sim.getMode() === 'training') {
-        const placedId = sim.sandboxPlaceBuilding(kind, x, z, 0, rotation);
+      if (!isRemoteClient() && sandboxBuildKind !== null && sim.getMode() === 'training') {
+        const placedId = sim.sandboxPlaceBuilding(kind, x, z, localTeam, rotation);
         if (placedId === null) {
           sound.playError();
           return false;
@@ -668,8 +1057,8 @@ async function bootstrap(): Promise<void> {
         return true;
       }
 
-      const snap = sim.getSnapshot();
-      const selectedIds = getSelectedPlayerUnitIds(sim, input.getSelection());
+      const snap = getActiveSnapshot();
+      const selectedIds = getSelectedPlayerUnitIds(snap, localTeam, input.getSelection());
       const villagerIds = selectedIds.filter((id) => {
         const u = snap.units.find((item) => item.id === id);
         return u && UNITS[u.kind].canBuild;
@@ -680,21 +1069,22 @@ async function bootstrap(): Promise<void> {
         return false;
       }
 
-      const placed = sim.issueBuild(villagerIds, kind, x, z, rotation);
-      if (!placed) {
+      const ok = dispatchLocalCommand({ type: 'build', unitIds: villagerIds, kind, x, z, rotation });
+      if (!ok) {
         sound.playError();
         return false;
       }
 
       sound.playUiClick();
       hud.markDirty();
-      vfx.spawnMoveMarker(placed.x, placed.y, placed.z);
+      const gy = sim.getMap().sampleHeight(x, z);
+      vfx.spawnMoveMarker(x, gy, z);
       return true;
     },
     onPlaceWallLine: (segments) => {
       if (segments.length === 0) return false;
-      if (sandboxBuildKind !== null && sim.getMode() === 'training') {
-        const ids = sim.sandboxPlaceWallLine(segments, 0);
+      if (!isRemoteClient() && sandboxBuildKind !== null && sim.getMode() === 'training') {
+        const ids = sim.sandboxPlaceWallLine(segments, localTeam);
         if (ids.length === 0) {
           sound.playError();
           return false;
@@ -706,8 +1096,8 @@ async function bootstrap(): Promise<void> {
         return true;
       }
 
-      const snap = sim.getSnapshot();
-      const selectedIds = getSelectedPlayerUnitIds(sim, input.getSelection());
+      const snap = getActiveSnapshot();
+      const selectedIds = getSelectedPlayerUnitIds(snap, localTeam, input.getSelection());
       const villagerIds = selectedIds.filter((id) => {
         const u = snap.units.find((item) => item.id === id);
         return u && UNITS[u.kind].canBuild;
@@ -716,28 +1106,28 @@ async function bootstrap(): Promise<void> {
         sound.playError();
         return false;
       }
-      const created = sim.issueBuildWallLine(villagerIds, segments);
-      if (created.length === 0) {
+      const ok = dispatchLocalCommand({ type: 'build_wall_line', unitIds: villagerIds, segments });
+      if (!ok) {
         sound.playError();
         return false;
       }
       sound.playUiClick();
       hud.markDirty();
-      const mid = created[Math.floor(created.length / 2)]!;
-      vfx.spawnMoveMarker(mid.x, mid.y, mid.z);
+      const mid = segments[Math.floor(segments.length / 2)]!;
+      vfx.spawnMoveMarker(mid.x, sim.getMap().sampleHeight(mid.x, mid.z), mid.z);
       return true;
     },
     onCancelOrDelete: (selection) => {
       if (selection.kind === 'building') {
-        const b = sim.getSnapshot().buildings.find((item) => item.id === selection.buildingId);
-        if (!b || b.team !== 0) return;
+        const b = getActiveSnapshot().buildings.find((item) => item.id === selection.buildingId);
+        if (!b || b.team !== localTeam) return;
         if (b.queue.length > 0) {
-          sim.cancelQueueItem(b.id, b.queue.length - 1);
+          dispatchLocalCommand({ type: 'cancel_queue', buildingId: b.id, index: b.queue.length - 1 });
           sound.playUiClick();
           hud.markDirty();
           return;
         }
-        if (!b.isConstructed && sim.cancelIncompleteBuilding(b.id)) {
+        if (!b.isConstructed && dispatchLocalCommand({ type: 'cancel_building', buildingId: b.id })) {
           input.clearSelection();
           sound.playUiClick();
           hud.markDirty();
@@ -748,12 +1138,21 @@ async function bootstrap(): Promise<void> {
 
   input = new InputController(canvas, worldRenderer, inputSink);
 
-  async function applySimulation(nextSim: GameSimulation, activeMatch: boolean): Promise<void> {
+  async function applySimulation(
+    nextSim: GameSimulation,
+    activeMatch: boolean,
+    myTeam: PlayableTeamId = 0
+  ): Promise<void> {
     sim = nextSim;
     isMatchActive = activeMatch;
     simAccumulator = 0;
     sandboxBuildKind = null;
+    localSelectedUnitIds = [];
+    localSelectedBuildingIds = [];
+    clientDismissedDialogId = null;
     setActiveBrushPower(null);
+
+    setLocalTeamEverywhere(myTeam);
 
     input.cancelBuildPlacement();
     input.clearSelection();
@@ -763,15 +1162,40 @@ async function bootstrap(): Promise<void> {
     await worldRenderer.setMap(sim.getMap());
     extRenderer.prewarm?.();
 
-    const base = sim.getMap().playerBase;
+    const base = sim.getMap().playerBases[myTeam] ?? sim.getMap().playerBase;
     camera.resetAngle();
     camera.focusOn(base.x, base.z, true);
 
-    const snap = sim.getSnapshot();
-    input.syncSnapshot(snap, snap.players[0].civ);
+    const snap = getActiveSnapshot();
+    input.syncSnapshot(snap, (snap.players[localTeam] ?? snap.players[0]).civ);
+  }
+
+  async function startMultiplayerMatch(
+    config: GameConfig,
+    myTeam: PlayableTeamId,
+    isHost: boolean
+  ): Promise<void> {
+    remoteSnapshot = null;
+    const nextSim = new GameSimulation({ ...config, localTeam: myTeam });
+    if (!isHost) {
+      nextSim.setPaused(true);
+    }
+    await applySimulation(nextSim, true, myTeam);
+    hud.hideLoading();
+    hud.hideTitleScreen('skirmish');
+    if (isHost) {
+      mp.maybeBroadcastState(sim.getSnapshot(), true);
+    }
+    const civDef = CIVS[(sim.getSnapshot().players[myTeam] ?? sim.getSnapshot().players[0]).civ];
+    hud.showToast(
+      isHost ? 'Сетевая битва (Хост)!' : 'Сетевая битва началась!',
+      `Клан ${myTeam + 1}: ${civDef.name} (${civDef.kanji}) · Карта на ${config.playerCount ?? 2} игроков`,
+      'gold'
+    );
   }
 
   async function startMatch(overrides: Partial<GameConfig> = {}): Promise<void> {
+    remoteSnapshot = null;
     const mode = overrides.mode ?? 'skirmish';
     const playerCiv = overrides.playerCiv ?? 'oda';
     const aiCiv = overrides.aiCiv ?? getDefaultAiCiv(playerCiv);
@@ -781,14 +1205,16 @@ async function bootstrap(): Promise<void> {
       mode,
       playerCiv,
       aiCiv,
+      localTeam: 0,
     };
 
     const nextSim = new GameSimulation(config);
-    await applySimulation(nextSim, true);
+    await applySimulation(nextSim, true, 0);
     hud.hideLoading();
     hud.hideTitleScreen(nextSim.getMode());
 
     const civDef = CIVS[nextSim.getSnapshot().players[0].civ];
+    const pCount = nextSim.getSnapshot().playerCount;
     if (nextSim.getMode() === 'training') {
       hud.showToast(
         'Режим тренировки',
@@ -796,7 +1222,11 @@ async function bootstrap(): Promise<void> {
         'gold'
       );
     } else {
-      hud.showToast('Схватка началась!', `Ваш клан: ${civDef.name} (${civDef.kanji})`, 'gold');
+      hud.showToast(
+        `Схватка началась (${pCount} игроков)!`,
+        `Ваш клан: ${civDef.name} (${civDef.kanji}) · Доступны задания долины!`,
+        'gold'
+      );
     }
   }
 
@@ -816,18 +1246,18 @@ async function bootstrap(): Promise<void> {
   function handleSimEvents(events: SimEvent[]): void {
     if (events.length === 0) return;
 
-    const snapshot = sim.getSnapshot();
+    const snapshot = getActiveSnapshot();
     const fog = sim.getFog();
 
-    vfx.handleSimEvents(events, snapshot, (x, z) => fog.isVisible(0, x, z));
+    vfx.handleSimEvents(events, snapshot, (x, z) => fog.isVisible(localTeam, x, z));
     sound.handleSimEvents(events, camera.getTarget());
 
     for (let i = 0; i < events.length; i++) {
       const ev = events[i]!;
       switch (ev.type) {
         case 'age_up':
-          if (ev.team === 0 && isMatchActive) {
-            const ageInfo = AGE_INFO[snapshot.players[0].age];
+          if (ev.team === localTeam && isMatchActive) {
+            const ageInfo = AGE_INFO[(snapshot.players[localTeam] ?? snapshot.players[0]).age];
             hud.showToast(
               `${ageInfo.kanji} · ${ageInfo.roman} ${ageInfo.name}`,
               ageInfo.subtitle,
@@ -838,7 +1268,7 @@ async function bootstrap(): Promise<void> {
           }
           break;
         case 'tech_researched':
-          if (ev.team === 0 && isMatchActive) {
+          if (ev.team === localTeam && isMatchActive) {
             const tech = ev.detail ? TECHS[ev.detail as TechId] : undefined;
             hud.showToast(
               tech ? tech.name : 'Учение постигнуто',
@@ -849,7 +1279,7 @@ async function bootstrap(): Promise<void> {
           }
           break;
         case 'under_attack':
-          if (ev.team === 0 && isMatchActive) {
+          if (ev.team === localTeam && isMatchActive) {
             hud.showToast('Враг у ворот!', 'Ваши отряды или постройки под атакой!', 'danger');
             hud.triggerAttackPing(ev.pos.x, ev.pos.z);
           }
@@ -876,36 +1306,82 @@ async function bootstrap(): Promise<void> {
           }
           break;
         case 'brush_bloom':
-          if (ev.team === 0 && isMatchActive) {
+          if (ev.team === localTeam && isMatchActive) {
             hud.showToast('🌸 Цветение Сакуры (桜花)', 'Лепестки сакуры исцелили ваших воинов', 'spirit');
             hud.markDirty();
           }
           break;
         case 'brush_thunder':
-          if (ev.team === 0 && isMatchActive) {
+          if (ev.team === localTeam && isMatchActive) {
             hud.showToast('⚡ Небесная Молния (迅雷)', 'Грозовой разряд поразил врагов!', 'gold');
             camera.addShake(0.65);
             hud.markDirty();
           }
           break;
         case 'brush_gale':
-          if (ev.team === 0 && isMatchActive) {
+          if (ev.team === localTeam && isMatchActive) {
             hud.showToast('🌪 Вихрь Ками (疾風)', 'Священный ветер ускорил ваших бойцов', 'spirit');
             hud.markDirty();
           }
           break;
         case 'amaterasu_blessing':
-          if (ev.team === 0 && isMatchActive) {
+          if (ev.team === localTeam && isMatchActive) {
             hud.showToast('☀ Благословение Аматэрасу', 'Белая волчица одарила ваш клан светом и духом!', 'spirit');
             hud.markDirty();
           }
           break;
         case 'treasure_claimed':
-          if (ev.team === 0 && isMatchActive) {
+          if (ev.team === localTeam && isMatchActive) {
             const [tName, tReward] = (ev.detail ?? 'Сокровищница|Награда получена').split('|');
             hud.showToast(`秘宝 · ${tName ?? 'Сокровищница открыта!'}`, tReward ?? 'Дары древности пополнены', 'gold');
             sound.playUiClick();
             hud.markDirty();
+          }
+          break;
+        case 'sunmo_gift':
+          if (isMatchActive) {
+            hud.showToast(
+              '🕊 ДАР БОГИНИ СУНЬМО (孫母)',
+              'На 30 секунд на всей карте воцарился священный мир! Разрешена только охота на зверей.',
+              'spirit'
+            );
+            hud.markDirty();
+          }
+          break;
+        case 'quest_accepted':
+          if (isMatchActive) {
+            hud.showToast('📜 Новое задание', ev.detail ?? 'Откройте свиток заданий слева!', 'gold');
+            hud.triggerAttackPing(ev.pos.x, ev.pos.z);
+            hud.markDirty();
+          }
+          break;
+        case 'quest_updated':
+          if (isMatchActive) {
+            hud.showToast('📜 Задание обновлено', ev.detail ?? 'Проверьте цель задания!', 'info');
+            hud.markDirty();
+          }
+          break;
+        case 'quest_completed':
+          if (isMatchActive) {
+            hud.showToast('🏆 Задание выполнено!', ev.detail ?? 'Получена награда!', 'gold');
+            hud.markDirty();
+          }
+          break;
+        case 'quest_failed':
+          if (isMatchActive) {
+            hud.showToast('☠ Задание провалено!', ev.detail ?? 'Обезумевший самурай напал на ваши войска!', 'danger');
+            hud.triggerAttackPing(ev.pos.x, ev.pos.z);
+            hud.markDirty();
+          }
+          break;
+        case 'shumon_raid':
+          if (isMatchActive) {
+            hud.showToast(
+              '🐎 Набег кочевников Шумонов!',
+              ev.detail ?? 'Всадники Шумонов рыщут в поисках крестьян, золота и еды!',
+              'danger'
+            );
+            hud.triggerAttackPing(ev.pos.x, ev.pos.z);
           }
           break;
         default:
@@ -997,6 +1473,9 @@ async function bootstrap(): Promise<void> {
       worldRenderer.setTimeOfDayPhase(phase);
       syncTimeOfDayHud(true);
     },
+    getSnapshot: () => getActiveSnapshot(),
+    getLocalTeam: () => localTeam,
+    sim: () => sim,
   };
 
   window.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -1058,12 +1537,19 @@ async function bootstrap(): Promise<void> {
     document.body.appendChild(qaTelemetryEl);
   }
 
+  const playersParam = Number(params.get('players'));
+  const playerCountParam =
+    Number.isInteger(playersParam) && playersParam >= 2 && playersParam <= 5
+      ? (playersParam as PlayerCount)
+      : undefined;
+
   if (trainingParam) {
     const pCiv = civParam ?? 'oda';
     hud.setLoadingProgress(98, 'Подготовка полигона тренировки...');
     await startTraining({
       playerCiv: pCiv,
       aiCiv: getDefaultAiCiv(pCiv),
+      playerCount: playerCountParam,
       startingAge: ageParam,
       revealMap: params.get('reveal') === '0' ? false : true,
     });
@@ -1073,6 +1559,7 @@ async function bootstrap(): Promise<void> {
     await startMatch({
       playerCiv: pCiv,
       aiCiv: getDefaultAiCiv(pCiv),
+      playerCount: playerCountParam,
       difficulty: difficultyParam ?? 'normal',
       startingAge: ageParam,
       revealMap: revealParam,
@@ -1138,8 +1625,8 @@ async function bootstrap(): Promise<void> {
       }
     }
 
-    // Fixed-timestep simulation accumulator (runs only when an active match or training session is running)
-    if (isMatchActive) {
+    // Fixed-timestep simulation accumulator (runs only on Solo or Authoritative Host; Clients receive synced snapshots)
+    if (isMatchActive && !isRemoteClient()) {
       const clampedFrameDt = Math.min(rawDt, FIXED_DT * MAX_STEPS_PER_FRAME);
       simAccumulator += clampedFrameDt;
 
@@ -1152,16 +1639,23 @@ async function bootstrap(): Promise<void> {
 
       // Drain events before snapshot so VFX & audio process each event exactly once
       const events = sim.drainEvents();
+      if (mp.getRole() === 'host' && events.length > 0) {
+        mp.queueHostEvents(events);
+      }
       handleSimEvents(events);
+
+      if (mp.getRole() === 'host') {
+        mp.maybeBroadcastState(sim.getSnapshot());
+      }
     } else {
       simAccumulator = 0;
     }
 
-    const snapshot = sim.getSnapshot();
+    const snapshot = getActiveSnapshot();
     const fog = sim.getFog();
-    const simAlpha = isMatchActive ? Math.max(0, Math.min(1, simAccumulator / FIXED_DT)) : 0;
+    const simAlpha = isMatchActive && !isRemoteClient() ? Math.max(0, Math.min(1, simAccumulator / FIXED_DT)) : 0;
 
-    input.syncSnapshot(snapshot, snapshot.players[0].civ);
+    input.syncSnapshot(snapshot, (snapshot.players[localTeam] ?? snapshot.players[0]).civ);
     extRenderer.render(Math.min(rawDt, 0.05), snapshot, fog, simAlpha);
     syncTimeOfDayHud(false);
 
@@ -1179,7 +1673,8 @@ async function bootstrap(): Promise<void> {
           revealMap: sim.isRevealMap(),
           activeSandboxBuildKind: sandboxBuildKind,
         },
-        selectedAnimalId
+        selectedAnimalId,
+        selectedResourceId
       );
     }
   });

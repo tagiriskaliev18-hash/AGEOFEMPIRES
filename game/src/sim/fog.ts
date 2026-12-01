@@ -3,34 +3,53 @@ import type { BuildingEntity, FogState, TeamId, UnitEntity } from '../data/types
 import { UNITS } from '../data/units.ts';
 import type { MapData } from './mapGen.ts';
 
+const ALL_TEAMS: readonly TeamId[] = [0, 1, 2, 3, 4, 5, 6, 7];
+
 export class FogOfWar {
   public readonly gridSize: number;
   public readonly cellSize: number;
   public readonly halfWorld: number;
   public fogVersion = 0;
+  private localTeam: TeamId = 0;
   private readonly fogByTeam: Record<TeamId, Uint8Array>;
   private savedFog: Record<TeamId, Uint8Array> | null = null;
   private revealMap: boolean;
   private accumTime = 0;
   private readonly updateInterval = 0.25;
 
-  constructor(map: MapData, revealMap = false) {
+  constructor(map: MapData, revealMap = false, localTeam: TeamId = 0) {
     this.gridSize = map.gridSize;
     this.cellSize = map.cellSize;
     this.halfWorld = map.worldSize * 0.5;
     this.revealMap = revealMap;
+    this.localTeam = localTeam;
 
     const total = this.gridSize * this.gridSize;
-    this.fogByTeam = {
-      0: new Uint8Array(total),
-      1: new Uint8Array(total),
-    };
+    const byTeam = {} as Record<TeamId, Uint8Array>;
+    for (const t of ALL_TEAMS) {
+      byTeam[t] = new Uint8Array(total);
+    }
+    this.fogByTeam = byTeam;
 
     if (this.revealMap) {
-      this.savedFog = { 0: this.fogByTeam[0].slice(), 1: this.fogByTeam[1].slice() };
-      this.fogByTeam[0].fill(2);
-      this.fogByTeam[1].fill(2);
+      const saved = {} as Record<TeamId, Uint8Array>;
+      for (const t of ALL_TEAMS) {
+        saved[t] = this.fogByTeam[t].slice();
+        this.fogByTeam[t].fill(2);
+      }
+      this.savedFog = saved;
     }
+  }
+
+  public setLocalTeam(team: TeamId): void {
+    if (this.localTeam !== team) {
+      this.localTeam = team;
+      this.fogVersion++;
+    }
+  }
+
+  public getLocalTeam(): TeamId {
+    return this.localTeam;
   }
 
   public isRevealMap(): boolean {
@@ -41,12 +60,16 @@ export class FogOfWar {
     if (this.revealMap === reveal) return;
     this.revealMap = reveal;
     if (reveal) {
-      this.savedFog = { 0: this.fogByTeam[0].slice(), 1: this.fogByTeam[1].slice() };
-      this.fogByTeam[0].fill(2);
-      this.fogByTeam[1].fill(2);
+      const saved = {} as Record<TeamId, Uint8Array>;
+      for (const t of ALL_TEAMS) {
+        saved[t] = this.fogByTeam[t].slice();
+        this.fogByTeam[t].fill(2);
+      }
+      this.savedFog = saved;
     } else if (this.savedFog) {
-      this.fogByTeam[0].set(this.savedFog[0]);
-      this.fogByTeam[1].set(this.savedFog[1]);
+      for (const t of ALL_TEAMS) {
+        this.fogByTeam[t].set(this.savedFog[t]);
+      }
       this.savedFog = null;
     }
     this.fogVersion++;
@@ -57,18 +80,19 @@ export class FogOfWar {
   }
 
   public getPlayerFogData(): Uint8Array {
-    return this.fogByTeam[0];
+    return this.fogByTeam[this.localTeam] ?? this.fogByTeam[0];
   }
 
   public getTeamFog(team: TeamId): Uint8Array {
-    return this.fogByTeam[team];
+    return this.fogByTeam[team] ?? this.fogByTeam[0];
   }
 
   public getStateAt(team: TeamId, x: number, z: number): FogState {
     if (this.revealMap) return 2;
     const cx = Math.max(0, Math.min(this.gridSize - 1, Math.floor((x + this.halfWorld) / this.cellSize)));
     const cz = Math.max(0, Math.min(this.gridSize - 1, Math.floor((z + this.halfWorld) / this.cellSize)));
-    return (this.fogByTeam[team][cz * this.gridSize + cx] ?? 0) as FogState;
+    const grid = this.fogByTeam[team] ?? this.fogByTeam[0];
+    return (grid[cz * this.gridSize + cx] ?? 0) as FogState;
   }
 
   public isVisible(team: TeamId, x: number, z: number): boolean {
@@ -77,6 +101,13 @@ export class FogOfWar {
 
   public isExplored(team: TeamId, x: number, z: number): boolean {
     return this.getStateAt(team, x, z) >= 1;
+  }
+
+  public revealAreaForTeam(team: TeamId, x: number, z: number, radiusMeters: number): void {
+    const grid = this.fogByTeam[team];
+    if (!grid) return;
+    this.revealCircle(grid, x, z, radiusMeters, 1);
+    this.fogVersion++;
   }
 
   public update(dt: number, units: UnitEntity[], buildings: BuildingEntity[], force = false): void {
@@ -91,15 +122,16 @@ export class FogOfWar {
     }
 
     if (this.revealMap) {
-      this.fogByTeam[0].fill(2);
-      this.fogByTeam[1].fill(2);
+      for (const t of ALL_TEAMS) {
+        this.fogByTeam[t].fill(2);
+      }
       this.fogVersion++;
       return;
     }
 
-    // Demote visible (2) -> explored (1) for each team
-    for (const team of [0, 1] as const) {
-      const grid = this.fogByTeam[team];
+    // Demote visible (2) -> explored (1) for each playable team
+    for (let t = 0 as TeamId; t <= 4; t = (t + 1) as TeamId) {
+      const grid = this.fogByTeam[t];
       for (let i = 0; i < grid.length; i++) {
         if (grid[i] === 2) {
           grid[i] = 1;
@@ -107,44 +139,47 @@ export class FogOfWar {
       }
     }
 
-    // Stamp vision circles for active units
     for (let i = 0; i < units.length; i++) {
       const u = units[i]!;
-      if (u.hp <= 0 || u.garrisonedInId !== null) continue;
-      const los = UNITS[u.kind].los;
-      this.stampCircle(this.fogByTeam[u.team], u.x, u.z, los);
+      if (u.hp <= 0 || u.garrisonedInId !== null || u.team > 4) continue;
+      const los = UNITS[u.kind]?.los ?? 14;
+      this.revealCircle(this.fogByTeam[u.team], u.x, u.z, los, 2);
     }
 
-    // Stamp vision circles for alive buildings
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i]!;
-      if (b.hp <= 0) continue;
-      const baseLos = BUILDINGS[b.kind].los;
-      const los = b.isConstructed ? baseLos : Math.max(6, baseLos * 0.55);
-      this.stampCircle(this.fogByTeam[b.team], b.x, b.z, los);
+      if (b.hp <= 0 || b.team > 4) continue;
+      const los = BUILDINGS[b.kind]?.los ?? 16;
+      this.revealCircle(this.fogByTeam[b.team], b.x, b.z, b.isConstructed ? los : Math.max(8, los * 0.6), 2);
     }
 
     this.fogVersion++;
   }
 
-  private stampCircle(grid: Uint8Array, wx: number, wz: number, radius: number): void {
-    const minCx = Math.max(0, Math.floor((wx - radius + this.halfWorld) / this.cellSize));
-    const maxCx = Math.min(this.gridSize - 1, Math.floor((wx + radius + this.halfWorld) / this.cellSize));
-    const minCz = Math.max(0, Math.floor((wz - radius + this.halfWorld) / this.cellSize));
-    const maxCz = Math.min(this.gridSize - 1, Math.floor((wz + radius + this.halfWorld) / this.cellSize));
+  private revealCircle(grid: Uint8Array, worldX: number, worldZ: number, radiusMeters: number, stateVal: 1 | 2): void {
+    const rCells = Math.ceil(radiusMeters / this.cellSize);
+    const centerCx = Math.floor((worldX + this.halfWorld) / this.cellSize);
+    const centerCz = Math.floor((worldZ + this.halfWorld) / this.cellSize);
+    const rSq = radiusMeters * radiusMeters;
 
-    const rSq = radius * radius;
-    const gs = this.gridSize;
+    const minCx = Math.max(0, centerCx - rCells);
+    const maxCx = Math.min(this.gridSize - 1, centerCx + rCells);
+    const minCz = Math.max(0, centerCz - rCells);
+    const maxCz = Math.min(this.gridSize - 1, centerCz + rCells);
+
     for (let cz = minCz; cz <= maxCz; cz++) {
-      const cellZ = -this.halfWorld + (cz + 0.5) * this.cellSize;
-      const dz = cellZ - wz;
+      const wz = -this.halfWorld + (cz + 0.5) * this.cellSize;
+      const dz = wz - worldZ;
       const dzSq = dz * dz;
-      const rowOffset = cz * gs;
+      const rowOffset = cz * this.gridSize;
       for (let cx = minCx; cx <= maxCx; cx++) {
-        const cellX = -this.halfWorld + (cx + 0.5) * this.cellSize;
-        const dx = cellX - wx;
+        const wx = -this.halfWorld + (cx + 0.5) * this.cellSize;
+        const dx = wx - worldX;
         if (dx * dx + dzSq <= rSq) {
-          grid[rowOffset + cx] = 2;
+          const idx = rowOffset + cx;
+          if ((grid[idx] ?? 0) < stateVal) {
+            grid[idx] = stateVal;
+          }
         }
       }
     }

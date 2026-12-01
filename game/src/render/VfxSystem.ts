@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { BuildingEntity, LavaFissureEntity, ProjectileEntity, SimEvent, SimSnapshot } from '../data/types.ts';
+import type {
+  BuildingEntity,
+  LavaFissureEntity,
+  ProjectileEntity,
+  SimEvent,
+  SimSnapshot,
+  SolarSunEntity,
+} from '../data/types.ts';
 
 interface ParticleSlot {
   active: boolean;
@@ -92,7 +99,19 @@ type OnomatopoeiaKind =
   | 'fissure'
   | 'terracotta'
   | 'devour'
-  | 'stealth';
+  | 'stealth'
+  | 'demon_legion'
+  | 'solar_orbs'
+  | 'solar_aegis'
+  | 'eclipse_curse'
+  | 'solar_zenith'
+  | 'dragon_flight'
+  | 'dragon_fireball'
+  | 'arrow_hail'
+  | 'dragon_split'
+  | 'sunmo_peace'
+  | 'quest_done'
+  | 'shumon_raid';
 
 interface PaperCloudSlot {
   active: boolean;
@@ -681,6 +700,18 @@ export class VfxSystem {
     terracotta: 0,
     devour: 0,
     stealth: 0,
+    demon_legion: 0,
+    solar_orbs: 0,
+    solar_aegis: 0,
+    eclipse_curse: 0,
+    solar_zenith: 0,
+    dragon_flight: 0,
+    dragon_fireball: 0,
+    arrow_hail: 0,
+    dragon_split: 0,
+    sunmo_peace: 0,
+    quest_done: 0,
+    shumon_raid: 0,
   };
 
   private readonly projectiles = new Map<number, ProjectileVisual>();
@@ -703,6 +734,62 @@ export class VfxSystem {
   >();
   private readonly seenFissureIds = new Set<number>();
   private readonly fissureGroup = new THREE.Group();
+
+  // Dzumamoto Ultimate [4]: 0-Freeze Stylized Ōkami Sun with Cartoon Sumi-e Rays & 10 Solar Incineration Beams!
+  private readonly solarSunVisuals = new Map<
+    number,
+    {
+      group: THREE.Group;
+      coreMesh: THREE.Mesh;
+      coreMat: THREE.ShaderMaterial;
+      coronaMesh: THREE.Mesh;
+      coronaMat: THREE.ShaderMaterial;
+      raysGroup: THREE.Group;
+      flareRingA: THREE.Mesh;
+      groundGlow: THREE.Mesh;
+      groundGlowMat: THREE.MeshBasicMaterial;
+      particleTimer: number;
+    }
+  >();
+  private readonly seenSolarSunIds = new Set<number>();
+  private readonly solarSunGroup = new THREE.Group();
+  private sharedSunCoreGeo: THREE.SphereGeometry | null = null;
+  private sharedSunCoronaGeo: THREE.SphereGeometry | null = null;
+  private sharedSunRayLongGeo: THREE.ConeGeometry | null = null;
+  private sharedSunRayShortGeo: THREE.ConeGeometry | null = null;
+  private sharedSunRingGeo: THREE.TorusGeometry | null = null;
+  private sharedSunGroundGeo: THREE.CircleGeometry | null = null;
+  private sharedSunRayFillMat: THREE.MeshBasicMaterial | null = null;
+  private sharedSunRayInkMat: THREE.MeshBasicMaterial | null = null;
+
+  private readonly solarBeams: Array<{
+    group: THREE.Group;
+    coreMat: THREE.MeshBasicMaterial;
+    outerMat: THREE.MeshBasicMaterial;
+    age: number;
+    life: number;
+  }> = [];
+  private readonly solarBeamGroup = new THREE.Group();
+
+  // Shiro Skill [3]: Real 3D ballistic parabolic arrows launched from Shiro & nearby allied archers!
+  private readonly arrowHailDrops: Array<{
+    mesh: THREE.Group;
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    arcHeight: number;
+    delay: number;
+    flightDur: number;
+    age: number;
+    impacted: boolean;
+    launched: boolean;
+  }> = [];
+  private readonly arrowHailGroup = new THREE.Group();
+  private sharedFireballCoreGeo: THREE.SphereGeometry | null = null;
+  private sharedFireballShellGeo: THREE.IcosahedronGeometry | null = null;
+  private sharedFireballRingGeo: THREE.TorusGeometry | null = null;
+  private sharedFireballCoreMat: THREE.MeshBasicMaterial | null = null;
+  private sharedFireballShellMat: THREE.MeshBasicMaterial | null = null;
+  private sharedFireballRingMat: THREE.MeshBasicMaterial | null = null;
 
   private readonly dummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
@@ -1355,6 +1442,18 @@ export class VfxSystem {
       terracotta: createOnomatopoeiaTexture('陶軍!!', '#ffe28a', '#b85c24', 'rgba(248, 224, 178, 0.96)', '#1a0f08'),
       devour: createOnomatopoeiaTexture('喰!!', '#ff4d6d', '#9e0b22', 'rgba(255, 214, 186, 0.96)', '#12060a'),
       stealth: createOnomatopoeiaTexture('隠!!', '#b8d4ff', '#5832b8', 'rgba(224, 232, 255, 0.95)', '#0e0a22'),
+      demon_legion: createOnomatopoeiaTexture('魔軍!!', '#ff4a1c', '#8c0808', 'rgba(255, 200, 150, 0.96)', '#120406'),
+      solar_orbs: createOnomatopoeiaTexture('光球!!', '#fff4a8', '#e8a214', 'rgba(255, 252, 224, 0.96)', '#1a1204'),
+      solar_aegis: createOnomatopoeiaTexture('天盾!!', '#ffffff', '#f5b818', 'rgba(255, 244, 178, 0.96)', '#1c1406'),
+      eclipse_curse: createOnomatopoeiaTexture('日蝕!!', '#d68cff', '#5c14a8', 'rgba(235, 218, 255, 0.95)', '#140622'),
+      solar_zenith: createOnomatopoeiaTexture('天照!!', '#ffffff', '#ff9212', 'rgba(255, 245, 190, 0.98)', '#1a0c02'),
+      dragon_flight: createOnomatopoeiaTexture('昇龍!!', '#6effd8', '#158f6a', 'rgba(224, 255, 245, 0.96)', '#081f18'),
+      dragon_fireball: createOnomatopoeiaTexture('龍炎!!', '#ffe66d', '#e0280a', 'rgba(255, 224, 172, 0.98)', '#1a0604'),
+      arrow_hail: createOnomatopoeiaTexture('矢雨!!', '#fff099', '#cc7a12', 'rgba(255, 245, 204, 0.96)', '#181006'),
+      dragon_split: createOnomatopoeiaTexture('龍分離!!', '#5effc8', '#d99816', 'rgba(238, 255, 244, 0.98)', '#081c14'),
+      sunmo_peace: createOnomatopoeiaTexture('孫母!!', '#72ffec', '#22b8a8', 'rgba(232, 255, 250, 0.96)', '#0a2422'),
+      quest_done: createOnomatopoeiaTexture('達成!!', '#ffe678', '#d98a18', 'rgba(255, 248, 220, 0.96)', '#1c1206'),
+      shumon_raid: createOnomatopoeiaTexture('襲来!!', '#ff6444', '#a81414', 'rgba(255, 224, 200, 0.96)', '#180606'),
     };
     for (let i = 0; i < MAX_ONOMATOPOEIA; i++) {
       const mat = new THREE.SpriteMaterial({
@@ -1382,6 +1481,9 @@ export class VfxSystem {
 
     this.group.add(this.projectileGroup);
     this.group.add(this.fissureGroup);
+    this.group.add(this.solarSunGroup);
+    this.group.add(this.solarBeamGroup);
+    this.group.add(this.arrowHailGroup);
   }
 
   public setGroundHeightSampler(fn: (x: number, z: number) => number): void {
@@ -1550,6 +1652,168 @@ export class VfxSystem {
     }
   }
 
+  public spawnSolarAuraMote(x: number, y: number, z: number, intensity = 1.0): void {
+    const count = intensity > 1.2 ? 3 : 1;
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.25 + Math.random() * (intensity > 1.2 ? 1.3 : 0.65);
+      this.spawnParticle(
+        x + Math.cos(a) * r,
+        y + 0.15 + Math.random() * 0.45,
+        z + Math.sin(a) * r,
+        (Math.random() - 0.5) * 0.45,
+        1.25 + Math.random() * 1.1,
+        (Math.random() - 0.5) * 0.45,
+        0.65,
+        0.18 * Math.min(1.4, intensity),
+        0.02,
+        -0.18,
+        0.9,
+        Math.random() > 0.35 ? 0xffe46b : 0xfff9d6,
+      );
+    }
+  }
+
+  public spawnSolarBeam(sx: number, sy: number, sz: number, tx: number, ty: number, tz: number): void {
+    const start = new THREE.Vector3(sx, sy, sz);
+    const end = new THREE.Vector3(tx, ty, tz);
+    const dir = end.clone().sub(start);
+    const len = Math.max(0.5, dir.length());
+    const mid = start.clone().addScaledVector(dir, 0.5);
+
+    const group = new THREE.Group();
+    group.position.copy(mid);
+    const up = new THREE.Vector3(0, 1, 0);
+    group.quaternion.setFromUnitVectors(up, dir.normalize());
+
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: 0xffb824,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    const coreMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.28, len, 10, 1, true), coreMat);
+    const outerMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.78, len, 12, 1, true), outerMat);
+    group.add(outerMesh, coreMesh);
+    this.solarBeamGroup.add(group);
+    this.solarBeams.push({ group, coreMat, outerMat, age: 0, life: 0.92 });
+  }
+
+  private spawnArrowHailVolley(
+    cx: number,
+    _gy: number,
+    cz: number,
+    count: number,
+    radius: number,
+    origins: Array<{ x: number; y: number; z: number }> = [],
+  ): void {
+    const total = Math.max(count, origins.length);
+    for (let i = 0; i < total; i++) {
+      const ang = (i / Math.max(1, total)) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const r = i === 0 ? 0.25 : Math.sqrt(Math.random()) * radius;
+      const ex = cx + Math.cos(ang) * r;
+      const ez = cz + Math.sin(ang) * r;
+      const ey = this.getGroundHeight(ex, ez) + 0.1;
+
+      const orig = origins[i] ?? origins[i % Math.max(1, origins.length)];
+      const sx = orig ? orig.x : ex - 3.6 + (Math.random() - 0.5) * 1.6;
+      const sy = orig ? orig.y : ey + 3.2;
+      const sz = orig ? orig.z : ez - 2.8 + (Math.random() - 0.5) * 1.6;
+
+      const dist = Math.hypot(ex - sx, ez - sz);
+      const arcHeight = Math.max(4.5, Math.min(11.5, dist * 0.48 + 3.2)) + Math.random() * 1.6;
+
+      const g = new THREE.Group();
+      const arrowMesh = new THREE.Mesh(this.arrowMergedGeo, this.arrowMergedMat);
+      arrowMesh.scale.set(1.45, 1.45, 1.45);
+      arrowMesh.castShadow = false;
+      const tip = new THREE.Mesh(this.flameTipGeo, this.flameTipMat);
+      tip.scale.set(1.05, 1.05, 1.35);
+      tip.castShadow = false;
+      g.add(arrowMesh, tip);
+
+      const startPos = new THREE.Vector3(sx, sy, sz);
+      const endPos = new THREE.Vector3(ex, ey, ez);
+      g.position.copy(startPos);
+      g.visible = false;
+      this.arrowHailGroup.add(g);
+
+      this.arrowHailDrops.push({
+        mesh: g,
+        startPos,
+        endPos,
+        arcHeight,
+        delay: (i < 5 ? i * 0.045 : 0.08 + ((i - 5) * 0.035)) + Math.random() * 0.04,
+        flightDur: Math.max(0.46, Math.min(0.88, 0.42 + dist * 0.022)) + Math.random() * 0.07,
+        age: 0,
+        impacted: false,
+        launched: false,
+      });
+    }
+  }
+
+  private updateArrowHailDrops(dt: number): void {
+    for (let i = this.arrowHailDrops.length - 1; i >= 0; i--) {
+      const d = this.arrowHailDrops[i]!;
+      d.age += dt;
+      if (d.age < d.delay) continue;
+      if (!d.launched) {
+        d.launched = true;
+        // Bowstring release glint right at Shiro / allied archer's bow!
+        this.burstSparks(d.startPos.x, d.startPos.y, d.startPos.z, 4, 0xffe875, 3.2, 0.25);
+      }
+      const activeAge = d.age - d.delay;
+      d.mesh.visible = true;
+      if (activeAge < d.flightDur) {
+        const t = activeAge / d.flightDur;
+        const arc = 4 * d.arcHeight * t * (1 - t);
+        this.tmpVecA.lerpVectors(d.startPos, d.endPos, t);
+        this.tmpVecA.y += arc;
+        d.mesh.position.copy(this.tmpVecA);
+
+        const tNext = Math.min(1, t + 0.04);
+        const arcNext = 4 * d.arcHeight * tNext * (1 - tNext);
+        this.tmpVecB.lerpVectors(d.startPos, d.endPos, tNext);
+        this.tmpVecB.y += arcNext;
+        d.mesh.lookAt(this.tmpVecB);
+      } else {
+        d.mesh.position.copy(d.endPos);
+        if (!d.impacted) {
+          d.impacted = true;
+          this.burstSparks(d.endPos.x, d.endPos.y + 0.25, d.endPos.z, 5, 0xffe46b, 4.2, 0.34);
+          this.spawnParticle(
+            d.endPos.x,
+            d.endPos.y + 0.12,
+            d.endPos.z,
+            0,
+            0.6,
+            0,
+            0.35,
+            0.22,
+            0.48,
+            -0.2,
+            1.4,
+            0x181210,
+          );
+        }
+        // Leave arrow pinned into ground for 0.65s then remove cleanly
+        if (activeAge >= d.flightDur + 0.65) {
+          this.arrowHailGroup.remove(d.mesh);
+          this.arrowHailDrops.splice(i, 1);
+        }
+      }
+    }
+  }
+
   public handleSimEvents(
     events: SimEvent[],
     _snapshot?: SimSnapshot | null,
@@ -1579,14 +1843,26 @@ export class VfxSystem {
     this.onomatopoeiaCooldowns.terracotta = Math.max(0, this.onomatopoeiaCooldowns.terracotta - clampedDt);
     this.onomatopoeiaCooldowns.devour = Math.max(0, this.onomatopoeiaCooldowns.devour - clampedDt);
     this.onomatopoeiaCooldowns.stealth = Math.max(0, this.onomatopoeiaCooldowns.stealth - clampedDt);
+    this.onomatopoeiaCooldowns.demon_legion = Math.max(0, this.onomatopoeiaCooldowns.demon_legion - clampedDt);
+    this.onomatopoeiaCooldowns.solar_orbs = Math.max(0, this.onomatopoeiaCooldowns.solar_orbs - clampedDt);
+    this.onomatopoeiaCooldowns.solar_aegis = Math.max(0, this.onomatopoeiaCooldowns.solar_aegis - clampedDt);
+    this.onomatopoeiaCooldowns.eclipse_curse = Math.max(0, this.onomatopoeiaCooldowns.eclipse_curse - clampedDt);
+    this.onomatopoeiaCooldowns.solar_zenith = Math.max(0, this.onomatopoeiaCooldowns.solar_zenith - clampedDt);
+    this.onomatopoeiaCooldowns.dragon_flight = Math.max(0, this.onomatopoeiaCooldowns.dragon_flight - clampedDt);
+    this.onomatopoeiaCooldowns.dragon_fireball = Math.max(0, this.onomatopoeiaCooldowns.dragon_fireball - clampedDt);
+    this.onomatopoeiaCooldowns.arrow_hail = Math.max(0, this.onomatopoeiaCooldowns.arrow_hail - clampedDt);
+    this.onomatopoeiaCooldowns.dragon_split = Math.max(0, this.onomatopoeiaCooldowns.dragon_split - clampedDt);
 
     if (snapshot) {
       this.syncProjectiles(clampedDt, snapshot.projectiles, isPosVisible);
       this.syncLavaFissures(clampedDt, snapshot.lavaFissures ?? [], isPosVisible);
+      this.syncSolarSuns(clampedDt, snapshot.solarSuns ?? [], isPosVisible);
       this.processEvents(snapshot.events, isPosVisible);
       this.emitBuildingFires(clampedDt, snapshot.buildings, isPosVisible);
     }
 
+    this.updateSolarBeams(clampedDt);
+    this.updateArrowHailDrops(clampedDt);
     this.updateParticles(clampedDt);
     this.updatePaperClouds(clampedDt);
     this.updateOfuda(clampedDt);
@@ -1879,6 +2155,81 @@ export class VfxSystem {
             0xf0ede6,
           );
         }
+      } else if (p.kind === 'dragon_fireball') {
+        // Spin blazing dragon fireball & emit lush golden-crimson ember + smoke trail!
+        vis.root.rotation.z += dt * 9.5;
+        vis.root.rotation.x += dt * 6.0;
+        const pulse = 0.94 + Math.sin(p.progress * 28 + p.id) * 0.14;
+        vis.root.scale.setScalar(pulse);
+        if (vis.trailTimer >= 0.015) {
+          vis.trailTimer = 0;
+          this.spawnParticle(
+            p.pos.x + (Math.random() - 0.5) * 0.35,
+            p.pos.y + (Math.random() - 0.5) * 0.35,
+            p.pos.z + (Math.random() - 0.5) * 0.35,
+            (Math.random() - 0.5) * 1.1,
+            0.55 + Math.random() * 0.8,
+            (Math.random() - 0.5) * 1.1,
+            0.44,
+            0.34,
+            0.05,
+            -0.25,
+            1.4,
+            Math.random() > 0.38 ? 0xff7018 : 0xffe458,
+          );
+          if (Math.random() < 0.45) {
+            this.spawnParticle(
+              p.pos.x + (Math.random() - 0.5) * 0.3,
+              p.pos.y + 0.1,
+              p.pos.z + (Math.random() - 0.5) * 0.3,
+              (Math.random() - 0.5) * 0.6,
+              0.7 + Math.random() * 0.5,
+              (Math.random() - 0.5) * 0.6,
+              0.55,
+              0.24,
+              0.56,
+              -0.18,
+              1.6,
+              0x241612,
+            );
+          }
+        }
+      } else if (p.kind === 'shiro_arrow') {
+        if (vis.trailTimer >= 0.022) {
+          vis.trailTimer = 0;
+          this.spawnParticle(
+            p.pos.x,
+            p.pos.y,
+            p.pos.z,
+            0,
+            0.15,
+            0,
+            0.22,
+            0.12,
+            0.02,
+            0,
+            1.6,
+            Math.random() > 0.4 ? 0xffe46b : 0x5effcc,
+          );
+        }
+      } else if (p.kind === 'solar_orb') {
+        if (vis.trailTimer >= 0.018) {
+          vis.trailTimer = 0;
+          this.spawnParticle(
+            p.pos.x + (Math.random() - 0.5) * 0.14,
+            p.pos.y + (Math.random() - 0.5) * 0.14,
+            p.pos.z + (Math.random() - 0.5) * 0.14,
+            (Math.random() - 0.5) * 0.5,
+            0.35 + Math.random() * 0.35,
+            (Math.random() - 0.5) * 0.5,
+            0.34,
+            0.18,
+            0.02,
+            -0.08,
+            1.4,
+            Math.random() > 0.35 ? 0xffe258 : 0xffffff,
+          );
+        }
       } else if (p.kind === 'spirit_bolt') {
         if (vis.trailTimer >= 0.024) {
           vis.trailTimer = 0;
@@ -2066,6 +2417,76 @@ export class VfxSystem {
         core.castShadow = false;
         ring.castShadow = false;
         g.add(core, ring);
+        root = g;
+        break;
+      }
+      case 'dragon_fireball': {
+        // Detailed Multi-Layered Japanese Dragon Fireball (incandescent core + fiery magma shell + twin swirling ember rings!)
+        if (!this.sharedFireballCoreGeo) {
+          this.sharedFireballCoreGeo = new THREE.SphereGeometry(0.32, 12, 10);
+          this.sharedFireballShellGeo = new THREE.IcosahedronGeometry(0.52, 1);
+          this.sharedFireballRingGeo = new THREE.TorusGeometry(0.66, 0.065, 6, 16);
+          this.sharedFireballCoreMat = new THREE.MeshBasicMaterial({ color: 0xfff6b8 });
+          this.sharedFireballShellMat = new THREE.MeshBasicMaterial({
+            color: 0xff5212,
+            transparent: true,
+            opacity: 0.84,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          });
+          this.sharedFireballRingMat = new THREE.MeshBasicMaterial({
+            color: 0xffa818,
+            transparent: true,
+            opacity: 0.76,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          });
+        }
+        const g = new THREE.Group();
+        const core = new THREE.Mesh(this.sharedFireballCoreGeo, this.sharedFireballCoreMat!);
+        const shell = new THREE.Mesh(this.sharedFireballShellGeo!, this.sharedFireballShellMat!);
+        const ringA = new THREE.Mesh(this.sharedFireballRingGeo!, this.sharedFireballRingMat!);
+        const ringB = new THREE.Mesh(this.sharedFireballRingGeo!, this.sharedFireballRingMat!);
+        ringA.rotation.set(0.6, 0.2, 0);
+        ringB.rotation.set(-0.7, 1.1, 0.5);
+        core.castShadow = false;
+        shell.castShadow = false;
+        ringA.castShadow = false;
+        ringB.castShadow = false;
+        g.add(core, shell, ringA, ringB);
+        root = g;
+        break;
+      }
+      case 'shiro_arrow': {
+        const g = new THREE.Group();
+        const mesh = new THREE.Mesh(this.arrowMergedGeo, this.arrowMergedMat);
+        mesh.scale.set(1.25, 1.25, 1.25);
+        mesh.castShadow = false;
+        const tip = new THREE.Mesh(this.flameTipGeo, this.flameTipMat);
+        tip.scale.set(0.9, 0.9, 1.1);
+        tip.castShadow = false;
+        g.add(mesh, tip);
+        root = g;
+        break;
+      }
+      case 'solar_orb': {
+        const g = new THREE.Group();
+        const core = new THREE.Mesh(
+          new THREE.SphereGeometry(0.18, 10, 8),
+          new THREE.MeshBasicMaterial({ color: 0xffe458 }),
+        );
+        const rayMat = new THREE.MeshBasicMaterial({ color: 0xff9814 });
+        const rayGeo = new THREE.ConeGeometry(0.055, 0.17, 4);
+        for (let r = 0; r < 6; r++) {
+          const ang = (r / 6) * Math.PI * 2;
+          const ray = new THREE.Mesh(rayGeo, rayMat);
+          ray.position.set(Math.cos(ang) * 0.23, Math.sin(ang) * 0.23, 0);
+          ray.rotation.z = ang - Math.PI * 0.5;
+          ray.castShadow = false;
+          g.add(ray);
+        }
+        core.castShadow = false;
+        g.add(core);
         root = g;
         break;
       }
@@ -2465,6 +2886,37 @@ export class VfxSystem {
             this.spawnRing(x, gy + 0.12, z, 0x26e6b8, 0.4, 2.4, 0.5, false);
             this.burstSparks(x, y + 0.75, z, 14, 0x26e6b8, 5.2, 0.44);
             this.burstSparks(x, y + 0.75, z, 10, 0xd8fff9, 4.4, 0.38);
+          } else if (ev.detail === 'dragon_fireball') {
+            // Dramatic Blazing Dragon Fireball Detonation & Ground Scorch!
+            const gy = this.getGroundHeight(x, z);
+            this.spawnEnsoRing(x, gy + 0.16, z, 0xff6218, 0.7, 4.6, 0.88, 2.4);
+            this.spawnRing(x, gy + 0.12, z, 0x1a0804, 0.8, 5.2, 0.95, false);
+            this.spawnRing(x, gy + 0.15, z, 0xffe458, 0.4, 3.6, 0.52, false);
+            this.spawnStarburst(x, gy + 0.85, z, 0xff9224, 0.9, 4.4, 0.36);
+            this.burstSparks(x, gy + 0.7, z, 28, 0xff5a12, 7.2, 0.65);
+            this.burstSparks(x, gy + 0.8, z, 18, 0xffe86b, 6.2, 0.55);
+            for (let c = 0; c < 5; c++) {
+              const ang = (c / 5) * Math.PI * 2 + Math.random() * 0.4;
+              const rad = 0.7 + Math.random() * 1.4;
+              this.spawnPaperCloud(
+                x + Math.cos(ang) * rad,
+                gy + 0.55,
+                z + Math.sin(ang) * rad,
+                Math.cos(ang) * 1.4,
+                1.6,
+                Math.sin(ang) * 1.4,
+                0.75,
+                1.9,
+                0.85,
+                c % 2 === 0 ? 0xff6a18 : 0x261410,
+              );
+            }
+            this.onCameraShake?.(0.28);
+          } else if (ev.detail === 'shiro_arrow') {
+            this.burstSparks(x, y + 0.75, z, 7, 0xffe670, 4.0, 0.28);
+          } else if (ev.detail === 'solar_orb') {
+            this.spawnStarburst(x, y + 0.75, z, 0xffd244, 0.35, 1.75, 0.24);
+            this.burstSparks(x, y + 0.75, z, 12, 0xffe878, 4.8, 0.38);
           } else if (ev.detail === 'spirit_bolt') {
             this.burstSakuraPetals(x, y + 0.7, z, 12, 3.6, 0.75);
             this.burstSparks(x, y + 0.7, z, 8, 0xffd76e, 3.8, 0.36);
@@ -2573,18 +3025,157 @@ export class VfxSystem {
         }
         case 'hero_terracotta_horde': {
           const gy = this.getGroundHeight(x, z);
-          this.spawnEnsoRing(x, gy + 0.14, z, 0xd47634, 0.9, 8.2, 1.35, 1.8);
-          this.spawnRing(x, gy + 0.12, z, 0xffcc52, 0.7, 7.6, 1.15, false);
-          for (let k = 0; k < 10; k++) {
-            const ang = (k / 10) * Math.PI * 2;
-            const px = x + Math.cos(ang) * 2.8;
-            const pz = z + Math.sin(ang) * 2.8;
-            const py = this.getGroundHeight(px, pz) + 0.35;
-            this.burstSparks(px, py, pz, 6, 0xffaa33, 4.4, 0.68);
-            this.spawnPaperCloud(px, py + 0.25, pz, Math.cos(ang) * 0.9, 1.4, Math.sin(ang) * 0.9, 0.8, 1.7, 0.85, 0xb87a4b);
+          // Massive ground-pound shockwave ring from Demon Onijutsu's Kanabo slam!
+          this.spawnEnsoRing(x, gy + 0.14, z, 0xd47634, 0.9, 8.6, 1.35, 1.8);
+          this.spawnRing(x, gy + 0.12, z, 0xffcc52, 0.7, 7.8, 1.15, false);
+          this.burstDebris(x, gy + 0.45, z, 16, 0x7a563a, 6.2, 0.85, 0.22);
+          // Individual earthen mound crack rings & clay dust clouds right where the 10 statues rise!
+          const coordPairs = (ev.detail ?? '').split(';').filter((s) => s.includes(','));
+          if (coordPairs.length > 0) {
+            for (const pair of coordPairs) {
+              const [sxStr, szStr] = pair.split(',');
+              const px = Number.parseFloat(sxStr ?? '');
+              const pz = Number.parseFloat(szStr ?? '');
+              if (!Number.isFinite(px) || !Number.isFinite(pz)) continue;
+              const py = this.getGroundHeight(px, pz) + 0.12;
+              this.spawnRing(px, py, pz, 0xb8763e, 0.35, 1.55, 0.85, false);
+              this.burstDebris(px, py + 0.2, pz, 5, 0x8f5c38, 3.8, 0.7, 0.14);
+              this.spawnPaperCloud(px, py + 0.28, pz, (Math.random() - 0.5) * 0.7, 1.45, (Math.random() - 0.5) * 0.7, 0.65, 1.45, 0.8, 0xb88456);
+            }
+          } else {
+            for (let k = 0; k < 10; k++) {
+              const ang = (k / 10) * Math.PI * 2;
+              const px = x + Math.cos(ang) * 2.8;
+              const pz = z + Math.sin(ang) * 2.8;
+              const py = this.getGroundHeight(px, pz) + 0.35;
+              this.burstSparks(px, py, pz, 6, 0xffaa33, 4.4, 0.68);
+              this.spawnPaperCloud(px, py + 0.25, pz, Math.cos(ang) * 0.9, 1.4, Math.sin(ang) * 0.9, 0.8, 1.7, 0.85, 0xb87a4b);
+            }
           }
           this.trySpawnOnomatopoeia('terracotta', x, gy + 3.6, z, 0.2, 1.38);
-          this.onCameraShake?.(0.28);
+          this.onCameraShake?.(0.32);
+          break;
+        }
+        case 'terracotta_eye_ignite': {
+          // Sequential golden-fire eye awakening flash + rising clay dust as each statue comes alive!
+          const gy = this.getGroundHeight(x, z);
+          this.spawnStarburst(x, y, z, 0xffc832, 0.28, 1.45, 0.34);
+          this.burstSparks(x, y, z, 12, 0xffd242, 4.4, 0.52);
+          this.burstSparks(x, y, z, 6, 0xffffff, 3.2, 0.36);
+          this.spawnRing(x, gy + 0.11, z, 0xffb824, 0.32, 1.25, 0.48, false);
+          this.spawnPaperCloud(x, gy + 0.25, z, (Math.random() - 0.5) * 0.8, 1.1, (Math.random() - 0.5) * 0.8, 0.5, 1.1, 0.6, 0xc48b5c);
+          break;
+        }
+        case 'hero_demon_legion': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.15, z, 0xe01616, 1.0, 10.5, 1.4, 2.2);
+          this.spawnRing(x, gy + 0.12, z, 0xff5a18, 0.8, 9.2, 1.15, false);
+          this.spawnStarburst(x, gy + 1.4, z, 0xff2c12, 1.2, 5.2, 0.45);
+          const coordPairs = (ev.detail ?? '').split(';').filter((s) => s.includes(','));
+          if (coordPairs.length > 0) {
+            for (const pair of coordPairs) {
+              const [sxStr, szStr] = pair.split(',');
+              const px = Number.parseFloat(sxStr ?? '');
+              const pz = Number.parseFloat(szStr ?? '');
+              if (!Number.isFinite(px) || !Number.isFinite(pz)) continue;
+              const py = this.getGroundHeight(px, pz) + 0.12;
+              this.spawnRing(px, py, pz, 0xff3b0e, 0.35, 1.75, 1.05, false);
+              this.burstDebris(px, py + 0.25, pz, 6, 0x3a1410, 4.4, 0.8, 0.16);
+              this.burstSparks(px, py + 0.3, pz, 10, 0xff4812, 5.8, 0.78);
+              this.spawnPaperCloud(px, py + 0.3, pz, (Math.random() - 0.5) * 0.8, 1.9, (Math.random() - 0.5) * 0.8, 0.75, 1.75, 0.85, 0x2a0c0a);
+            }
+          } else {
+            for (let k = 0; k < 10; k++) {
+              const ang = (k / 10) * Math.PI * 2;
+              const px = x + Math.cos(ang) * 3.1;
+              const pz = z + Math.sin(ang) * 3.1;
+              const py = this.getGroundHeight(px, pz) + 0.3;
+              this.burstSparks(px, py, pz, 10, k % 2 === 0 ? 0xff3b0e : 0xffaa24, 6.2, 0.82);
+              this.spawnPaperCloud(px, py + 0.35, pz, Math.cos(ang) * 0.8, 2.1, Math.sin(ang) * 0.8, 0.9, 2.0, 0.95, 0x2a0c0a);
+            }
+          }
+          this.trySpawnOnomatopoeia('demon_legion', x, gy + 3.9, z, 0.2, 1.5);
+          this.onCameraShake?.(0.45);
+          break;
+        }
+        case 'hero_devour_grab': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnRing(x, gy + 0.12, z, 0xff3b1c, 0.35, 2.6, 0.52, false);
+          this.burstSparks(x, y + 0.3, z, 14, 0xff5a22, 5.2, 0.48);
+          if (ev.detail?.startsWith('cavalry:')) {
+            // Frantic horse-bolt dust explosion when the rider is yanked out of the saddle!
+            for (let d = 0; d < 4; d++) {
+              this.spawnPaperCloud(
+                x + (Math.random() - 0.5) * 1.1,
+                gy + 0.35,
+                z + (Math.random() - 0.5) * 1.1,
+                (Math.random() - 0.5) * 2.2,
+                1.2 + Math.random() * 0.8,
+                (Math.random() - 0.5) * 2.2,
+                0.7,
+                1.65,
+                0.72,
+                0xb89c74,
+              );
+            }
+          }
+          break;
+        }
+        case 'hero_solar_orbs': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.15, z, 0xffe46b, 1.0, 14.2, 1.15, 1.6);
+          this.spawnRing(x, gy + 0.13, z, 0x9effcc, 0.8, 12.6, 0.95, false);
+          this.burstSparks(x, y + 0.4, z, 24, 0xffe46b, 6.2, 0.72);
+          this.burstSparks(x, y + 0.4, z, 14, 0xffffff, 5.0, 0.58);
+          this.trySpawnOnomatopoeia('solar_orbs', x, gy + 3.6, z, 0.2, 1.32);
+          break;
+        }
+        case 'hero_solar_aegis': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.16, z, 0xffd236, 1.2, 11.8, 1.5, -1.8);
+          this.spawnRing(x, gy + 0.14, z, 0xffffff, 0.8, 11.5, 1.2, false);
+          this.spawnStarburst(x, y + 0.6, z, 0xffe87c, 1.0, 5.5, 0.42);
+          this.burstSparks(x, y + 0.6, z, 32, 0xffdf58, 7.2, 0.85);
+          this.trySpawnOnomatopoeia('solar_aegis', x, gy + 3.8, z, 0.2, 1.42);
+          this.onCameraShake?.(0.22);
+          break;
+        }
+        case 'hero_eclipse_curse': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.16, z, 0x9b36ff, 0.9, 9.8, 1.25, -2.4);
+          this.spawnRing(x, gy + 0.13, z, 0x1a082b, 0.8, 9.2, 1.1, false);
+          this.spawnStarburst(x, gy + 1.2, z, 0xc46eff, 0.9, 4.2, 0.38);
+          this.burstSparks(x, gy + 1.1, z, 26, 0xa84aff, 6.4, 0.78);
+          for (let c = 0; c < 6; c++) {
+            const ang = (c / 6) * Math.PI * 2;
+            this.spawnPaperCloud(x + Math.cos(ang) * 3.5, gy + 0.7, z + Math.sin(ang) * 3.5, 0, 1.2, 0, 1.0, 2.2, 0.9, 0x210c36);
+          }
+          this.trySpawnOnomatopoeia('eclipse_curse', x, gy + 3.6, z, 0.2, 1.35);
+          break;
+        }
+        case 'hero_solar_zenith_start': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.18, z, 0xffc824, 1.2, 16.0, 1.55, 1.4);
+          this.spawnRing(x, gy + 0.15, z, 0xffffff, 0.9, 13.0, 1.2, false);
+          this.spawnStarburst(x, y, z, 0xfff0a0, 1.2, 5.4, 0.55);
+          this.burstSparks(x, y, z, 36, 0xffe266, 7.6, 0.95);
+          this.trySpawnOnomatopoeia('solar_zenith', x, gy + 7.2, z, 0.2, 1.55);
+          this.onCameraShake?.(0.32);
+          break;
+        }
+        case 'hero_solar_zenith_strike': {
+          const parts = (ev.detail ?? '').split(',').map(Number);
+          const sx = Number.isFinite(parts[0]) ? parts[0]! : x;
+          const sy = Number.isFinite(parts[1]) ? parts[1]! : y + 5.2;
+          const sz = Number.isFinite(parts[2]) ? parts[2]! : z;
+          const gy = this.getGroundHeight(x, z);
+          // Blinding Solar Incineration Beam straight from the hovering Realistic Sun down to the target!
+          this.spawnSolarBeam(sx, sy, sz, x, gy + 0.25, z);
+          this.spawnStarburst(x, gy + 1.0, z, 0xfff2a8, 0.8, 3.8, 0.42);
+          this.spawnEnsoRing(x, gy + 0.14, z, 0xffa618, 0.45, 3.6, 0.72, 2.6);
+          this.burstSparks(x, gy + 0.75, z, 22, 0xffd244, 7.2, 0.75);
+          this.burstSparks(x, gy + 0.95, z, 12, 0xffffff, 5.4, 0.55);
+          this.onCameraShake?.(0.35);
           break;
         }
         case 'hero_devour': {
@@ -2595,6 +3186,69 @@ export class VfxSystem {
           this.burstSparks(x, y + 0.6, z, 18, 0x4dff9e, 5.2, 0.75);
           this.trySpawnOnomatopoeia('devour', x, y + 2.8, z, 0.2, 1.35);
           this.onCameraShake?.(0.25);
+          break;
+        }
+        case 'hero_dragon_flight': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.16, z, 0x3cf0b4, 0.9, 5.6, 0.95, 2.8);
+          this.spawnRing(x, gy + 0.14, z, 0xffe46b, 0.6, 4.4, 0.75, false);
+          this.burstSparks(x, gy + 0.9, z, 26, 0x5effcc, 6.8, 0.78);
+          this.burstSparks(x, gy + 1.1, z, 18, 0xffe46b, 5.8, 0.68);
+          for (let c = 0; c < 5; c++) {
+            const ang = (c / 5) * Math.PI * 2;
+            this.spawnPaperCloud(x + Math.cos(ang) * 1.4, gy + 0.6, z + Math.sin(ang) * 1.4, Math.cos(ang) * 2.2, 1.9, Math.sin(ang) * 2.2, 0.65, 1.7, 0.72, 0xd8fff2);
+          }
+          this.trySpawnOnomatopoeia('dragon_flight', x, gy + 4.2, z, 0.2, 1.35);
+          break;
+        }
+        case 'hero_dragon_fireball': {
+          this.spawnStarburst(x, y, z, 0xff8818, 0.55, 2.6, 0.28);
+          this.burstSparks(x, y, z, 16, 0xffa624, 5.4, 0.45);
+          this.trySpawnOnomatopoeia('dragon_fireball', x, y + 2.4, z, 0.2, 1.25);
+          break;
+        }
+        case 'hero_arrow_hail': {
+          const gy = this.getGroundHeight(x, z);
+          const rawDetail = ev.detail ?? '5';
+          const [headStr, originsRaw] = rawDetail.split('|');
+          const countRaw = Number((headStr ?? '5').split(':')[0]);
+          const arrowCount = Math.max(5, Math.min(18, Number.isFinite(countRaw) ? countRaw : 5));
+          const origins: Array<{ x: number; y: number; z: number }> = [];
+          if (originsRaw) {
+            const parts = originsRaw.split(';');
+            for (let oi = 0; oi < parts.length; oi++) {
+              const coords = parts[oi]!.split(',');
+              const ox = Number(coords[0]);
+              const oy = Number(coords[1]);
+              const oz = Number(coords[2]);
+              if (Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz)) {
+                origins.push({ x: ox, y: oy, z: oz });
+              }
+            }
+          }
+          this.spawnEnsoRing(x, gy + 0.15, z, 0xffd244, 0.8, 4.8, 1.1, 1.9);
+          this.spawnRing(x, gy + 0.12, z, 0x0e0b10, 0.9, 4.6, 1.0, false);
+          this.spawnArrowHailVolley(x, gy, z, arrowCount, 4.2, origins);
+          this.trySpawnOnomatopoeia('arrow_hail', x, gy + 4.4, z, 0.2, 1.38);
+          this.onCameraShake?.(0.2);
+          break;
+        }
+        case 'hero_dragon_split': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.18, z, 0x3cf0b4, 1.0, 6.8, 1.15, -2.6);
+          this.spawnRing(x, gy + 0.15, z, 0xff7a18, 0.8, 5.4, 0.9, false);
+          this.spawnStarburst(x, gy + 1.5, z, 0xffe670, 1.0, 4.8, 0.42);
+          this.burstSparks(x, gy + 1.2, z, 32, 0x3cf0b4, 7.6, 0.85);
+          this.burstSparks(x, gy + 1.4, z, 24, 0xff7a18, 6.8, 0.78);
+          this.trySpawnOnomatopoeia('dragon_split', x, gy + 4.5, z, 0.2, 1.48);
+          this.onCameraShake?.(0.3);
+          break;
+        }
+        case 'hero_dragon_reunite': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.16, z, 0xffe46b, 4.4, 0.8, 0.72, 2.8);
+          this.burstSparks(x, gy + 1.3, z, 22, 0x5effcc, 5.4, 0.65);
+          this.burstSparks(x, gy + 1.3, z, 16, 0xffe46b, 4.6, 0.58);
           break;
         }
         case 'shinobi_stealth': {
@@ -2711,6 +3365,51 @@ export class VfxSystem {
           this.burstHealingMotes(x, gy + 0.5, z, 18, 4.0, 1.2);
           this.spawnOfudaBurst(x, gy + 0.7, z, 10, 2.8, 2.0, 2.8, 0xfff0b3);
           this.spawnOrigamiCranes(x, gy + 1.4, z, 5, 0xfff4cc);
+          break;
+        }
+        case 'sunmo_gift': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.22, z, 0x47f0d6, 1.2, 26.0, 2.2, 1.4);
+          this.spawnRing(x, gy + 0.18, z, 0xffe47a, 0.8, 22.0, 1.8, false);
+          this.burstSakuraPetals(x, gy + 1.2, z, 65, 11.5, 2.0);
+          this.burstJadeHealingMotes(x, gy + 0.8, z, 42, 10.0, 1.8);
+          this.spawnOfudaBurst(x, gy + 0.9, z, 18, 6.0, 3.2, 3.6, 0xb8fff4);
+          this.spawnOrigamiCranes(x, gy + 2.0, z, 8, 0xd8fff8);
+          this.trySpawnOnomatopoeia('sunmo_peace', x, gy + 5.2, z, 0.2, 1.6);
+          break;
+        }
+        case 'quest_accepted':
+        case 'quest_updated': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.15, z, 0xffd95a, 0.6, 5.4, 1.0, 1.8);
+          this.burstSparks(x, gy + 1.4, z, 18, 0xffe47a, 4.6, 0.75);
+          break;
+        }
+        case 'quest_completed':
+        case 'quest_samurai_depart': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.16, z, 0xffdf59, 0.8, 8.6, 1.4, 2.0);
+          this.burstSparks(x, gy + 1.6, z, 32, 0xffe885, 6.5, 0.95);
+          this.burstSakuraPetals(x, gy + 1.4, z, 42, 6.5, 1.6);
+          this.spawnOrigamiCranes(x, gy + 1.8, z, 6, 0xfff2c2);
+          if (ev.type === 'quest_completed') {
+            this.trySpawnOnomatopoeia('quest_done', x, gy + 4.4, z, 0.2, 1.45);
+          }
+          break;
+        }
+        case 'quest_failed': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.16, z, 0xe02820, 0.8, 6.8, 1.1, -2.6);
+          this.burstSparks(x, gy + 1.2, z, 24, 0xff4433, 5.8, 0.8);
+          this.onCameraShake?.(0.32);
+          break;
+        }
+        case 'shumon_raid': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.16, z, 0xff5a2a, 0.9, 7.6, 1.1, -2.2);
+          this.burstSparks(x, gy + 1.3, z, 26, 0xff8038, 6.4, 0.78);
+          this.trySpawnOnomatopoeia('shumon_raid', x, gy + 4.2, z, 0.4, 1.38);
+          this.onCameraShake?.(0.28);
           break;
         }
         default:
@@ -3764,6 +4463,344 @@ export class VfxSystem {
       fvis.mat.dispose();
     }
     this.lavaFissureVisuals.clear();
+
+    for (const svis of this.solarSunVisuals.values()) {
+      this.solarSunGroup.remove(svis.group);
+      svis.coreMat.dispose();
+      svis.coronaMat.dispose();
+      svis.groundGlowMat.dispose();
+      (svis.flareRingA.material as THREE.Material).dispose();
+    }
+    this.solarSunVisuals.clear();
+
+    for (const b of this.solarBeams) {
+      this.solarBeamGroup.remove(b.group);
+      b.coreMat.dispose();
+      b.outerMat.dispose();
+    }
+    this.solarBeams.length = 0;
+  }
+
+  private syncSolarSuns(
+    dt: number,
+    suns: SolarSunEntity[],
+    isPosVisible?: (x: number, z: number) => boolean,
+  ): void {
+    this.seenSolarSunIds.clear();
+    for (let i = 0; i < suns.length; i++) {
+      const s = suns[i]!;
+      this.seenSolarSunIds.add(s.id);
+      let vis = this.solarSunVisuals.get(s.id);
+      if (!vis) {
+        vis = this.createSolarSunVisual();
+        this.solarSunVisuals.set(s.id, vis);
+        this.solarSunGroup.add(vis.group);
+      }
+
+      const visible = !isPosVisible || isPosVisible(s.x, s.z);
+      vis.group.visible = visible;
+      vis.group.position.set(s.x, s.y, s.z);
+
+      // Smoothly coalesce from light particles (0..1.35s), flare at zenith, then dissolve gracefully (3.9..4.8s)
+      const formT = Math.min(1.0, s.age / 1.32);
+      const easeForm = 1.0 - Math.pow(1.0 - formT, 2.2);
+      const fadeOut = s.age > s.maxLife - 0.9 ? Math.max(0.0, (s.maxLife - s.age) / 0.9) : 1.0;
+      const zenithFlare = s.detonated ? 1.0 + Math.exp(-Math.max(0, s.age - 1.35) * 3.8) * 0.36 : 1.0;
+      const sunScale = Math.max(0.06, easeForm * fadeOut * zenithFlare);
+
+      vis.group.scale.setScalar(sunScale);
+      vis.coreMesh.rotation.y += dt * 0.65;
+      vis.coreMesh.rotation.x += dt * 0.22;
+      // Rotate stylized cartoon Ōkami Sun Rays grandly in 3D space!
+      vis.raysGroup.rotation.z += dt * 0.85;
+      vis.raysGroup.rotation.y += dt * 0.32;
+      vis.flareRingA.rotation.z -= dt * 1.3;
+      vis.flareRingA.rotation.x += dt * 0.4;
+      vis.coreMat.uniforms['uTime']!.value = s.age;
+      vis.coreMat.uniforms['uIntensity']!.value = (0.82 + 0.38 * easeForm) * zenithFlare;
+      vis.coronaMat.uniforms['uTime']!.value = s.age;
+      vis.coronaMat.uniforms['uOpacity']!.value = 0.82 * fadeOut * Math.min(1.0, formT * 1.2);
+
+      // 0-FREEZE ground sunlight pool directly beneath Dzumamoto (replaces dynamic PointLight!)
+      const gy = this.getGroundHeight(s.x, s.z);
+      vis.groundGlow.position.set(0, (gy + 0.14 - s.y) / Math.max(0.12, sunScale), 0);
+      vis.groundGlowMat.opacity = 0.34 * easeForm * fadeOut * Math.min(1.3, zenithFlare);
+
+      // Swirling golden-white particles converging INWARD to forge the Sun (capped per frame so NEVER freezes!)
+      if (visible && fadeOut > 0.15) {
+        vis.particleTimer += Math.min(dt, 0.05);
+        const cadence = s.age < 1.38 ? 0.022 : 0.055;
+        let emitted = 0;
+        while (vis.particleTimer >= cadence && emitted < 4) {
+          vis.particleTimer -= cadence;
+          emitted++;
+          const th = Math.random() * Math.PI * 2;
+          const ph = Math.acos(2 * Math.random() - 1);
+          if (s.age < 1.38) {
+            const rad = 3.0 + Math.random() * 3.4;
+            const ox = Math.sin(ph) * Math.cos(th) * rad;
+            const oy = Math.cos(ph) * rad * 0.8;
+            const oz = Math.sin(ph) * Math.sin(th) * rad;
+            const speed = 2.0 + Math.random() * 1.0;
+            this.spawnParticle(
+              s.x + ox,
+              s.y + oy,
+              s.z + oz,
+              -ox * speed - oz * 0.65,
+              -oy * speed,
+              -oz * speed + ox * 0.65,
+              0.48,
+              0.22,
+              0.04,
+              0,
+              0.25,
+              Math.random() > 0.35 ? 0xffe46b : 0xffffff,
+            );
+          } else {
+            const rad = 1.45 * sunScale;
+            const nx = Math.sin(ph) * Math.cos(th);
+            const ny = Math.cos(ph);
+            const nz = Math.sin(ph) * Math.sin(th);
+            this.spawnParticle(
+              s.x + nx * rad,
+              s.y + ny * rad,
+              s.z + nz * rad,
+              nx * (1.8 + Math.random() * 1.4),
+              ny * (1.5 + Math.random() * 1.2) + 0.4,
+              nz * (1.8 + Math.random() * 1.4),
+              0.55,
+              0.20,
+              0.02,
+              -0.1,
+              0.8,
+              Math.random() > 0.4 ? 0xffae22 : 0xfff6b8,
+            );
+          }
+        }
+        if (vis.particleTimer > cadence * 2) vis.particleTimer = 0;
+      }
+    }
+
+    for (const [id, vis] of this.solarSunVisuals) {
+      if (!this.seenSolarSunIds.has(id)) {
+        this.solarSunGroup.remove(vis.group);
+        vis.coreMat.dispose();
+        vis.coronaMat.dispose();
+        vis.groundGlowMat.dispose();
+        (vis.flareRingA.material as THREE.Material).dispose();
+        this.solarSunVisuals.delete(id);
+      }
+    }
+  }
+
+  private createSolarSunVisual() {
+    const group = new THREE.Group();
+
+    // Shared cached geometries so spawning the Sun NEVER allocates heavy buffers or triggers PointLight shader recompiles!
+    if (!this.sharedSunCoreGeo) {
+      this.sharedSunCoreGeo = new THREE.SphereGeometry(1.36, 24, 18);
+      this.sharedSunCoronaGeo = new THREE.SphereGeometry(2.05, 18, 14);
+      this.sharedSunRayLongGeo = new THREE.ConeGeometry(0.32, 1.38, 4);
+      this.sharedSunRayShortGeo = new THREE.ConeGeometry(0.24, 0.86, 4);
+      this.sharedSunRingGeo = new THREE.TorusGeometry(1.74, 0.055, 6, 32);
+      this.sharedSunGroundGeo = new THREE.CircleGeometry(7.2, 28);
+      this.sharedSunRayFillMat = new THREE.MeshBasicMaterial({ color: 0xffc824 });
+      this.sharedSunRayInkMat = new THREE.MeshBasicMaterial({ color: 0x160c06, side: THREE.BackSide });
+    }
+
+    // Fast 2-octave boiling solar photosphere shader (instant compile, zero hitch, crisp boiling plasma!)
+    const coreMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uIntensity: { value: 1.0 },
+      },
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vPos;
+        varying vec3 vViewDir;
+        void main() {
+          vPos = position;
+          vNormal = normalize(normalMatrix * normal);
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uIntensity;
+        varying vec3 vNormal;
+        varying vec3 vPos;
+        varying vec3 vViewDir;
+
+        float hash(vec3 p) {
+          p = fract(p * 0.3183099 + 0.1);
+          p *= 17.0;
+          return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+        }
+
+        float noise3(vec3 x) {
+          vec3 i = floor(x);
+          vec3 f = fract(x);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),
+                mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+            mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
+                mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y),
+            f.z
+          );
+        }
+
+        void main() {
+          vec3 p = normalize(vPos) * 4.2;
+          float t = uTime * 1.1;
+          float n1 = noise3(p + vec3(t, -t * 0.7, t * 0.4));
+          float n2 = noise3(p * 2.3 - vec3(t * 1.3, t * 0.9, -t * 0.5) + n1 * 1.4);
+          float plasma = clamp(n1 * 0.45 + n2 * 0.65, 0.0, 1.0);
+
+          float ndotv = clamp(dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0);
+          float rim = pow(1.0 - ndotv, 1.9);
+
+          vec3 sunspotCol = vec3(0.76, 0.18, 0.02);
+          vec3 orangeCol  = vec3(1.00, 0.48, 0.04);
+          vec3 goldCol    = vec3(1.00, 0.82, 0.18);
+          vec3 whiteHot   = vec3(1.00, 0.97, 0.76);
+
+          vec3 col = mix(sunspotCol, orangeCol, smoothstep(0.20, 0.50, plasma));
+          col = mix(col, goldCol, smoothstep(0.46, 0.76, plasma));
+          col = mix(col, whiteHot, smoothstep(0.72, 0.94, plasma) * 0.82);
+          col += vec3(1.0, 0.66, 0.14) * rim * 0.85;
+          col *= min(1.16, uIntensity * 0.92);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+      toneMapped: false,
+    });
+    const coreMesh = new THREE.Mesh(this.sharedSunCoreGeo, coreMat);
+    group.add(coreMesh);
+
+    // Volumetric Solar Corona Fresnel Halo Shell!
+    const coronaMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uOpacity: { value: 0.82 },
+      },
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vViewDir;
+        void main() {
+          vNormal = normalize(normalMatrix * normal);
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewDir = normalize(-mvPos.xyz);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform float uOpacity;
+        varying vec3 vNormal;
+        varying vec3 vViewDir;
+        void main() {
+          float ndotv = clamp(dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0);
+          float glow = pow(ndotv, 2.3);
+          vec3 col = mix(vec3(1.0, 0.52, 0.06), vec3(1.0, 0.95, 0.68), glow);
+          gl_FragColor = vec4(col, glow * uOpacity);
+        }
+      `,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.FrontSide,
+      toneMapped: false,
+    });
+    const coronaMesh = new THREE.Mesh(this.sharedSunCoronaGeo!, coronaMat);
+    group.add(coronaMesh);
+
+    // STYLIZED CARTOON ŌKAMI SUN RAYS (12 bold alternating long & short golden sunbeams with sumi-e ink outlines!)
+    const raysGroup = new THREE.Group();
+    const rayCount = 12;
+    for (let r = 0; r < rayCount; r++) {
+      const ang = (r / rayCount) * Math.PI * 2;
+      const isLong = r % 2 === 0;
+      const geo = isLong ? this.sharedSunRayLongGeo! : this.sharedSunRayShortGeo!;
+      const dist = isLong ? 1.98 : 1.74;
+      const rayHolder = new THREE.Group();
+      rayHolder.position.set(Math.cos(ang) * dist, Math.sin(ang) * dist, 0);
+      rayHolder.rotation.z = ang - Math.PI * 0.5;
+      const fill = new THREE.Mesh(geo, this.sharedSunRayFillMat!);
+      const ink = new THREE.Mesh(geo, this.sharedSunRayInkMat!);
+      ink.scale.set(1.16, 1.06, 1.16);
+      rayHolder.add(fill, ink);
+      raysGroup.add(rayHolder);
+    }
+    // Second orthogonal cartoon ray crown tilted 90 deg so cartoon rays read clearly from EVERY RTS camera angle!
+    const raysCrown2 = raysGroup.clone();
+    raysCrown2.rotation.y = Math.PI * 0.5;
+    raysCrown2.rotation.z = Math.PI / 12;
+    raysGroup.add(raysCrown2);
+    group.add(raysGroup);
+
+    // Swirling solar prominence ring
+    const flareMatA = new THREE.MeshBasicMaterial({
+      color: 0xffd244,
+      transparent: true,
+      opacity: 0.52,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const flareRingA = new THREE.Mesh(this.sharedSunRingGeo!, flareMatA);
+    flareRingA.rotation.x = 0.95;
+    group.add(flareRingA);
+
+    // ZERO-FREEZE Additive Golden Ground Light Disc (illuminates battlefield beneath Sun without PointLight recompile!)
+    const groundGlowMat = new THREE.MeshBasicMaterial({
+      color: 0xffcb3c,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const groundGlow = new THREE.Mesh(this.sharedSunGroundGeo!, groundGlowMat);
+    groundGlow.rotation.x = -Math.PI / 2;
+    group.add(groundGlow);
+
+    return {
+      group,
+      coreMesh,
+      coreMat,
+      coronaMesh,
+      coronaMat,
+      raysGroup,
+      flareRingA,
+      groundGlow,
+      groundGlowMat,
+      particleTimer: 0,
+    };
+  }
+
+  private updateSolarBeams(dt: number): void {
+    for (let i = this.solarBeams.length - 1; i >= 0; i--) {
+      const b = this.solarBeams[i]!;
+      b.age += dt;
+      if (b.age >= b.life) {
+        this.solarBeamGroup.remove(b.group);
+        b.group.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (m.isMesh) m.geometry.dispose();
+        });
+        b.coreMat.dispose();
+        b.outerMat.dispose();
+        this.solarBeams.splice(i, 1);
+        continue;
+      }
+      const t = b.age / b.life;
+      const widthScale = t < 0.14 ? t / 0.14 : Math.max(0.05, 1.0 - (t - 0.14) / 0.86);
+      const alpha = Math.max(0, 1.0 - Math.pow(t, 1.4));
+      b.group.scale.set(widthScale, 1.0, widthScale);
+      b.coreMat.opacity = 0.98 * alpha;
+      b.outerMat.opacity = 0.72 * alpha;
+    }
   }
 
   private syncLavaFissures(

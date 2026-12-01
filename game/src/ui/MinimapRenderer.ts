@@ -1,5 +1,5 @@
 import { TEAM_COLORS } from '../data/civs';
-import type { FogState, SimSnapshot, Vec2 } from '../data/types';
+import type { FogState, SimSnapshot, TeamId, Vec2 } from '../data/types';
 
 export interface MinimapMapData {
   worldSize?: number;
@@ -75,8 +75,9 @@ export class MinimapRenderer {
   private rx = 114;
   private ry = 75;
 
-  private halfW = 110;
-  private halfH = 110;
+  private halfW = 126;
+  private halfH = 126;
+  private localTeam: TeamId = 0;
   private mapRef: MinimapMapData | null = null;
 
   private terrainCanvas: HTMLCanvasElement;
@@ -137,6 +138,15 @@ export class MinimapRenderer {
     this.lastOverlayDrawMs = 0;
   }
 
+  public setLocalTeam(team: TeamId): void {
+    if (this.localTeam !== team) {
+      this.localTeam = team;
+      this.lastFogVersion = -1;
+      this.hasFogRaster = false;
+      this.lastOverlayDrawMs = 0;
+    }
+  }
+
   public invalidateTerrain(): void {
     this.mapRef = null;
     this.lastOverlayDrawMs = 0;
@@ -188,6 +198,10 @@ export class MinimapRenderer {
 
     if (fog) {
       this.drawFogOverlay(ctx, fog, now);
+    }
+
+    if (snapshot) {
+      this.drawQuestMarkers(ctx, snapshot, now);
     }
 
     this.drawCameraTrapezoid(ctx, cameraBounds);
@@ -586,7 +600,7 @@ export class MinimapRenderer {
     for (let i = 0; i < snapshot.buildings.length; i++) {
       const b = snapshot.buildings[i];
       if (!b || b.hp <= 0) continue;
-      if (b.team !== 0 && this.sampleFogAtWorld(fog, b.x, b.z) === 0) continue;
+      if (b.team !== this.localTeam && this.sampleFogAtWorld(fog, b.x, b.z) === 0) continue;
 
       const { sx, sy } = this.worldToCanvas(b.x, b.z);
       const size =
@@ -598,15 +612,16 @@ export class MinimapRenderer {
               ? 3
               : 4.5;
       const half = size * 0.5;
+      const col = TEAM_COLORS[b.team] ?? TEAM_COLORS[1];
 
       ctx.fillStyle = '#171311';
       ctx.fillRect(sx - half - 0.8, sy - half - 0.8, size + 1.6, size + 1.6);
       ctx.fillStyle =
-        b.kind === 'shrine' && b.team === 0
+        b.kind === 'shrine' && b.team === this.localTeam
           ? '#f49bb8'
-          : b.team === 0
-            ? TEAM_COLORS[0].secondary
-            : TEAM_COLORS[1].primary;
+          : b.team === this.localTeam
+            ? col.secondary
+            : col.primary;
       ctx.fillRect(sx - half, sy - half, size, size);
     }
   }
@@ -619,14 +634,86 @@ export class MinimapRenderer {
     for (let i = 0; i < snapshot.units.length; i++) {
       const u = snapshot.units[i];
       if (!u || u.hp <= 0 || u.garrisonedInId !== null) continue;
-      if (u.team !== 0 && this.sampleFogAtWorld(fog, u.x, u.z) < 2) continue;
+      if (u.team !== this.localTeam && this.sampleFogAtWorld(fog, u.x, u.z) < 2) continue;
 
       const { sx, sy } = this.worldToCanvas(u.x, u.z);
-      const radius = u.kind === 'daimyo' || u.kind === 'ozutsu' ? 2.5 : 1.7;
-      ctx.fillStyle = u.team === 0 ? '#72b8ff' : '#f25444';
+      const isHero =
+        u.kind === 'hero_onijutsu' ||
+        u.kind === 'hero_dzumamoto' ||
+        u.kind === 'hero_shiro' ||
+        u.kind === 'kansai_dragon';
+      const radius = isHero ? 3.2 : u.kind === 'daimyo' || u.kind === 'ozutsu' ? 2.5 : 1.7;
+      const col = TEAM_COLORS[u.team] ?? TEAM_COLORS[1];
+      ctx.fillStyle = isHero ? '#ffd84d' : u.team === this.localTeam ? col.secondary : col.primary;
       ctx.beginPath();
       ctx.arc(sx, sy, radius, 0, Math.PI * 2);
       ctx.fill();
+      if (isHero) {
+        ctx.strokeStyle = '#15110f';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+  }
+
+  private drawQuestMarkers(ctx: CanvasRenderingContext2D, snapshot: SimSnapshot, now: number): void {
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.006);
+    const drawBeacon = (wx: number, wz: number, fill: string, glyph: string, ringColor: string) => {
+      const { sx, sy } = this.worldToCanvas(wx, wz);
+      ctx.save();
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 4.5 + pulse * 4.2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#16110e';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 4.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#16110e';
+      ctx.font = '800 8px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(glyph, sx, sy + 0.5);
+      ctx.restore();
+    };
+
+    const sq = snapshot.samuraiQuest;
+    if (sq && sq.phase !== 'completed' && sq.phase !== 'failed' && sq.phase !== 'hostile') {
+      if (sq.phase === 'inactive' || sq.phase === 'rescued' || sq.phase === 'wife_dead') {
+        drawBeacon(sq.housePos.x, sq.housePos.z, '#ffd95a', sq.phase === 'rescued' ? '?' : '!', 'rgba(255, 217, 90, 0.78)');
+      }
+      if (sq.phase === 'active') {
+        drawBeacon(sq.campPos.x, sq.campPos.z, '#ff5944', '!', 'rgba(255, 89, 68, 0.85)');
+      }
+    }
+
+    const eq = snapshot.edoiaQuest;
+    if (eq) {
+      if (eq.phase === 'inactive' || eq.phase === 'ready_turnin') {
+        drawBeacon(eq.edoiaCenter.x, eq.edoiaCenter.z, '#47f0d6', eq.phase === 'ready_turnin' ? '?' : '!', 'rgba(71, 240, 214, 0.82)');
+      } else if (eq.phase === 'active') {
+        drawBeacon(eq.shumonCenter.x, eq.shumonCenter.z, '#ff7733', '!', 'rgba(255, 119, 51, 0.86)');
+        // Still show soft turquoise shield dot on Edoia City
+        const ep = this.worldToCanvas(eq.edoiaCenter.x, eq.edoiaCenter.z);
+        ctx.fillStyle = 'rgba(71, 240, 214, 0.8)';
+        ctx.beginPath();
+        ctx.arc(ep.sx, ep.sy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (eq.phase === 'completed') {
+        const ep = this.worldToCanvas(eq.edoiaCenter.x, eq.edoiaCenter.z);
+        ctx.fillStyle = 'rgba(71, 240, 214, 0.65)';
+        ctx.beginPath();
+        ctx.arc(ep.sx, ep.sy, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 

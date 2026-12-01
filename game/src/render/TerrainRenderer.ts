@@ -48,8 +48,8 @@ export class TerrainRenderer {
   private readonly uRoughArray = { value: null as unknown as THREE.DataArrayTexture };
   private readonly uBiomeMap = { value: null as unknown as THREE.DataTexture };
   private readonly uFogMap = { value: null as unknown as THREE.DataTexture };
-  private readonly uWorldSize = { value: 192 };
-  private readonly uWorldHalf = { value: 96 };
+  private readonly uWorldSize = { value: 252 };
+  private readonly uWorldHalf = { value: 126 };
   private readonly uWaterLevel = { value: 0 };
 
   private decalTexture: THREE.CanvasTexture | null = null;
@@ -133,13 +133,96 @@ export class TerrainRenderer {
     // 4. PBR Terrain Material preserving PCFShadowMap + Sun + Hemi + PMREM
     this.terrainMat = this.createTerrainMaterial();
 
-    // 5. Build 128x128 playable heightfield + seamless 360x360 rolling outer skirt
+    // 5. Build playable heightfield + seamless rolling outer skirt
     const geometry = this.buildUnifiedTerrainGeometry();
     this.terrainMesh = new THREE.Mesh(geometry, this.terrainMat);
     this.terrainMesh.receiveShadow = true;
     this.terrainMesh.castShadow = false;
     this.terrainMesh.name = 'terrain_surface';
     this.group.add(this.terrainMesh);
+
+    // 6. Elevated terrain-hugging Fog-of-War Ink-Cloud Shroud Canopy:
+    //    Guarantees ZERO water rivers, grass tufts, flowers, pebbles, reeds, or shadows ever peek through unexplored fog!
+    this.fogCanopyMesh = this.buildFogCanopyMesh();
+    this.group.add(this.fogCanopyMesh);
+  }
+
+  private readonly fogCanopyMesh: THREE.Mesh;
+
+  private buildFogCanopyMesh(): THREE.Mesh {
+    const segs = 64;
+    const span = this.map.worldSize + 12;
+    const geo = new THREE.PlaneGeometry(span, span, segs, segs);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const half = this.map.worldSize * 0.5;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const cx = Math.max(-half, Math.min(half, x));
+      const cz = Math.max(-half, Math.min(half, z));
+      const h = Math.max(this.map.waterLevel, this.map.sampleHeight(cx, cz));
+      pos.setY(i, h + 1.15);
+    }
+    pos.needsUpdate = true;
+
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uFogMap: this.uFogMap,
+        uWorldSize: { value: this.map.worldSize },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uFogMap;
+        uniform float uWorldSize;
+        varying vec3 vWorldPos;
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        void main() {
+          vec2 uv = clamp((vWorldPos.xz + uWorldSize * 0.5) / uWorldSize, 0.001, 0.999);
+          float fogRaw = texture2D(uFogMap, uv).r * 255.0;
+          float alpha = 1.0 - smoothstep(0.18, 0.92, fogRaw);
+          if (alpha <= 0.01) discard;
+          vec2 sc = vWorldPos.xz * 0.042;
+          float w = vnoise(sc + vec2(3.1, 7.4));
+          float c = vnoise(sc * 1.7 + vec2(w * 1.9, -w * 1.5));
+          float pat = smoothstep(0.32, 0.76, c);
+          vec3 parchment = vec3(0.865, 0.802, 0.675) * (1.0 + (w - 0.5) * 0.08);
+          vec3 sumiCloud = vec3(0.50, 0.43, 0.36);
+          vec3 col = mix(parchment, sumiCloud, pat * 0.54);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = 8;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.raycast = () => {};
+    return mesh;
   }
 
   public async loadTextures(): Promise<void> {
@@ -793,6 +876,8 @@ export class TerrainRenderer {
     this.decalMaterial?.dispose();
     this.terrainMesh.geometry.dispose();
     this.terrainMat.dispose();
+    this.fogCanopyMesh.geometry.dispose();
+    (this.fogCanopyMesh.material as THREE.Material).dispose();
     this.biomeTexture.dispose();
     this.fogTexture.dispose();
     this.albedoArray.dispose();

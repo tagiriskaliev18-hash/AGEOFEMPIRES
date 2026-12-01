@@ -873,7 +873,13 @@ def build_hero_onijutsu_glb():
 
     s.build_obj(arm)
 
-    # --- 7. EPIC HERO-EXCLUSIVE SKILL ANIMATIONS (CastSlam, CastSummon, CastDevour + Heroic Idle) ---
+    # --- 7. REBAKE ALL 9 EPIC HERO ANIMATIONS FRESH IN XYZ (ZERO QUATERNION-MISMATCH FROZEN CLIPS!) ---
+    # Clear imported glTF quaternion NLA tracks so EVERY clip is natively baked in XYZ bone-space!
+    if arm.animation_data:
+        for tr in list(arm.animation_data.nla_tracks):
+            arm.animation_data.nla_tracks.remove(tr)
+        arm.animation_data.action = None
+
     def lerp(a, b, k):
         return a + (b - a) * k
 
@@ -896,34 +902,125 @@ def build_hero_onijutsu_glb():
         set_world_rot(pb["ThighR"], thRx, 4, -5)
         set_world_rot(pb["ShinR"], shRx, 0, 0)
 
-    p_stance = (-0.04, 0.00, 4, -6, 4, -6, -4, 0, -24, 20, -4, -22, 12, 0, 0, -16, -24, -24, -10, 18, 8, 14)
+    p_stance = (-0.04, 0.00, 5, -6, 5, -6, -5, 0, -24, 22, -4, -24, 12, 0, 0, -18, -24, -26, -10, 18, 8, 14)
 
-    # Heroic Dota-style commanding Idle (heavy breathing + subtle menacing weapon heft & gaze scan)
+    # 1. IDLE: Commanding Dota-boss breathing stance with menacing Kanabo heft & helmet gaze scan
     def hero_idle(pb, t):
         w = t * math.pi * 2.0
         b = math.sin(w)
         b2 = math.sin(w * 2.0)
-        set_world_loc(pb["Pelvis"], 0.0, 0.0, -0.04 + b * 0.028)
-        set_world_rot(pb["Spine1"], 4 + b * 2.8, 0, -6 + math.sin(w * 0.5) * 4)
-        set_world_rot(pb["Spine2"], 4 + b * 3.0, 0, -6)
-        set_world_rot(pb["Head"], -5 - b * 2.5, 0, math.sin(w - 0.4) * 14)
-        set_world_rot(pb["Jaw"], max(0.0, b2) * 10, 0, 0)
-        set_world_rot(pb["UpperArmR"], -26 - b * 6, 22, -4)
-        set_world_rot(pb["ForearmR"], -24 - b * 5, 0, 4)
-        set_world_rot(pb["Weapon"], 10 + math.sin(w - 0.5) * 8, 0, 0)
-        set_world_rot(pb["UpperArmL"], -16 + b * 4, -24, 6)
-        set_world_rot(pb["ForearmL"], -28 + b2 * 6, 0, -6)
+        set_world_loc(pb["Pelvis"], 0.0, 0.0, -0.04 + b * 0.035)
+        set_world_rot(pb["Spine1"], 5 + b * 3.5, 0, -6 + math.sin(w * 0.5) * 5)
+        set_world_rot(pb["Spine2"], 5 + b * 3.5, 0, -6)
+        set_world_rot(pb["Head"], -6 - b * 3.0, 0, math.sin(w - 0.4) * 16)
+        set_world_rot(pb["Jaw"], max(0.0, b2) * 12, 0, 0)
+        set_world_rot(pb["UpperArmR"], -26 - b * 8, 22, -4)
+        set_world_rot(pb["ForearmR"], -24 - b * 6, 0, 4)
+        set_world_rot(pb["Weapon"], 10 + math.sin(w - 0.5) * 10, 0, 0)
+        set_world_rot(pb["UpperArmL"], -18 + b * 6, -24, 6)
+        set_world_rot(pb["ForearmL"], -28 + b2 * 7, 0, -6)
         set_world_rot(pb["ThighL"], -10, -5, 6)
         set_world_rot(pb["ShinL"], 18, 0, 0)
         set_world_rot(pb["ThighR"], 8, 5, -6)
         set_world_rot(pb["ShinR"], 14, 0, 0)
 
-    # SKILL 1: CastSlam — Leaping Earth-Shattering Lava Fissure Smash!
+    # 2. WALK: Heavy, unmistakable titan warlord march (strong leg lift, hip sway, shoulder counter-twist & club momentum!)
+    def hero_walk(pb, t):
+        w = t * math.pi * 2.0
+        s = math.sin(w)
+        c = math.cos(w)
+        # Double-frequency vertical stomp bob + lateral weight shift
+        set_world_loc(pb["Pelvis"], s * 0.075, -0.02, abs(c) * 0.095 - 0.08)
+        set_world_rot(pb["Pelvis"], 8, s * 6, -s * 12)
+        set_world_rot(pb["Spine1"], 9, -s * 4, s * 14)
+        set_world_rot(pb["Spine2"], 8, -s * 4, s * 12)
+        set_world_rot(pb["Head"], -12, 0, -s * 10)
+        set_world_rot(pb["Jaw"], 6 + abs(s) * 8, 0, 0)
+        # Strong alternating thigh/knee stride (clearly readable from top-down RTS camera!)
+        set_world_rot(pb["ThighL"], -s * 40 - 4, -5, 5)
+        set_world_rot(pb["ShinL"], max(0.0, c) * 48 + 12, 0, 0)
+        set_world_rot(pb["FootL"], s * 18, 0, 0)
+        set_world_rot(pb["ThighR"], s * 40 - 4, 5, -5)
+        set_world_rot(pb["ShinR"], max(0.0, -c) * 48 + 12, 0, 0)
+        set_world_rot(pb["FootR"], -s * 18, 0, 0)
+        # Heavy opposing arm swing + weighted Kanabo carry sway
+        set_world_rot(pb["UpperArmL"], s * 42 - 16, -24, 6)
+        set_world_rot(pb["ForearmL"], -30 - max(0.0, -s) * 20, 0, -6)
+        set_world_rot(pb["UpperArmR"], -s * 24 - 28, 24, -6)
+        set_world_rot(pb["ForearmR"], -28 - max(0.0, s) * 12, 0, 6)
+        set_world_rot(pb["Weapon"], 10 + c * 14, 0, -s * 6)
+
+    # 3. RUN: Aggressive demonic charge (deep forward lean, thunderous stride, Kanabo pumped high-forward!)
+    def hero_run(pb, t):
+        w = t * math.pi * 2.0
+        s = math.sin(w)
+        c = math.cos(w)
+        set_world_loc(pb["Pelvis"], s * 0.09, -0.06, abs(c) * 0.14 - 0.12)
+        set_world_rot(pb["Pelvis"], 16, s * 7, -s * 15)
+        set_world_rot(pb["Spine1"], 16, -s * 4, s * 16)
+        set_world_rot(pb["Spine2"], 12, -s * 4, s * 14)
+        set_world_rot(pb["Head"], -22, 0, -s * 10)
+        set_world_rot(pb["Jaw"], 20, 0, 0)
+        set_world_rot(pb["ThighL"], -s * 54 - 10, -5, 6)
+        set_world_rot(pb["ShinL"], max(0.0, c) * 62 + 18, 0, 0)
+        set_world_rot(pb["FootL"], s * 22, 0, 0)
+        set_world_rot(pb["ThighR"], s * 54 - 10, 5, -6)
+        set_world_rot(pb["ShinR"], max(0.0, -c) * 62 + 18, 0, 0)
+        set_world_rot(pb["FootR"], -s * 22, 0, 0)
+        set_world_rot(pb["UpperArmL"], s * 54 - 24, -26, 8)
+        set_world_rot(pb["ForearmL"], -44 - max(0.0, -s) * 20, 0, -8)
+        set_world_rot(pb["UpperArmR"], -s * 26 - 48, 28, -8)
+        set_world_rot(pb["ForearmR"], -32, 0, 8)
+        set_world_rot(pb["Weapon"], 2 + c * 16, 0, -s * 8)
+
+    # 4. ATTACK: Crushing Overhead Kanabo Ground-Smash (dramatic high overhead coil -> explosive downward smash!)
+    def hero_attack(pb, t):
+        p_windup = (-0.08,  0.07, -12, -20, -12, -18, 16, 28, -136, 36, -12, -14, 62, 0, 0, -56, -30, -22, -22, 34, 16, 24)
+        p_impact = (-0.24, -0.18,  24,   8,  22,   8, -28, 16,  -54, 14,  -6,  -6, 76, 0, 0,  38, -28, -18, -38, 52, 28, 38)
+        p_hold   = (-0.26, -0.19,  26,   9,  24,   9, -30,  8,  -50, 12,  -5,  -6, 80, 0, 0,  42, -30, -16, -40, 54, 30, 40)
+        if t < 0.38:
+            k = math.sin((t / 0.38) * math.pi * 0.5)
+            cur = [lerp(a, b, k) for a, b in zip(p_stance, p_windup)]
+        elif t < 0.54:
+            u = (t - 0.38) / 0.16
+            k = u * u * (3.0 - 2.0 * u) * 0.30 + (u ** 2.4) * 0.70
+            cur = [lerp(a, b, k) for a, b in zip(p_windup, p_impact)]
+        elif t < 0.70:
+            u = (t - 0.54) / 0.16
+            cur = [lerp(a, b, u) for a, b in zip(p_impact, p_hold)]
+        else:
+            u = (t - 0.70) / 0.30
+            k = u * u * (3.0 - 2.0 * u)
+            cur = [lerp(a, b, k) for a, b in zip(p_hold, p_stance)]
+        apply_pose_tuple(pb, cur)
+
+    # 5. ATTACK2: Massive Horizontal Kanabo Cleave Sweep (wide right windup -> devastating right-to-left arc!)
+    def hero_attack2(pb, t):
+        p_wind   = (-0.10,  0.06,  8, -30,  8, -26,  -4, 24, -48, 66, -28, -16, 48,  12, -30, -44, -28, -26, -22, 32, 16, 24)
+        p_sweep  = (-0.18, -0.14, 18,  28, 16,  24, -16, 16, -80, 10,  30, -14, 60, -12,  34,  44, -32, -20, -32, 44, 24, 34)
+        p_follow = (-0.15, -0.11, 16,  32, 14,  28, -14,  8, -74,  8,  34, -16, 64, -14,  38,  48, -32, -18, -30, 42, 22, 32)
+        if t < 0.36:
+            k = math.sin((t / 0.36) * math.pi * 0.5)
+            cur = [lerp(a, b, k) for a, b in zip(p_stance, p_wind)]
+        elif t < 0.56:
+            u = (t - 0.36) / 0.20
+            k = u * u * (3.0 - 2.0 * u) * 0.30 + (u ** 2.2) * 0.70
+            cur = [lerp(a, b, k) for a, b in zip(p_wind, p_sweep)]
+        elif t < 0.70:
+            u = (t - 0.56) / 0.14
+            cur = [lerp(a, b, u) for a, b in zip(p_sweep, p_follow)]
+        else:
+            u = (t - 0.70) / 0.30
+            k = u * u * (3.0 - 2.0 * u)
+            cur = [lerp(a, b, k) for a, b in zip(p_follow, p_stance)]
+        apply_pose_tuple(pb, cur)
+
+    # 6. CASTSLAM [Skill 1]: Leaping Earth-Shattering Lava Fissure Smash!
     def hero_cast_slam(pb, t):
         p_crouch = (-0.22,  0.04, 16,  -8, 14,  -6, -16, 12,  -40, 26, -10, -24, 24, 0, 0, -34, -28, -32, -32, 46, 22, 34)
-        p_leap   = ( 0.34,  0.08, -14, -18, -14, -16, 18, 30, -142, 32, -12, -12, 62, 0, 0, -110, -34, -22, 18, 28, -14, 24)
-        p_smash  = (-0.28, -0.22, 28,   4, 24,   4, -32, 18,  -56, 14,  -4,  -6, 76, 0, 0,  42, -30, -16, -42, 56, 30, 42)
-        p_quake  = (-0.30, -0.23, 30,   5, 26,   5, -34, 10,  -52, 12,  -4,  -6, 80, 0, 0,  46, -32, -14, -44, 58, 32, 44)
+        p_leap   = ( 0.36,  0.08, -16, -18, -16, -16, 18, 32, -146, 32, -12, -12, 64, 0, 0, -114, -34, -22, 18, 28, -14, 24)
+        p_smash  = (-0.30, -0.24, 30,   4, 26,   4, -34, 18,  -56, 14,  -4,  -6, 78, 0, 0,  44, -30, -16, -44, 58, 32, 44)
+        p_quake  = (-0.32, -0.25, 32,   5, 28,   5, -36, 10,  -52, 12,  -4,  -6, 82, 0, 0,  48, -32, -14, -46, 60, 34, 46)
         if t < 0.18:
             k = math.sin((t / 0.18) * math.pi * 0.5)
             cur = [lerp(a, b, k) for a, b in zip(p_stance, p_crouch)]
@@ -944,53 +1041,87 @@ def build_hero_onijutsu_glb():
             cur = [lerp(a, b, k) for a, b in zip(p_quake, p_stance)]
         apply_pose_tuple(pb, cur)
 
-    # SKILL 2: CastSummon — Imperial Warcry Summoning the Terracotta Horde!
+    # 7. CASTSUMMON [Skill 2]: Heavy Earth-Pounding Strike That Raises & Awakens the 10 Terracotta Statues!
+    #    0.00..0.28: High windup raising Kanabo & fist to summon earth power
+    #    0.28..0.44: Explosive downward SLAM into the ground (triggers statues rising from earth!)
+    #    0.44..0.72: Hero rises & flings arms wide in a commanding roar as the statues' eyes ignite one by one!
+    #    0.72..1.00: Settle into combat stance
     def hero_cast_summon(pb, t):
-        p_gather = (-0.18, 0.02, 18, 0, 14, 0, -18,  8,  -48,  10, 12, -38, 18, 0, 0,  -48, -10, -38, -26, 40, 22, 34)
-        p_roar   = ( 0.06, 0.04, -14, 0, -14, 0, -28, 36, -148, 44, -12, -14, 52, 0, 0, -138, -46, -16, -12, 16, 12, 16)
-        p_hold   = ( 0.04, 0.04, -12, 0, -12, 0, -24, 30, -142, 48, -14, -16, 48, 0, 0, -132, -50, -18, -12, 18, 12, 18)
-        if t < 0.25:
-            k = math.sin((t / 0.25) * math.pi * 0.5)
-            cur = [lerp(a, b, k) for a, b in zip(p_stance, p_gather)]
-        elif t < 0.50:
-            u = (t - 0.25) / 0.25
+        p_raise = ( 0.08,  0.04, -14, -12, -12, -10,  16, 26, -142, 34, -10, -14, 60, 0, 0, -124, -34, -20, -14, 22, 12, 18)
+        p_pound = (-0.30, -0.20,  32,   4,  28,   4, -34, 14,  -56, 14,  -4,  -6, 78, 0, 0,  -66, -16, -14, -44, 58, 32, 44)
+        p_roar  = ( 0.06,  0.04, -14,   0, -14,   0, -26, 36, -146, 48, -14, -16, 48, 0, 0, -136, -48, -18, -12, 16, 12, 16)
+        if t < 0.28:
+            k = math.sin((t / 0.28) * math.pi * 0.5)
+            cur = [lerp(a, b, k) for a, b in zip(p_stance, p_raise)]
+        elif t < 0.44:
+            u = (t - 0.28) / 0.16
+            k = u ** 2.2
+            cur = [lerp(a, b, k) for a, b in zip(p_raise, p_pound)]
+        elif t < 0.62:
+            u = (t - 0.44) / 0.18
             k = u * u * (3.0 - 2.0 * u)
-            cur = [lerp(a, b, k) for a, b in zip(p_gather, p_roar)]
-        elif t < 0.78:
-            u = (t - 0.50) / 0.28
-            cur = [lerp(a, b, math.sin(u * math.pi)) for a, b in zip(p_roar, p_hold)]
+            cur = [lerp(a, b, k) for a, b in zip(p_pound, p_roar)]
+        elif t < 0.80:
+            cur = p_roar
         else:
-            u = (t - 0.78) / 0.22
+            u = (t - 0.80) / 0.20
             k = u * u * (3.0 - 2.0 * u)
             cur = [lerp(a, b, k) for a, b in zip(p_roar, p_stance)]
         apply_pose_tuple(pb, cur)
 
-    # SKILL 3: CastDevour — Predatory Lunge, Wide Fanged Maw Bite & Soul Drain!
+    # 8. CASTDEVOUR [Skill 3]: Grab enemy with left hand -> Hoist over upturned wide-open jaws -> Shove into mouth -> CHOMP!
     def hero_cast_devour(pb, t):
-        p_coil = (-0.10,  0.08, -8, -10, -8, -8,  -6, 42, -55, 42, -18, -28, 22, 0, 0, -76, -42, -24, -18, 28, 16, 22)
-        p_bite = (-0.16, -0.22, 26,   8, 22,  8, -12, 46, -78, 18,  20, -34, 34, 0, 0, -86, -12, -38, -30, 42, 22, 32)
-        p_gulp = (-0.02, -0.06, -10,  0, -10, 0, -24, 16, -34, 28,  -8, -24, 14, 0, 0, -36, -32, -26, -12, 20, 10, 16)
-        if t < 0.26:
-            k = math.sin((t / 0.26) * math.pi * 0.5)
-            cur = [lerp(a, b, k) for a, b in zip(p_stance, p_coil)]
-        elif t < 0.50:
-            u = (t - 0.26) / 0.24
-            k = u ** 1.8
-            cur = [lerp(a, b, k) for a, b in zip(p_coil, p_bite)]
-        elif t < 0.76:
-            u = (t - 0.50) / 0.26
+        # Tuple: (pz, py, sp1x, sp1z, sp2x, sp2z, hx, jx, uaRx, uaRy, uaRz, faRx, wx, wy, wz, uaLx, uaLy, faLx, thLx, shLx, thRx, shRx)
+        p_grab  = (-0.16, -0.22,  24,  12,  20,  14, -10, 26,  14, 34, -12, -26, 22, 0, 0,  -78,  -4, -14, -26, 40, 22, 30)
+        p_lift  = ( 0.05,  0.04, -14, -10, -14,  -8, -36, 58, -12, 32, -10, -28, 18, 0, 0, -138,  18, -44, -10, 18,  8, 16)
+        p_stuff = ( 0.02,  0.00, -10,  -6, -10,  -4, -30, 56, -16, 30,  -8, -26, 16, 0, 0, -102,  24, -88, -12, 20, 10, 18)
+        p_chomp = (-0.08, -0.06,  14,   4,  12,   4,  16,  2, -22, 26,  -6, -24, 14, 0, 0,  -64,  12, -62, -18, 28, 14, 22)
+        if t < 0.24:
+            k = math.sin((t / 0.24) * math.pi * 0.5)
+            cur = [lerp(a, b, k) for a, b in zip(p_stance, p_grab)]
+        elif t < 0.56:
+            u = (t - 0.24) / 0.32
             k = u * u * (3.0 - 2.0 * u)
-            cur = [lerp(a, b, k) for a, b in zip(p_bite, p_gulp)]
+            cur = [lerp(a, b, k) for a, b in zip(p_grab, p_lift)]
+        elif t < 0.72:
+            u = (t - 0.56) / 0.16
+            k = u * u * (3.0 - 2.0 * u)
+            cur = [lerp(a, b, k) for a, b in zip(p_lift, p_stuff)]
+        elif t < 0.84:
+            u = (t - 0.72) / 0.12
+            k = u ** 1.6
+            cur = [lerp(a, b, k) for a, b in zip(p_stuff, p_chomp)]
         else:
-            u = (t - 0.76) / 0.24
+            u = (t - 0.84) / 0.16
             k = u * u * (3.0 - 2.0 * u)
-            cur = [lerp(a, b, k) for a, b in zip(p_gulp, p_stance)]
+            cur = [lerp(a, b, k) for a, b in zip(p_chomp, p_stance)]
         apply_pose_tuple(pb, cur)
 
+    # 9. DEATH: Dramatic titanic fall backward
+    def hero_death(pb, t):
+        e = min(1.0, t * 1.15)
+        e2 = e * e * (3.0 - 2.0 * e)
+        set_world_loc(pb["Pelvis"], 0.0, 0.44 * e2, -0.86 * e2)
+        set_world_rot(pb["Pelvis"], -84 * e2, 10 * e2, 14 * e2)
+        set_world_rot(pb["Spine1"], -16 * e2, 0, 0)
+        set_world_rot(pb["Head"], -26 * e2, 14 * e2, 12 * e2)
+        set_world_rot(pb["Jaw"], 28 * e2, 0, 0)
+        set_world_rot(pb["UpperArmL"], -22 * e2, -52 * e2, 34 * e2)
+        set_world_rot(pb["UpperArmR"], -16 * e2, 56 * e2, -32 * e2)
+        set_world_rot(pb["Weapon"], 38 * e2, 18 * e2, 0)
+        set_world_rot(pb["ThighL"], 22 * e2, 0, 12 * e2)
+        set_world_rot(pb["ShinL"], 36 * e2, 0, 0)
+        set_world_rot(pb["ThighR"], 12 * e2, 0, -10 * e2)
+
     bake_hero_nla(arm, "Idle", 56, hero_idle, loop=True)
+    bake_hero_nla(arm, "Walk", 30, hero_walk, loop=True)
+    bake_hero_nla(arm, "Run", 22, hero_run, loop=True)
+    bake_hero_nla(arm, "Attack", 34, hero_attack, loop=True)
+    bake_hero_nla(arm, "Attack2", 34, hero_attack2, loop=True)
     bake_hero_nla(arm, "CastSlam", 34, hero_cast_slam, loop=False)
-    bake_hero_nla(arm, "CastSummon", 38, hero_cast_summon, loop=False)
-    bake_hero_nla(arm, "CastDevour", 32, hero_cast_devour, loop=False)
+    bake_hero_nla(arm, "CastSummon", 40, hero_cast_summon, loop=False)
+    bake_hero_nla(arm, "CastDevour", 46, hero_cast_devour, loop=False)
+    bake_hero_nla(arm, "Death", 38, hero_death, loop=False)
 
     if arm.animation_data:
         arm.animation_data.action = None
@@ -1042,10 +1173,11 @@ def render_hero_epic_preview(hero_glb):
     bpy.context.active_object.rotation_euler = (1.1, 0, -0.6)
 
     specs = [
-        (-5.7, "Idle", 0, 16),        # 1. Hero Front (Ruby Helmet + Kanji Dark Armor!)
-        (-1.9, "CastSlam", 19, 34),   # 2. Skill 1: Lava Fissure Ground Smash
-        ( 1.9, "CastSummon", 19, 12), # 3. Skill 2: Terracotta Horde Warcry
-        ( 5.7, "CastDevour", 16, 28), # 4. Skill 3: Devour Lunge
+        (-6.8, "Walk", 8, 42),        # 1. Heavy Titan Walk Stride!
+        (-3.4, "Attack", 13, 32),     # 2. Overhead Kanabo Windup
+        ( 0.0, "Attack", 19, 34),     # 3. Overhead Kanabo Ground Smash!
+        ( 3.4, "Attack2", 20, 34),    # 4. Horizontal Kanabo Sweep!
+        ( 6.8, "CastSummon", 18, 28), # 5. Earth-Pounding Summon Strike!
     ]
     for xpos, clip_name, fr, yaw_deg in specs:
         before = set(bpy.data.objects)

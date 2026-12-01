@@ -2,7 +2,20 @@ export type CivId = 'oda' | 'takeda' | 'tokugawa' | 'iga' | 'uesugi';
 
 export type Age = 1 | 2 | 3 | 4;
 
-export type TeamId = 0 | 1; // 0 = Player, 1 = AI
+export type PlayableTeamId = 0 | 1 | 2 | 3 | 4;
+
+/** 0..4 = Playable Clans (2-5 players), 5 = Edoia Pacifists (Sunmo Shield), 6 = Shumon Nomads & Bandits, 7 = Quest Samurai & Wife */
+export type TeamId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export type PlayerCount = 2 | 3 | 4 | 5;
+
+export const NEUTRAL_TEAM_EDOIA: TeamId = 5;
+export const NEUTRAL_TEAM_SHUMON: TeamId = 6;
+export const NEUTRAL_TEAM_QUEST: TeamId = 7;
+
+export function isPlayableTeam(team: TeamId): team is PlayableTeamId {
+  return team >= 0 && team <= 4;
+}
 
 export type GameMode = 'skirmish' | 'training';
 
@@ -36,7 +49,15 @@ export type UnitKind =
   | 'iga_jonin'
   | 'uesugi_yamabushi'
   | 'hero_onijutsu'
-  | 'terracotta_warrior';
+  | 'hero_dzumamoto'
+  | 'hero_shiro'
+  | 'kansai_dragon'
+  | 'terracotta_warrior'
+  | 'quest_samurai'
+  | 'quest_wife'
+  | 'bandit_raider'
+  | 'edoia_villager'
+  | 'shumon_rider';
 
 export type BuildingKind =
   | 'town_center'
@@ -123,6 +144,7 @@ export type UnitAnimState =
   | 'Idle'
   | 'Walk'
   | 'Run'
+  | 'Fly'
   | 'Attack'
   | 'Attack2'
   | 'Chop'
@@ -135,6 +157,9 @@ export type UnitAnimState =
   | 'CastSlam'
   | 'CastSummon'
   | 'CastDevour'
+  | 'Emerge'
+  | 'Statue'
+  | 'Awaken'
   | 'Death';
 
 export type UnitStance = 'aggressive' | 'defensive' | 'stand_ground';
@@ -166,7 +191,10 @@ export type ProjectileKind =
   | 'tengu_cyclone'
   | 'kitsune_foxfire'
   | 'kitsune_curse_orb'
-  | 'kappa_water_orb';
+  | 'kappa_water_orb'
+  | 'solar_orb'
+  | 'dragon_fireball'
+  | 'shiro_arrow';
 
 export type TechId =
   | 'straw_sandals'
@@ -308,6 +336,31 @@ export interface UnitEntity {
   /** Summoned unit temporary lifetime (e.g. Terracotta Warriors); crumbles when reaching 0 */
   summonTimer?: number;
   summonMaxTimer?: number;
+  /** Cinematic rising-out-of-the-ground phases (Terracotta Horde [2] & Demonic Legion [4]) */
+  emergeTimer?: number;
+  emergeMaxTimer?: number;
+  awakenDelay?: number;
+  awakenTimer?: number;
+  eyesAwakened?: boolean;
+  /** Delayed ground-impact trigger for Hero Summon (spawns statues on exact Kanabo ground-pound frame!) */
+  pendingSummonTimer?: number;
+  /** Dzumamoto Skill 1: Orbs of Harmony mass regeneration buff (seconds) */
+  regenOrbTimer?: number;
+  regenOrbTickTimer?: number;
+  /** Dzumamoto Skill 2: Solar Transcendence full invulnerability buff (seconds) */
+  invulnerableTimer?: number;
+  /** Dzumamoto Skill 2 active aura emitter on Dzumamoto himself (shows protective 5s golden radius dome) */
+  transcendenceTimer?: number;
+  /** Dzumamoto Skill 3: Eclipse Curse debuff reducing attack damage (-38%) and move speed */
+  curseTimer?: number;
+  /** Dzumamoto Ultimate 4: Solar Zenith +40% attack speed & +40% attack damage buff (8s) */
+  solarBuffTimer?: number;
+  /** Onijutsu Ultimate 4: Demonic resurrected copy of a fallen warrior (crimson model + horns + fire aura + fire immunity) */
+  isDemonCopy?: boolean;
+  /** Full immunity/resistance to fire DoT, lava fissures, and demon fire auras */
+  fireImmune?: boolean;
+  /** Internal tick timer for Demon Copy burning fire aura */
+  demonFireAuraTick?: number;
   carryKind: ResourceKind | null;
   carryAmount: number;
   gatherTimer: number;
@@ -316,7 +369,7 @@ export interface UnitEntity {
   selected: boolean;
   controlGroup: number | null;
   deathTimer: number;
-  /** Dota 2-style Hero progression & skill fields (populated on Altar Heroes like hero_onijutsu) */
+  /** Dota 2-style Hero progression & skill fields (populated on Altar Heroes like hero_onijutsu & hero_dzumamoto) */
   heroLevel?: number;
   heroXp?: number;
   heroXpNext?: number;
@@ -326,13 +379,38 @@ export interface UnitEntity {
   heroAttrFire?: number;
   heroAttrSteel?: number;
   heroAttrSpirit?: number;
-  /** Cooldown timers (seconds) for Hero Dota-style active skills [Skill 1, Skill 2, Skill 3] */
-  heroSkillCooldowns?: [number, number, number];
+  /** Cooldown timers (seconds) for Hero Dota-style active skills [Skill 1, Skill 2, Skill 3, Ultimate 4] */
+  heroSkillCooldowns?: [number, number, number, number];
   /** Active skill cast animation override timer & state */
   heroCastAnimTimer?: number;
   heroCastAnimState?: 'CastSlam' | 'CastSummon' | 'CastDevour' | null;
   /** Pending Devour target unit ID when hero chases a warrior to consume them */
   devourTargetUnitId?: number | null;
+  /** Active cinematic Devour grab-lift-chomp sequence on Demon Onijutsu */
+  devourVictimId?: number | null;
+  devourProgress?: number; // 0..1 normalized over 1.28s
+  devourChomped?: boolean;
+  /** Set on the helpless enemy unit currently being lifted into Demon Onijutsu's jaws! */
+  devouredByHeroId?: number | null;
+  devourDismounted?: boolean;
+  /** Shiro Dragon Rider Skill 1: Celestial Flight active timer (flies over all obstacles + speed boost) */
+  flyingTimer?: number;
+  /** Shiro Dragon Rider Ultimate 4: Dragon Separation timer (Shiro fights on foot while Kansai flies independently for 7s) */
+  shiroDismountedTimer?: number;
+  /** On separately spawned kansai_dragon: owning hero_shiro unit ID */
+  dragonOwnerHeroId?: number | null;
+}
+
+export interface SolarSunEntity {
+  id: number;
+  team: TeamId;
+  casterUnitId: number;
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+  maxLife: number;
+  detonated: boolean;
 }
 
 export interface LavaFissureEntity {
@@ -508,7 +586,27 @@ export type SimEventType =
   | 'hero_level_up'
   | 'hero_lava_fissure'
   | 'hero_terracotta_horde'
+  | 'terracotta_eye_ignite'
+  | 'hero_devour_grab'
   | 'hero_devour'
+  | 'hero_demon_legion'
+  | 'hero_solar_orbs'
+  | 'hero_solar_aegis'
+  | 'hero_eclipse_curse'
+  | 'hero_solar_zenith_start'
+  | 'hero_solar_zenith_strike'
+  | 'hero_dragon_flight'
+  | 'hero_dragon_fireball'
+  | 'hero_arrow_hail'
+  | 'hero_dragon_split'
+  | 'hero_dragon_reunite'
+  | 'quest_accepted'
+  | 'quest_updated'
+  | 'quest_completed'
+  | 'quest_failed'
+  | 'quest_samurai_depart'
+  | 'shumon_raid'
+  | 'sunmo_gift'
   | 'shinobi_stealth';
 
 export interface SimEvent {
@@ -538,6 +636,9 @@ export interface PlayerState {
   heroSavedKind?: UnitKind | null;
   heroSavedLevel?: number;
   heroSavedXp?: number;
+  /** Unlocked by completing the Edoia Tribe quest (destroying Shumon Nomads): 30s Global Ceasefire, 180s CD */
+  sunmoGiftUnlocked?: boolean;
+  sunmoGiftCooldown?: number;
   stats: {
     unitsTrained: number;
     unitsLost: number;
@@ -554,8 +655,17 @@ export type DifficultyLevel = 'easy' | 'normal' | 'hard';
 
 export interface GameConfig {
   mode?: GameMode;
+  playerCount?: PlayerCount;
   playerCiv: CivId;
   aiCiv: CivId;
+  /** Optional per-slot clan selections for 2-5 player matches (index = team 0..4) */
+  slotCivs?: CivId[];
+  /** Optional human-controlled teams (multiplayer); default [0] */
+  humanTeams?: PlayableTeamId[];
+  /** Optional local player's team perspective; default 0 */
+  localTeam?: PlayableTeamId;
+  /** Optional display names per team */
+  playerNames?: Partial<Record<TeamId, string>>;
   mapSize: MapSizePreset;
   difficulty: DifficultyLevel;
   startingAge: Age;
@@ -563,6 +673,40 @@ export interface GameConfig {
   populationLimit: number;
   seed: number;
   revealMap: boolean;
+}
+
+export type SamuraiQuestPhase = 'inactive' | 'active' | 'rescued' | 'completed' | 'wife_dead' | 'hostile' | 'failed';
+export type EdoiaQuestPhase = 'inactive' | 'active' | 'ready_turnin' | 'completed';
+
+export interface SamuraiQuestState {
+  phase: SamuraiQuestPhase;
+  acceptedByTeam: TeamId | null;
+  samuraiUnitId: number | null;
+  wifeUnitId: number | null;
+  housePos: Vec2;
+  campPos: Vec2;
+  banditIds: number[];
+  banditsAlive: number;
+}
+
+export interface EdoiaQuestState {
+  phase: EdoiaQuestPhase;
+  acceptedByTeam: TeamId | null;
+  edoiaCenter: Vec2;
+  shumonCenter: Vec2;
+  shumonBuildingIds: number[];
+  shumonUnitIds: number[];
+  shumonRemaining: number;
+  nextRaidTime: number;
+}
+
+export interface QuestDialogPrompt {
+  id: number;
+  speaker: string;
+  title: string;
+  text: string;
+  questKind: 'samurai' | 'edoia' | 'shumon' | 'sunmo';
+  targetPos?: Vec2;
 }
 
 export type FogState = 0 | 1 | 2; // 0 = unexplored, 1 = explored/shroud, 2 = visible
@@ -573,6 +717,8 @@ export interface SimSnapshot {
   paused: boolean;
   gameSpeed: number;
   winner: TeamId | null;
+  playerCount: PlayerCount;
+  activeTeams: PlayableTeamId[];
   players: Record<TeamId, PlayerState>;
   units: UnitEntity[];
   buildings: BuildingEntity[];
@@ -581,5 +727,12 @@ export interface SimSnapshot {
   treasures: TreasureEntity[];
   projectiles: ProjectileEntity[];
   lavaFissures: LavaFissureEntity[];
+  solarSuns: SolarSunEntity[];
+  samuraiQuest: SamuraiQuestState;
+  edoiaQuest: EdoiaQuestState;
+  /** Active Gift of Sunmo global ceasefire timer (0..30s): nobody on map can attack units/buildings except hunting animals! */
+  sunmoPeaceTimer: number;
+  sunmoPeaceCasterTeam: TeamId | null;
+  activeDialog: QuestDialogPrompt | null;
   events: SimEvent[];
 }

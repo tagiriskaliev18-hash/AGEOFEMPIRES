@@ -255,67 +255,16 @@ export class WaterRenderer {
       `,
     });
 
-    const geo = this.buildDiagonalRiverRibbon(map.worldSize * 0.76, minV, maxV);
+    // Full-map water plane supports ALL 2/3/4/5-player river topologies (diagonal, 3-arm star, 4-way cross, 5-player circular moat!)
+    // Fragment shader cleanly discards dry land pixels above waterLevel.
+    const geo = new THREE.PlaneGeometry(map.worldSize + 8, map.worldSize + 8, 64, 64);
+    geo.rotateX(-Math.PI / 2);
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.position.y = map.waterLevel;
     this.mesh.castShadow = false;
     this.mesh.receiveShadow = false;
     this.mesh.renderOrder = 2;
     this.mesh.name = 'river_water';
-  }
-
-  private buildDiagonalRiverRibbon(uHalfExtent: number, vMin: number, vMax: number): THREE.BufferGeometry {
-    const segsU = 96;
-    const segsV = 20;
-    const cols = segsV + 1;
-    const rows = segsU + 1;
-    const vertCount = rows * cols;
-
-    const positions = new Float32Array(vertCount * 3);
-    const uvs = new Float32Array(vertCount * 2);
-    const invSqrt2 = Math.SQRT1_2;
-
-    for (let iu = 0; iu < rows; iu++) {
-      const tu = iu / segsU;
-      const u = -uHalfExtent + tu * (uHalfExtent * 2);
-      for (let iv = 0; iv < cols; iv++) {
-        const tv = iv / segsV;
-        const v = vMin + tv * (vMax - vMin);
-        const x = (u + v) * invSqrt2;
-        const z = (u - v) * invSqrt2;
-        const idx = iu * cols + iv;
-        positions[idx * 3] = x;
-        positions[idx * 3 + 1] = 0;
-        positions[idx * 3 + 2] = z;
-        uvs[idx * 2] = tu;
-        uvs[idx * 2 + 1] = tv;
-      }
-    }
-
-    const indices = new Uint16Array(segsU * segsV * 6);
-    let ptr = 0;
-    for (let iu = 0; iu < segsU; iu++) {
-      for (let iv = 0; iv < segsV; iv++) {
-        const i00 = iu * cols + iv;
-        const i10 = i00 + 1;
-        const i01 = i00 + cols;
-        const i11 = i01 + 1;
-        indices[ptr++] = i00;
-        indices[ptr++] = i01;
-        indices[ptr++] = i10;
-        indices[ptr++] = i10;
-        indices[ptr++] = i01;
-        indices[ptr++] = i11;
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geo.setIndex(new THREE.BufferAttribute(indices, 1));
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
-    return geo;
   }
 
   public update(elapsedSeconds: number): void {

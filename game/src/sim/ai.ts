@@ -1,21 +1,24 @@
 import { BUILDINGS } from '../data/buildings.ts';
 import { BRUSH_POWERS, CIVS } from '../data/civs.ts';
 import { AGE_TECH_BY_CURRENT_AGE, TECHS } from '../data/techs.ts';
-import type {
-  AgeTechId,
-  BrushPowerId,
-  BuildingEntity,
-  BuildingKind,
-  DifficultyLevel,
-  GameConfig,
-  ResourceKind,
-  ResourceNode,
-  SimSnapshot,
-  TeamId,
-  TechId,
-  UnitEntity,
-  UnitKind,
-  Vec2,
+import {
+  isPlayableTeam,
+  NEUTRAL_TEAM_SHUMON,
+  type AgeTechId,
+  type BrushPowerId,
+  type BuildingEntity,
+  type BuildingKind,
+  type DifficultyLevel,
+  type GameConfig,
+  type PlayableTeamId,
+  type ResourceKind,
+  type ResourceNode,
+  type SimSnapshot,
+  type TeamId,
+  type TechId,
+  type UnitEntity,
+  type UnitKind,
+  type Vec2,
 } from '../data/types.ts';
 import { UNITS } from '../data/units.ts';
 import type { MapData } from './mapGen.ts';
@@ -129,26 +132,46 @@ export class StrategicAI {
     const map = sim.getMap();
     const myUnits = snap.units.filter((u) => u.team === this.team && u.hp > 0 && u.garrisonedInId === null);
     const myBuildings = snap.buildings.filter((b) => b.team === this.team && b.hp > 0);
-    const enemyTeam: TeamId = this.team === 0 ? 1 : 0;
-    const enemyUnits = snap.units.filter((u) => u.team === enemyTeam && u.hp > 0 && u.garrisonedInId === null);
-    const enemyBuildings = snap.buildings.filter((b) => b.team === enemyTeam && b.hp > 0);
+    // Target all rival playable clans (and Shumon raiders if they threaten us); NEVER attack Edoia pacifists
+    const hostileUnits = snap.units.filter(
+      (u) =>
+        u.team !== this.team &&
+        (isPlayableTeam(u.team) || u.team === NEUTRAL_TEAM_SHUMON) &&
+        u.hp > 0 &&
+        u.garrisonedInId === null
+    );
+    const enemyUnits = hostileUnits.filter((u) => isPlayableTeam(u.team));
+    const enemyBuildings = snap.buildings.filter(
+      (b) => b.team !== this.team && isPlayableTeam(b.team) && b.hp > 0
+    );
 
     const tc = myBuildings.find((b) => b.kind === 'town_center' && b.isConstructed) ?? myBuildings[0];
-    const basePos: Vec2 = tc ? { x: tc.x, z: tc.z } : map.aiBase;
+    const basePos: Vec2 = tc
+      ? { x: tc.x, z: tc.z }
+      : isPlayableTeam(this.team) && map.playerBases[this.team as PlayableTeamId]
+        ? map.playerBases[this.team as PlayableTeamId]!
+        : map.aiBase;
+
+    const primaryEnemyBase = this.pickPrimaryEnemyTargetPos(basePos, map, enemyBuildings, enemyUnits);
 
     const villagers = myUnits.filter((u) => u.kind === 'villager');
     const military = myUnits.filter((u) => u.kind !== 'villager');
+    const inSunmoPeace = snap.sunmoPeaceTimer > 0;
 
-    // 1. Immediate Base Defense & Villager Self-Preservation
-    const underThreat = this.handleDefense(sim, basePos, myBuildings, military, villagers, enemyUnits);
+    // 1. Immediate Base Defense & Villager Self-Preservation (paused during Goddess Sunmo Peace)
+    const underThreat = inSunmoPeace
+      ? false
+      : this.handleDefense(sim, basePos, myBuildings, military, villagers, hostileUnits);
 
     // 2. Tactical Combat Micro (focus-fire, ranged kiting, siege targeting, wounded elite retreat)
-    if (this.profile.useMicro) {
-      this.handleTacticalMicro(sim, basePos, myBuildings, military, enemyUnits, enemyBuildings);
+    if (!inSunmoPeace && this.profile.useMicro) {
+      this.handleTacticalMicro(sim, basePos, myBuildings, military, hostileUnits, enemyBuildings);
     }
 
     // 3. Celestial Brush Powers in decisive engagements
-    this.handleBrushPowers(sim, snap, myUnits, enemyUnits);
+    if (!inSunmoPeace) {
+      this.handleBrushPowers(sim, snap, myUnits, enemyUnits);
+    }
 
     // 4. Smart Market Economy Balancing (sell excess, buy bottlenecks)
     if (this.profile.useMarket) {
@@ -162,7 +185,7 @@ export class StrategicAI {
     this.handleVillagerTraining(sim, snap, myBuildings, villagers.length);
 
     // 7. Construct Strategic Infrastructure (Houses, Camps, Farms, Military, Market, Fortifications)
-    this.handleBuildingConstruction(sim, snap, map, basePos, myBuildings, villagers);
+    this.handleBuildingConstruction(sim, snap, map, basePos, primaryEnemyBase, myBuildings, villagers);
 
     // 8. Dynamic Villager Economy & Proactive Repair
     this.handleVillagers(sim, snap, basePos, myBuildings, villagers);
@@ -170,15 +193,44 @@ export class StrategicAI {
     // 9. Counter-Composition Military Production
     this.handleMilitaryTraining(sim, snap, myBuildings, military, enemyUnits, enemyBuildings);
 
-    // 10. Treasure Shrine Hunting (clear nearby Mythic Yokai for bonus resources/samurai)
+    // 10. Treasure Shrine Hunting (hunting animals is allowed even during Gift of Sunmo!)
     if (!underThreat && this.profile.huntTreasures) {
       this.handleTreasureHunting(sim, snap, basePos, military);
     }
 
     // 11. Coordinated Combined-Arms & Flanking Attack Waves
-    if (!underThreat) {
-      this.handleAttackWaves(sim, snap, map, basePos, military, enemyBuildings, enemyUnits);
+    if (!underThreat && !inSunmoPeace) {
+      this.handleAttackWaves(sim, snap, map, basePos, primaryEnemyBase, military, enemyBuildings, enemyUnits);
     }
+  }
+
+  private pickPrimaryEnemyTargetPos(
+    basePos: Vec2,
+    map: MapData,
+    enemyBuildings: BuildingEntity[],
+    enemyUnits: UnitEntity[]
+  ): Vec2 {
+    let best: Vec2 | null = null;
+    let bestDist = Infinity;
+    for (const eb of enemyBuildings) {
+      if (eb.kind !== 'town_center') continue;
+      const d = Math.hypot(eb.x - basePos.x, eb.z - basePos.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { x: eb.x, z: eb.z };
+      }
+    }
+    if (best) return best;
+    for (const eb of enemyBuildings) {
+      const d = Math.hypot(eb.x - basePos.x, eb.z - basePos.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { x: eb.x, z: eb.z };
+      }
+    }
+    if (best) return best;
+    if (enemyUnits[0]) return { x: enemyUnits[0].x, z: enemyUnits[0].z };
+    return map.playerBase;
   }
 
   private handleDefense(
@@ -569,8 +621,9 @@ export class StrategicAI {
   private handleBuildingConstruction(
     sim: SimCommandHost,
     snap: SimSnapshot,
-    map: MapData,
+    _map: MapData,
     basePos: Vec2,
+    primaryEnemyBase: Vec2,
     myBuildings: BuildingEntity[],
     villagers: UnitEntity[]
   ): void {
@@ -682,8 +735,8 @@ export class StrategicAI {
       ) {
         const towardFactor = 0.16 + countKind('watch_tower') * 0.05;
         const forwardPos: Vec2 = {
-          x: basePos.x + (map.playerBase.x - basePos.x) * towardFactor,
-          z: basePos.z + (map.playerBase.z - basePos.z) * towardFactor,
+          x: basePos.x + (primaryEnemyBase.x - basePos.x) * towardFactor,
+          z: basePos.z + (primaryEnemyBase.z - basePos.z) * towardFactor,
         };
         if (this.tryBuildNear(sim, forwardPos, 'watch_tower', 3, 12, villagers)) return;
       }
@@ -693,8 +746,8 @@ export class StrategicAI {
     if (player.age >= 3) {
       if (countKind('castle') === 0 && player.resources.stone >= BUILDINGS.castle.cost.stone) {
         const castleAnchor: Vec2 = {
-          x: basePos.x + (map.playerBase.x - basePos.x) * 0.16,
-          z: basePos.z + (map.playerBase.z - basePos.z) * 0.16,
+          x: basePos.x + (primaryEnemyBase.x - basePos.x) * 0.16,
+          z: basePos.z + (primaryEnemyBase.z - basePos.z) * 0.16,
         };
         if (this.tryBuildNear(sim, castleAnchor, 'castle', 4, 14, villagers)) return;
       }
@@ -963,8 +1016,9 @@ export class StrategicAI {
     snap: SimSnapshot,
     map: MapData,
     basePos: Vec2,
+    primaryEnemyBase: Vec2,
     military: UnitEntity[],
-    enemyBuildings: BuildingEntity[],
+    _enemyBuildings: BuildingEntity[],
     enemyUnits: UnitEntity[]
   ): void {
     const timeSinceWave = snap.elapsedSeconds - this.lastWaveTime;
@@ -977,12 +1031,7 @@ export class StrategicAI {
     this.lastWaveTime = snap.elapsedSeconds;
     this.waveCounter++;
 
-    const enemyTC = enemyBuildings.find((b) => b.kind === 'town_center') ?? enemyBuildings[0];
-    const targetPos: Vec2 = enemyTC
-      ? { x: enemyTC.x, z: enemyTC.z }
-      : enemyUnits[0]
-        ? { x: enemyUnits[0].x, z: enemyUnits[0].z }
-        : map.playerBase;
+    const targetPos: Vec2 = primaryEnemyBase;
 
     const ford = map.fords[this.waveCounter % Math.max(1, map.fords.length)];
     const flankers = this.profile.useFlanking

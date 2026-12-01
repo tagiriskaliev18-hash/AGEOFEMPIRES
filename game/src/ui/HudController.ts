@@ -2,6 +2,7 @@ import { BUILDING_LIST, BUILDINGS } from '../data/buildings';
 import { AGE_INFO, BRUSH_POWER_LIST, CIVS, CIV_LIST, TEAM_COLORS } from '../data/civs';
 import { AGE_TECH_BY_CURRENT_AGE, AGE_TECHS, TECHS } from '../data/techs';
 import { UNIT_LIST, UNITS } from '../data/units';
+import { HERO_ONIJUTSU_SKILLS } from '../sim/simulation';
 import type {
   Age,
   AgeTechId,
@@ -68,6 +69,8 @@ export interface HudCallbacks {
   onUngarrison: (buildingId: number) => void;
   onStopUnits: () => void;
   onAttackMoveMode: () => void;
+  onCastHeroSkill?: (heroUnitId: number, slot: 0 | 1 | 2) => void;
+  onActivateShinobiStealth?: (unitIds: number[]) => void;
   onSelectIdleVillager: () => void;
   onFocusTownCenter: () => void;
   onResetCamera: () => void;
@@ -144,6 +147,7 @@ const MIL_BUILDINGS: BuildingKind[] = [
   'wall',
   'castle',
   'shrine',
+  'hero_altar',
 ];
 
 const ORDER_LABELS: Record<UnitOrderKind, string> = {
@@ -181,10 +185,10 @@ const CREATURE_LORE: Record<AnimalEntity['kind'], CreatureLoreInfo> = {
     subtitle: 'Мифический ёкай · Страж сокровищ',
     badgeColor: '#b32820',
     iconPath: 'icons/yokai_oni.png',
-    trait: 'Удар канабо по площади + отбрасывание',
+    trait: 'Сейсмический удар канабо (оглушение) + бросок раскалённого валуна',
     rewardText: '+60 Золота, +25 Духа',
     description:
-      'Свирепый рогатый великан в тигровой шкуре из японских преданий. Одним взмахом шипастой железной дубины канабо он сокрушает и раскидывает целые шеренги воинов.',
+      'Свирепый рогатый великан в тигровой шкуре. Вблизи каждый 3-й удар дубиной канабо сотрясает землю и оглушает врагов вокруг, а в стрелков на дистанции он швыряет раскалённые магматические валуны.',
   },
   tengu: {
     name: 'Дай-Тэнгу · Горный Ворон',
@@ -193,10 +197,10 @@ const CREATURE_LORE: Record<AnimalEntity['kind'], CreatureLoreInfo> = {
     subtitle: 'Мифический ёкай · Мастер ветров',
     badgeColor: '#9e1c28',
     iconPath: 'icons/yokai_tengu.png',
-    trait: 'Дальние удары вихрем веера Ха-Утива',
+    trait: 'Веер из 3 серпов ветра + сокрушительный ураган Ха-Утива',
     rewardText: '+60 Золота, +25 Духа',
     description:
-      'Крылатый дух-аскет священных гор в алой маске и доспехах ямабуси. Парит над землёй и взмахом перьевого веера обрушивает режущие порывы горного ветра.',
+      'Крылатый дух-аскет священных гор в алой маске. Взмахом перьевого веера запускает тройной веер режущих серпов ветра, а каждым 3-м залпом насылает торнадо с перьями, раскидывающее строй.',
   },
   kitsune: {
     name: 'Кюби-но Кицунэ · Девятихвостая',
@@ -205,10 +209,10 @@ const CREATURE_LORE: Record<AnimalEntity['kind'], CreatureLoreInfo> = {
     subtitle: 'Мифический ёкай · Дух святилища',
     badgeColor: '#c94b2e',
     iconPath: 'icons/yokai_kitsune.png',
-    trait: 'Дальние залпы духовных огней Кицунэби',
+    trait: '3 дуговых огня Кицунэби (поджог) + проклятая сфера Офуда',
     rewardText: '+60 Золота, +25 Духа',
     description:
-      'Древняя девятихвостая лиса-оборотень, увенчанная храмовой лентой и золотым колокольчиком судзу. Окружена парящими огнями кицунэби, сжигающими незваных гостей издалека.',
+      'Древняя девятихвостая лиса-оборотень. Выпускает по три изогнутых духовных огня Кицунэби, поджигающих врагов, а каждым 3-м залпом швыряет сферу с талисманами Офуда, ослабляющую и сжигающую отряд.',
   },
   kappa: {
     name: 'Каппа · Речной Дух',
@@ -217,10 +221,10 @@ const CREATURE_LORE: Record<AnimalEntity['kind'], CreatureLoreInfo> = {
     subtitle: 'Мифический ёкай · Хозяин бродов',
     badgeColor: '#2d7a4c',
     iconPath: 'icons/yokai_kappa.png',
-    trait: 'Быстрые двойные удары когтями',
+    trait: 'Хватка Каппы (вгрызается, полностью оглушает и лечится) + водяной шар Сара',
     rewardText: '+60 Золота, +25 Духа',
     description:
-      'Проворный речной дух с прочным черепашьим панцирем и сияющей чашей воды «сара» на макушке, в которой хранится его колдовская сила. Опасен в стремительном ближнем бою.',
+      'Коварный речной дух с чашей воды «сара» на макушке. На бегу замедляет жертву водяным шаром, а вблизи вгрызается в одного воина на 3.5 сек — полностью оглушая его и восстанавливая своё здоровье, пока союзники не убьют Каппу.',
   },
   amaterasu_wolf: {
     name: 'Аматэрасу · Белая Волчица',
@@ -1224,6 +1228,7 @@ export class HudController {
       watch_tower: 'Башня',
       wall: 'Стена',
       castle: 'Замок',
+      hero_altar: 'Алтарь',
     };
     this.sandboxBuildingsGrid.innerHTML = '';
     this.sandboxBuildBtns.clear();
@@ -1266,6 +1271,13 @@ export class HudController {
       teppo: 'Тэппо',
       daimyo: 'Даймё',
       ozutsu: 'Одзуцу',
+      oda_tanegashima: 'Ода·Залп',
+      takeda_akazonae: 'Акадзонаэ',
+      tokugawa_hatamoto: 'Хатамото',
+      iga_jonin: 'Дзёнин',
+      uesugi_yamabushi: 'Ямабуси',
+      hero_onijutsu: 'Онидзюцу',
+      terracotta_warrior: 'Терракота',
     };
     const teamBtns = this.sandboxTeamToggle.querySelectorAll<HTMLButtonElement>('.sandbox-team-btn');
     teamBtns.forEach((btn) => {
@@ -1880,7 +1892,8 @@ export class HudController {
     if (totalCount === 1 && selectedUnits.length === 1 && selectedUnits[0]) {
       const u = selectedUnits[0];
       const buffFlag = (u.buffTimer ?? 0) > 0 ? 1 : 0;
-      const sig = `u:${u.id}:${Math.ceil(u.hp)}/${Math.ceil(u.maxHp)}:${u.order.kind}:${u.carryKind ?? ''}:${Math.floor(u.carryAmount)}:${buffFlag}:${player.age}:${techSig}`;
+      const statusSig = `${Math.ceil(u.stealthTimer ?? 0)}:${Math.ceil(u.burnTimer ?? 0)}:${Math.ceil(u.stunTimer ?? 0)}:${Math.ceil(u.slowTimer ?? 0)}:${Math.ceil(u.summonTimer ?? 0)}:${u.grappledByAnimalId ?? 0}:${Math.floor(u.heroMana ?? 0)}:${Math.floor(u.heroXp ?? 0)}:${u.heroLevel ?? 0}`;
+      const sig = `u:${u.id}:${Math.ceil(u.hp)}/${Math.ceil(u.maxHp)}:${u.order.kind}:${u.carryKind ?? ''}:${Math.floor(u.carryAmount)}:${buffFlag}:${statusSig}:${player.age}:${techSig}`;
       if (sig === this.lastSelectionSig) return;
       this.lastSelectionSig = sig;
       this.selectionEmpty.hidden = true;
@@ -1989,20 +2002,49 @@ export class HudController {
     }
     this.updateHpBar(unit.hp, unit.maxHp);
 
-    this.selName.textContent = stats.name;
-    this.selSub.textContent = `${TEAM_COLORS[unit.team].label}`;
+    this.selName.textContent = stats.isAltarHero
+      ? `${stats.name} · Ур. ${unit.heroLevel ?? 1}`
+      : stats.name;
+    this.selSub.textContent = stats.isAltarHero
+      ? `Герой (Основа: Огонь 🔥) · ${TEAM_COLORS[unit.team].label}`
+      : stats.civOnly
+        ? `Уникальный отряд · ${CIVS[stats.civOnly].name}`
+        : `${TEAM_COLORS[unit.team].label}`;
 
-    const statsSig = `su:${unit.id}:${unit.kind}:${unit.team}:${player.age}:${techSig}`;
+    const heroSig = stats.isAltarHero
+      ? `:${unit.heroLevel ?? 1}:${Math.floor(unit.heroMana ?? 0)}:${Math.floor(unit.heroXp ?? 0)}`
+      : '';
+    const stealthFlag = (unit.stealthTimer ?? 0) > 0 ? 1 : 0;
+    const statsSig = `su:${unit.id}:${unit.kind}:${unit.team}:${player.age}:${techSig}${heroSig}:${stealthFlag}`;
     if (statsSig !== this.lastSelStatsSig) {
       this.lastSelStatsSig = statsSig;
-      const attackTotal = this.getEffectiveUnitAttack(unit, player);
+      const lvlAtkBonus = stats.isAltarHero && unit.heroLevel ? (unit.heroLevel - 1) * 5 : 0;
+      const lvlArmorBonus = stats.isAltarHero && unit.heroLevel ? Math.floor((unit.heroLevel - 1) * 0.6) : 0;
+      const attackTotal = this.getEffectiveUnitAttack(unit, player) + lvlAtkBonus;
       const armorBonus: [number, number] =
         unit.team === player.team ? this.getUnitArmorTechBonus(unit, player) : [0, 0];
 
       const badges: string[] = [];
+      if (stats.isAltarHero) {
+        badges.push(
+          `<span class="stat-badge" style="border-color:#c93214;color:#a82008">🔥 Огонь: <strong>${(unit.heroAttrFire ?? 24).toFixed(0)}</strong></span>`
+        );
+        badges.push(
+          `<span class="stat-badge">⚔ Сталь: <strong>${(unit.heroAttrSteel ?? 18).toFixed(0)}</strong></span>`
+        );
+        badges.push(
+          `<span class="stat-badge">💨 Дух: <strong>${(unit.heroAttrSpirit ?? 16).toFixed(0)}</strong></span>`
+        );
+        badges.push(
+          `<span class="stat-badge" style="border-color:#2669bd;color:#124a94">Мана: <strong>${Math.floor(unit.heroMana ?? 140)}/${unit.heroMaxMana ?? 140}</strong></span>`
+        );
+        badges.push(
+          `<span class="stat-badge">Опыт: <strong>${Math.floor(unit.heroXp ?? 0)}/${unit.heroXpNext ?? 120}</strong></span>`
+        );
+      }
       badges.push(`<span class="stat-badge">Атака: <strong>${attackTotal}</strong></span>`);
       badges.push(
-        `<span class="stat-badge">Броня: <strong>${stats.meleeArmor + armorBonus[0]}/${stats.pierceArmor + armorBonus[1]}</strong></span>`
+        `<span class="stat-badge">Броня: <strong>${stats.meleeArmor + armorBonus[0] + lvlArmorBonus}/${stats.pierceArmor + armorBonus[1] + lvlArmorBonus}</strong></span>`
       );
       if (stats.range > 2) {
         const rangeBonus =
@@ -2026,7 +2068,37 @@ export class HudController {
     if ((unit.buffTimer ?? 0) > 0) {
       extras.push(`Вихрь Ками (${Math.ceil(unit.buffTimer ?? 0)}с)`);
     }
-    this.selExtraRow.textContent = extras.join(' · ');
+    if (unit.grappledByAnimalId != null) {
+      extras.push('В хватке Каппы! (Оглушён)');
+    } else if ((unit.stunTimer ?? 0) > 0) {
+      extras.push(`Оглушён (${Math.ceil(unit.stunTimer ?? 0)}с)`);
+    }
+    if ((unit.burnTimer ?? 0) > 0) {
+      extras.push(`Горит (${Math.ceil(unit.burnTimer ?? 0)}с)`);
+    }
+    if ((unit.slowTimer ?? 0) > 0) {
+      extras.push(`Замедлен (${Math.ceil(unit.slowTimer ?? 0)}с)`);
+    }
+    if ((unit.stealthTimer ?? 0) > 0) {
+      extras.push(`👤 Невидим (${Math.ceil(unit.stealthTimer ?? 0)}с)`);
+    }
+    if (unit.summonTimer !== undefined && unit.summonTimer > 0) {
+      extras.push(`🏺 Призван (${Math.ceil(unit.summonTimer)}с)`);
+    }
+    const bonusEntries = Object.entries(stats.bonusVs).filter(([, v]) => (v ?? 0) > 0);
+    const bonusHtml =
+      bonusEntries.length > 0
+        ? `<div class="sel-unit-bonus">Силён против: ${bonusEntries
+            .map(([t, v]) => `<strong>${BONUS_TARGET_LABELS[t as BonusTarget]} (+${v})</strong>`)
+            .join(', ')}</div>`
+        : '';
+    const extraHtml =
+      `<div class="sel-unit-order">${extras.join(' · ')}</div>` +
+      `<div class="sel-unit-desc">${stats.description}</div>` +
+      bonusHtml;
+    if (this.selExtraRow.innerHTML !== extraHtml) {
+      this.selExtraRow.innerHTML = extraHtml;
+    }
     this.selQueueWrap.hidden = true;
   }
 
@@ -2347,6 +2419,115 @@ export class HudController {
     const currentStance = first?.stance;
     const currentFormation = first?.formation;
 
+    // Dota 2-style Hero Ability Deck when selecting an Altar Hero (e.g. Demon Onijutsu)!
+    if (units.length === 1 && first && UNITS[first.kind].isAltarHero) {
+      const lvl = first.heroLevel ?? 1;
+      const mana = Math.floor(first.heroMana ?? 0);
+      const cds = first.heroSkillCooldowns ?? [0, 0, 0];
+      for (const sk of HERO_ONIJUTSU_SKILLS) {
+        const cdRem = Math.ceil(cds[sk.slot] ?? 0);
+        const onCd = cdRem > 0;
+        const lowMana = mana < sk.manaCost;
+        slots[sk.slot] = {
+          key: `hero_sk:${first.id}:${sk.slot}:${cdRem}:${lowMana ? 1 : 0}`,
+          title: `${sk.name} [${sk.hotkey}]`,
+          desc: `${sk.desc} · Мана: ${sk.manaCost} · Перезарядка: ${sk.cooldown}с.`,
+          hotkey: sk.hotkey,
+          iconPath: sk.iconPath,
+          glyph: '🔥',
+          shortLabel: onCd ? `${cdRem}с` : sk.shortLabel,
+          statsText: `Мана: ${sk.manaCost} · Перезарядка: ${sk.cooldown}с`,
+          bannerText: onCd ? `${cdRem}с` : `${sk.manaCost}МП`,
+          disabled: onCd || lowMana,
+          reqText: onCd
+            ? `Перезарядка: ${cdRem}с`
+            : lowMana
+              ? `Недостаточно маны (нужно ${sk.manaCost}, есть ${mana})`
+              : undefined,
+          onTrigger: () => {
+            this.callbacks.onCastHeroSkill?.(first.id, sk.slot);
+          },
+        };
+      }
+      slots[3] = {
+        key: `hero_ab_ult:${first.kind}:${lvl}`,
+        title: 'Ультимейт · Инферно [4] (скоро)',
+        desc: 'Слот ультимативной способности Героя (открывается на 6-м уровне). Зарезервирован для будущей способности.',
+        hotkey: '4',
+        glyph: '👹',
+        shortLabel: 'Ульт',
+        disabled: true,
+        locked: lvl < 6,
+        reqText: lvl < 6 ? 'Откроется на 6 уровне Героя' : 'Слот зарезервирован',
+        onTrigger: () => {},
+      };
+      slots[4] = {
+        key: 'attack_move',
+        title: 'Атака в движении',
+        desc: 'Двигаться к указанной точке и сжигать любых врагов на пути.',
+        hotkey: HOTKEYS[4],
+        glyph: '⚔',
+        shortLabel: 'Атака-ход',
+        onTrigger: () => this.callbacks.onAttackMoveMode(),
+      };
+      slots[5] = {
+        key: 'stop_units',
+        title: 'Стоп',
+        desc: 'Немедленно остановить Героя.',
+        hotkey: HOTKEYS[5],
+        glyph: '✋',
+        shortLabel: 'Стоп',
+        onTrigger: () => this.callbacks.onStopUnits(),
+      };
+      slots[6] = {
+        key: `stance:aggressive:${currentStance === 'aggressive'}`,
+        title: 'Агрессивная стойка',
+        desc: 'Герой преследует врагов в радиусе обзора.',
+        hotkey: HOTKEYS[6],
+        glyph: '🔥',
+        shortLabel: 'Агресс.',
+        active: currentStance === 'aggressive',
+        onTrigger: () => this.callbacks.onSetStance('aggressive'),
+      };
+      slots[7] = {
+        key: `stance:stand_ground:${currentStance === 'stand_ground'}`,
+        title: 'Удерживать позицию',
+        desc: 'Герой стоит на месте и бьёт только в радиусе атаки.',
+        hotkey: HOTKEYS[7],
+        glyph: '⚓',
+        shortLabel: 'Удерж.',
+        active: currentStance === 'stand_ground',
+        onTrigger: () => this.callbacks.onSetStance('stand_ground'),
+      };
+      return `Герой · ${UNITS[first.kind].name} (Ур. ${lvl})`;
+    }
+
+    // Shinobi & Iga Jonin Shadow Stealth Invisibility active skill [1]!
+    const shinobis = units.filter((u) => u.kind === 'shinobi' || u.kind === 'iga_jonin');
+    if (shinobis.length > 0) {
+      const anyReady = shinobis.some((u) => (u.stealthCooldown ?? 0) <= 0.05);
+      const anyActive = shinobis.some((u) => (u.stealthTimer ?? 0) > 0.05);
+      const maxStealthRem = Math.ceil(Math.max(0, ...shinobis.map((u) => u.stealthTimer ?? 0)));
+      const minCdRem = Math.ceil(Math.min(...shinobis.map((u) => u.stealthCooldown ?? 0)));
+      const shinobiIds = shinobis.map((u) => u.id);
+      slots[2] = {
+        key: `shinobi_stealth:${anyActive ? maxStealthRem : 0}:${anyReady ? 0 : minCdRem}`,
+        title: 'Невидимость · 影隠れ [1]',
+        desc: 'Растворяет Синоби в тенях (10с, у Дзёнина Ига 12с): враги, башни и ёкаи не видят его, скорость +22%. Атака из невидимости наносит +65% критического урона!',
+        hotkey: '1',
+        iconPath: 'icons/skill_stealth.png',
+        glyph: '👤',
+        shortLabel: anyActive ? `Тень ${maxStealthRem}с` : !anyReady ? `КД ${minCdRem}с` : 'Невидим.',
+        bannerText: anyActive ? `${maxStealthRem}с` : !anyReady ? `${minCdRem}с` : undefined,
+        active: anyActive,
+        disabled: !anyReady,
+        reqText: !anyReady ? `Перезарядка: ${minCdRem}с` : undefined,
+        onTrigger: () => {
+          this.callbacks.onActivateShinobiStealth?.(shinobiIds);
+        },
+      };
+    }
+
     slots[0] = {
       key: 'attack_move',
       title: 'Атака в движении',
@@ -2486,13 +2667,26 @@ export class HudController {
     const isTraining = this.currentMode === 'training';
 
     // 1. Trainable units
+    const snap = this.lastSnapshot;
+    const hasAltarHero =
+      snap !== null &&
+      (snap.units.some((u) => u.team === player.team && u.hp > 0 && UNITS[u.kind].isAltarHero) ||
+        snap.buildings.some(
+          (bld) =>
+            bld.team === player.team &&
+            bld.hp > 0 &&
+            bld.queue.some((q) => q.kind === 'unit' && UNITS[q.id as UnitKind]?.isAltarHero)
+        ));
+
     for (const unitKind of bStats.trainableUnits) {
       if (cursor >= 12) break;
       const uStats = UNITS[unitKind];
+      if (uStats.civOnly && uStats.civOnly !== player.civ) continue;
       const effCost = this.getEffectiveUnitCost(unitKind, player);
       const ageOk = isTraining || player.age >= uStats.ageReq;
       const resOk = isTraining || this.canAfford(player.resources, effCost);
       const popOk = player.population + uStats.popCost <= player.popCap;
+      const heroBlocked = Boolean(uStats.isAltarHero && hasAltarHero);
 
       let queueCount = 0;
       let activeProgress = 0;
@@ -2510,23 +2704,37 @@ export class HudController {
         .map(([target, bonus]) => `+${bonus} против ${BONUS_TARGET_LABELS[target as BonusTarget]}`)
         .join(', ');
 
+      const isRevive = Boolean(
+        uStats.isAltarHero &&
+          !heroBlocked &&
+          player.heroSavedKind === unitKind &&
+          (player.heroSavedLevel ?? 1) > 1
+      );
+      const titleText = isRevive
+        ? `Воскресить: ${uStats.name} (Ур. ${player.heroSavedLevel})`
+        : uStats.civOnly
+          ? `★ ${uStats.name} (${CIVS[uStats.civOnly].name})`
+          : uStats.name;
+
       slots[cursor] = {
-        key: `train:${unitKind}:${ageOk}:${resOk}:${popOk}:${queueCount}`,
-        title: uStats.name,
+        key: `train:${unitKind}:${ageOk}:${resOk}:${popOk}:${heroBlocked}:${queueCount}:${player.civ}`,
+        title: titleText,
         desc: uStats.description,
         hotkey: HOTKEYS[cursor] ?? '',
         iconPath: uStats.iconPath,
-        glyph: '⛩',
+        glyph: uStats.isAltarHero ? '👹' : '⛩',
         shortLabel: uStats.name,
         costs: effCost,
-        reqText: !ageOk
-          ? `Требуется: ${AGE_INFO[uStats.ageReq].roman} ${AGE_INFO[uStats.ageReq].name}`
-          : !popOk
-            ? 'Недостаточно жилья (постройте Дом минка)'
-            : undefined,
+        reqText: heroBlocked
+          ? 'Герой уже призван (макс. 1 на клан)'
+          : !ageOk
+            ? `Требуется: ${AGE_INFO[uStats.ageReq].roman} ${AGE_INFO[uStats.ageReq].name}`
+            : !popOk
+              ? 'Недостаточно жилья (постройте Дом минка)'
+              : undefined,
         statsText: `HP ${uStats.hp} · Атака ${uStats.attack} · Броня ${uStats.meleeArmor}/${uStats.pierceArmor}${bonusSummary ? ` · ${bonusSummary}` : ''}`,
-        disabled: !ageOk || !resOk || !popOk,
-        locked: !ageOk,
+        disabled: heroBlocked || !ageOk || !resOk || !popOk,
+        locked: heroBlocked || !ageOk,
         queueCount: queueCount > 0 ? queueCount : undefined,
         progress: activeProgress,
         onTrigger: () => this.callbacks.onTrainUnit(b.id, unitKind),
@@ -2975,6 +3183,9 @@ export class HudController {
     }
     if ((unit.buffTimer ?? 0) > 0) {
       mult *= 1.25;
+    }
+    if ((unit.stealthTimer ?? 0) > 0) {
+      mult *= 1.22;
     }
     return mult;
   }

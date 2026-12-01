@@ -32,6 +32,14 @@ export interface InputCommandSink {
   onBuildModeChanged?: (kind: BuildingKind | null) => void;
   onCastBrushPower?: (power: BrushPowerId, x: number, z: number) => boolean | void;
   onBrushModeChanged?: (power: BrushPowerId | null) => void;
+  onCastHeroSkill?: (
+    heroUnitId: number,
+    slot: 0 | 1 | 2,
+    targetX?: number,
+    targetZ?: number,
+    targetUnitId?: number,
+  ) => void;
+  onActivateShinobiStealth?: (unitIds: number[]) => void;
 }
 
 export class InputController {
@@ -972,7 +980,7 @@ export class InputController {
       return;
     }
 
-    // Control groups 1..5
+    // Dota-style Hero Active Skills (1, 2, 3) & Shinobi Invisibility (1) when selected, else Control Groups 1..5
     const groupMatch = /^Digit([1-5])$/.exec(e.code);
     if (groupMatch) {
       const groupNum = Number(groupMatch[1]);
@@ -983,6 +991,45 @@ export class InputController {
           this.controlGroups.set(groupNum, playerUnits);
         }
       } else {
+        // Priority 1: Selected Hero Demon Onijutsu skills on keys 1, 2, 3!
+        if (groupNum >= 1 && groupNum <= 3 && this.snapshot && this.selectedUnitIds.length > 0) {
+          const selPlayerUnits = this.snapshot.units.filter(
+            (u) =>
+              this.selectedUnitIds.includes(u.id) &&
+              u.team === 0 &&
+              u.hp > 0 &&
+              u.garrisonedInId === null,
+          );
+          const hero = selPlayerUnits.find((u) => u.kind === 'hero_onijutsu');
+          if (hero) {
+            e.preventDefault();
+            const ndc = this.toNdc(this.lastMouseClientX, this.lastMouseClientY);
+            const wp = this.world.screenToWorld(ndc.x, ndc.y);
+            const picked = this.world.pickEntityAt(ndc.x, ndc.y);
+            const hoveredEnemyUnitId = picked && picked.type === 'unit' ? picked.id : undefined;
+            this.sink.onCastHeroSkill?.(
+              hero.id,
+              (groupNum - 1) as 0 | 1 | 2,
+              wp?.x,
+              wp?.z,
+              hoveredEnemyUnitId,
+            );
+            return;
+          }
+
+          // Priority 2: Selected Shinobi / Iga Jonin Shadow Stealth Invisibility on key 1!
+          if (groupNum === 1) {
+            const shinobiIds = selPlayerUnits
+              .filter((u) => u.kind === 'shinobi' || u.kind === 'iga_jonin')
+              .map((u) => u.id);
+            if (shinobiIds.length > 0) {
+              e.preventDefault();
+              this.sink.onActivateShinobiStealth?.(shinobiIds);
+              return;
+            }
+          }
+        }
+
         e.preventDefault();
         const ids = this.controlGroups.get(groupNum);
         if (ids && ids.length > 0 && this.snapshot) {

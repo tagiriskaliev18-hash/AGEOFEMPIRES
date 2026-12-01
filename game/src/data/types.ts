@@ -1,4 +1,4 @@
-export type CivId = 'oda' | 'takeda' | 'tokugawa';
+export type CivId = 'oda' | 'takeda' | 'tokugawa' | 'iga' | 'uesugi';
 
 export type Age = 1 | 2 | 3 | 4;
 
@@ -29,7 +29,14 @@ export type UnitKind =
   | 'sohei'
   | 'teppo'
   | 'daimyo'
-  | 'ozutsu';
+  | 'ozutsu'
+  | 'oda_tanegashima'
+  | 'takeda_akazonae'
+  | 'tokugawa_hatamoto'
+  | 'iga_jonin'
+  | 'uesugi_yamabushi'
+  | 'hero_onijutsu'
+  | 'terracotta_warrior';
 
 export type BuildingKind =
   | 'town_center'
@@ -46,7 +53,8 @@ export type BuildingKind =
   | 'market'
   | 'watch_tower'
   | 'wall'
-  | 'castle';
+  | 'castle'
+  | 'hero_altar';
 
 export type BuildingModelKey =
   | 'tc'
@@ -63,7 +71,8 @@ export type BuildingModelKey =
   | 'market'
   | 'tower'
   | 'wall'
-  | 'castle';
+  | 'castle'
+  | 'hero_altar';
 
 export type NatureKind =
   | 'tree_sakura'
@@ -123,6 +132,9 @@ export type UnitAnimState =
   | 'Butcher'
   | 'Build'
   | 'Carry'
+  | 'CastSlam'
+  | 'CastSummon'
+  | 'CastDevour'
   | 'Death';
 
 export type UnitStance = 'aggressive' | 'defensive' | 'stand_ground';
@@ -143,7 +155,18 @@ export type BonusTarget = UnitArmorClass | 'building' | 'ashigaru';
 
 export type DamageType = 'melee' | 'pierce' | 'siege' | 'gunpowder' | 'spirit';
 
-export type ProjectileKind = 'arrow' | 'shuriken' | 'boulder' | 'musket_ball' | 'spirit_bolt';
+export type ProjectileKind =
+  | 'arrow'
+  | 'shuriken'
+  | 'boulder'
+  | 'musket_ball'
+  | 'spirit_bolt'
+  | 'oni_magma_rock'
+  | 'tengu_wind_blade'
+  | 'tengu_cyclone'
+  | 'kitsune_foxfire'
+  | 'kitsune_curse_orb'
+  | 'kappa_water_orb';
 
 export type TechId =
   | 'straw_sandals'
@@ -267,6 +290,11 @@ export interface UnitEntity {
   pendingAttackTargetId?: number | null;
   pendingAttackTargetType?: 'unit' | 'building' | 'animal' | null;
   buffTimer?: number;
+  stunTimer?: number;
+  slowTimer?: number;
+  burnTimer?: number;
+  burnTickTimer?: number;
+  grappledByAnimalId?: number | null;
   knockVx?: number;
   knockVz?: number;
   chargeTimer?: number;
@@ -274,6 +302,12 @@ export interface UnitEntity {
   comboCount?: number;
   smokeDashCooldown?: number;
   warCryCooldown?: number;
+  /** Shinobi / Iga Jonin shadow stealth invisibility timer & cooldown (seconds) */
+  stealthTimer?: number;
+  stealthCooldown?: number;
+  /** Summoned unit temporary lifetime (e.g. Terracotta Warriors); crumbles when reaching 0 */
+  summonTimer?: number;
+  summonMaxTimer?: number;
   carryKind: ResourceKind | null;
   carryAmount: number;
   gatherTimer: number;
@@ -282,6 +316,38 @@ export interface UnitEntity {
   selected: boolean;
   controlGroup: number | null;
   deathTimer: number;
+  /** Dota 2-style Hero progression & skill fields (populated on Altar Heroes like hero_onijutsu) */
+  heroLevel?: number;
+  heroXp?: number;
+  heroXpNext?: number;
+  heroMana?: number;
+  heroMaxMana?: number;
+  heroPrimaryAttr?: 'fire' | 'steel' | 'spirit';
+  heroAttrFire?: number;
+  heroAttrSteel?: number;
+  heroAttrSpirit?: number;
+  /** Cooldown timers (seconds) for Hero Dota-style active skills [Skill 1, Skill 2, Skill 3] */
+  heroSkillCooldowns?: [number, number, number];
+  /** Active skill cast animation override timer & state */
+  heroCastAnimTimer?: number;
+  heroCastAnimState?: 'CastSlam' | 'CastSummon' | 'CastDevour' | null;
+  /** Pending Devour target unit ID when hero chases a warrior to consume them */
+  devourTargetUnitId?: number | null;
+}
+
+export interface LavaFissureEntity {
+  id: number;
+  team: TeamId;
+  sourceUnitId: number;
+  startX: number;
+  startZ: number;
+  endX: number;
+  endZ: number;
+  width: number;
+  life: number;
+  maxLife: number;
+  dps: number;
+  tickTimer: number;
 }
 
 export interface ProductionQueueItem {
@@ -359,6 +425,11 @@ export interface AnimalEntity {
   hitFlashTimer?: number;
   animState: 'Idle' | 'Walk' | 'Run' | 'Attack' | 'Death';
   attackCooldown: number;
+  specialCooldown?: number;
+  attackCounter?: number;
+  grappleTargetId?: number | null;
+  grappleTimer?: number;
+  grappleTickTimer?: number;
   homePos: Vec2;
   targetPos: Vec2 | null;
   targetUnitId: number | null;
@@ -383,6 +454,15 @@ export interface ProjectileEntity {
   progress: number; // 0..1
   hit: boolean;
   isFlaming?: boolean;
+  /** Signed lateral curve offset (meters) for Kitsunebi curving foxfire orbs */
+  curveOffset?: number;
+  /** Origin animal ID when fired by a neutral/mythic yokai */
+  sourceAnimalId?: number;
+  /** Optional status effects & knockback applied on impact */
+  effectSlow?: number;
+  effectBurn?: number;
+  effectStun?: number;
+  knockbackForce?: number;
 }
 
 export type SimEventType =
@@ -418,7 +498,18 @@ export type SimEventType =
   | 'brush_thunder'
   | 'brush_gale'
   | 'amaterasu_blessing'
-  | 'treasure_claimed';
+  | 'treasure_claimed'
+  | 'yokai_oni_slam'
+  | 'yokai_tengu_gale'
+  | 'yokai_kitsune_fire'
+  | 'yokai_kappa_grab'
+  | 'yokai_kappa_bite'
+  | 'hero_summoned'
+  | 'hero_level_up'
+  | 'hero_lava_fissure'
+  | 'hero_terracotta_horde'
+  | 'hero_devour'
+  | 'shinobi_stealth';
 
 export interface SimEvent {
   type: SimEventType;
@@ -443,6 +534,10 @@ export interface PlayerState {
   maxPopCap: number;
   researchedTechs: TechId[];
   techsInProgress: TechId[];
+  /** Preserved Dota 2-style Hero progression for Altar resurrection */
+  heroSavedKind?: UnitKind | null;
+  heroSavedLevel?: number;
+  heroSavedXp?: number;
   stats: {
     unitsTrained: number;
     unitsLost: number;
@@ -485,5 +580,6 @@ export interface SimSnapshot {
   animals: AnimalEntity[];
   treasures: TreasureEntity[];
   projectiles: ProjectileEntity[];
+  lavaFissures: LavaFissureEntity[];
   events: SimEvent[];
 }

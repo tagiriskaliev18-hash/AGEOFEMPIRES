@@ -13,6 +13,7 @@ import type {
   FormationKind,
   GameConfig,
   GameMode,
+  LavaFissureEntity,
   MythGuardianKind,
   PlayerState,
   ProjectileEntity,
@@ -43,6 +44,50 @@ import { computeSeparationVelocity, NavGrid } from './pathfinding.ts';
 export const FIXED_TIMESTEP = 0.05; // 20 Hz simulation
 const DEATH_DESPAWN_SECONDS = 3.5;
 const TREE_FALL_SECONDS = 1.85;
+
+export interface HeroSkillMeta {
+  slot: 0 | 1 | 2;
+  hotkey: string;
+  name: string;
+  shortLabel: string;
+  iconPath: string;
+  manaCost: number;
+  cooldown: number;
+  desc: string;
+}
+
+export const HERO_ONIJUTSU_SKILLS: readonly HeroSkillMeta[] = [
+  {
+    slot: 0,
+    hotkey: '1',
+    name: 'Огненный Разлом · 裂焔',
+    shortLabel: 'Разлом',
+    iconPath: 'icons/skill_lava_fissure.png',
+    manaCost: 55,
+    cooldown: 14,
+    desc: 'Ударяет булавой по земле и раскалывает почву пылающей трещиной с лавой (12.5м, 5.5с). Лава стремительно сжигает вражеские отряды и поджигает их.',
+  },
+  {
+    slot: 1,
+    hotkey: '2',
+    name: 'Орда Терракоты · 陶軍',
+    shortLabel: 'Терракота',
+    iconPath: 'icons/skill_terracotta_horde.png',
+    manaCost: 85,
+    cooldown: 28,
+    desc: 'Поднимает из-под земли строй из 10 терракотовых воинов (на 28с, без лимита населения). Они не слишком сильны поодиночке, но способны перевернуть исход битвы.',
+  },
+  {
+    slot: 2,
+    hotkey: '3',
+    name: 'Пожирание · 喰魂',
+    shortLabel: 'Пожирание',
+    iconPath: 'icons/skill_devour.png',
+    manaCost: 45,
+    cooldown: 16,
+    desc: 'Мгновенно пожирает любого вражеского воина (кроме командиров Даймё и Героев), восстанавливая Демону Онидзюцу здоровье и даруя дополнительный опыт.',
+  },
+] as const;
 const BASE_SPIRIT_REGEN = 1.5;
 const SOHEI_SPIRIT_RATE = 0.4;
 const AMATERASU_BLESSING_COOLDOWN = 20.0;
@@ -133,6 +178,7 @@ export class GameSimulation implements SimCommandHost {
   private animals: AnimalEntity[] = [];
   private treasures: TreasureEntity[] = [];
   private projectiles: ProjectileEntity[] = [];
+  private lavaFissures: LavaFissureEntity[] = [];
   private events: SimEvent[] = [];
 
   constructor(partialConfig: Partial<GameConfig> = {}) {
@@ -498,8 +544,83 @@ export class GameSimulation implements SimCommandHost {
     }
   }
 
+  public hasActiveOrQueuedAltarHero(team: TeamId): boolean {
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i]!;
+      if (u.team === team && u.hp > 0 && UNITS[u.kind].isAltarHero) return true;
+    }
+    for (let i = 0; i < this.buildings.length; i++) {
+      const b = this.buildings[i]!;
+      if (b.team !== team || b.hp <= 0) continue;
+      for (let q = 0; q < b.queue.length; q++) {
+        const item = b.queue[q]!;
+        if (item.kind === 'unit' && UNITS[item.id as UnitKind]?.isAltarHero) return true;
+      }
+    }
+    return false;
+  }
+
+  private applyHeroLevelStats(u: UnitEntity, level: number, refillVitals: boolean): void {
+    const clamped = Math.max(1, Math.min(10, level));
+    const stats = UNITS[u.kind];
+    u.heroLevel = clamped;
+    u.heroPrimaryAttr = stats.heroPrimaryAttr ?? 'fire';
+    // Dota 2-style scaling: Fire (primary) +3.4/lvl, Steel +2.2/lvl, Spirit +1.8/lvl
+    u.heroAttrFire = Math.round((24 + (clamped - 1) * 3.4) * 10) / 10;
+    u.heroAttrSteel = Math.round((18 + (clamped - 1) * 2.2) * 10) / 10;
+    u.heroAttrSpirit = Math.round((16 + (clamped - 1) * 1.8) * 10) / 10;
+    u.heroXpNext = Math.round(120 * Math.pow(1.42, clamped - 1));
+    const prevMaxHp = u.maxHp;
+    const nextMaxHp = Math.round(stats.hp + (clamped - 1) * 58);
+    u.maxHp = nextMaxHp;
+    const nextMaxMana = Math.round(140 + (clamped - 1) * 24);
+    u.heroMaxMana = nextMaxMana;
+    if (refillVitals) {
+      u.hp = nextMaxHp;
+      u.heroMana = nextMaxMana;
+    } else {
+      u.hp = Math.min(nextMaxHp, u.hp + Math.max(0, nextMaxHp - prevMaxHp) + 45);
+      u.heroMana = Math.min(nextMaxMana, (u.heroMana ?? 0) + 35);
+    }
+  }
+
+  private grantHeroXpNear(team: TeamId, x: number, z: number, xp: number): void {
+    const hero = this.units.find((u) => u.team === team && u.hp > 0 && UNITS[u.kind].isAltarHero);
+    if (!hero) return;
+    const dist = Math.hypot(hero.x - x, hero.z - z);
+    const earned = dist <= 18 ? xp : Math.round(xp * 0.35);
+    if (earned <= 0) return;
+
+    const curLvl = hero.heroLevel ?? 1;
+    if (curLvl >= 10) return;
+    hero.heroXp = (hero.heroXp ?? 0) + earned;
+    let xpNeed = hero.heroXpNext ?? 120;
+    let leveledUp = false;
+    while ((hero.heroLevel ?? 1) < 10 && (hero.heroXp ?? 0) >= xpNeed) {
+      hero.heroXp = (hero.heroXp ?? 0) - xpNeed;
+      this.applyHeroLevelStats(hero, (hero.heroLevel ?? 1) + 1, false);
+      xpNeed = hero.heroXpNext ?? 999;
+      leveledUp = true;
+    }
+    const p = this.players[team];
+    p.heroSavedKind = hero.kind;
+    p.heroSavedLevel = hero.heroLevel ?? 1;
+    p.heroSavedXp = hero.heroXp ?? 0;
+
+    if (leveledUp) {
+      this.events.push({
+        type: 'hero_level_up',
+        team,
+        pos: { x: hero.x, y: hero.y + 1.4, z: hero.z },
+        entityId: hero.id,
+        detail: `${UNITS[hero.kind].name} · Ур. ${hero.heroLevel}`,
+      });
+    }
+  }
+
   private spawnUnitEntity(team: TeamId, kind: UnitKind, x: number, z: number, rotation = 0): UnitEntity {
-    const civ = this.players[team].civ;
+    const player = this.players[team];
+    const civ = player.civ;
     const stats = UNITS[kind];
     const maxHp = this.computeUnitMaxHp(team, kind);
     const y = this.map.sampleHeight(x, z);
@@ -536,6 +657,8 @@ export class GameSimulation implements SimCommandHost {
       comboCount: 0,
       smokeDashCooldown: 0,
       warCryCooldown: 0,
+      stealthTimer: 0,
+      stealthCooldown: 0,
       carryKind: null,
       carryAmount: 0,
       gatherTimer: 0,
@@ -545,6 +668,25 @@ export class GameSimulation implements SimCommandHost {
       controlGroup: null,
       deathTimer: 0,
     };
+    if (stats.isAltarHero) {
+      const savedLvl = player.heroSavedKind === kind ? (player.heroSavedLevel ?? 1) : 1;
+      unit.heroXp = player.heroSavedKind === kind ? (player.heroSavedXp ?? 0) : 0;
+      unit.heroSkillCooldowns = [0, 0, 0];
+      unit.heroCastAnimTimer = 0;
+      unit.heroCastAnimState = null;
+      unit.devourTargetUnitId = null;
+      this.applyHeroLevelStats(unit, savedLvl, true);
+      player.heroSavedKind = kind;
+      player.heroSavedLevel = unit.heroLevel;
+      player.heroSavedXp = unit.heroXp;
+      this.events.push({
+        type: 'hero_summoned',
+        team,
+        pos: { x, y: y + 1.2, z },
+        entityId: unit.id,
+        detail: stats.name,
+      });
+    }
     this.units.push(unit);
     return unit;
   }
@@ -743,6 +885,10 @@ export class GameSimulation implements SimCommandHost {
   }
 
   public sandboxSpawnUnit(kind: UnitKind, x: number, z: number, team: TeamId = 0): number | null {
+    // Enforce strict max-1 Altar Hero rule per team even in Sandbox!
+    if (UNITS[kind].isAltarHero && this.hasActiveOrQueuedAltarHero(team)) {
+      return null;
+    }
     const margin = 2.5;
     let sx = clamp(x + (this.rng() - 0.5) * 2.2, -MAP_HALF + margin, MAP_HALF - margin);
     let sz = clamp(z + (this.rng() - 0.5) * 2.2, -MAP_HALF + margin, MAP_HALF - margin);
@@ -812,7 +958,8 @@ export class GameSimulation implements SimCommandHost {
     if (player.brushCooldowns[powerId] > 0) return false;
 
     const isFreeSandbox = this.mode === 'training' && team === 0;
-    if (!isFreeSandbox && player.spirit < power.spiritCost) {
+    const effSpiritCost = Math.round(power.spiritCost * CIVS[player.civ].modifiers.brushCostMultiplier);
+    if (!isFreeSandbox && player.spirit < effSpiritCost) {
       return false;
     }
 
@@ -820,7 +967,7 @@ export class GameSimulation implements SimCommandHost {
       player.spirit = player.maxSpirit;
       player.brushCooldowns[powerId] = 1.5;
     } else {
-      player.spirit = Math.max(0, player.spirit - power.spiritCost);
+      player.spirit = Math.max(0, player.spirit - effSpiritCost);
       player.brushCooldowns[powerId] = power.cooldown;
     }
 
@@ -954,8 +1101,289 @@ export class GameSimulation implements SimCommandHost {
       animals: this.animals,
       treasures: this.treasures,
       projectiles: this.projectiles,
+      lavaFissures: this.lavaFissures,
       events: this.events,
     };
+  }
+
+  public castHeroSkill(
+    team: TeamId,
+    heroUnitId: number,
+    slot: 0 | 1 | 2,
+    targetX?: number,
+    targetZ?: number,
+    targetUnitId?: number
+  ): { ok: boolean; reason?: string } {
+    const hero = this.units.find(
+      (u) => u.id === heroUnitId && u.team === team && u.hp > 0 && u.garrisonedInId === null && u.kind === 'hero_onijutsu'
+    );
+    if (!hero) return { ok: false, reason: 'Герой не найден' };
+    if ((hero.stunTimer ?? 0) > 0 || hero.grappledByAnimalId != null) {
+      return { ok: false, reason: 'Герой оглушён' };
+    }
+
+    const meta = HERO_ONIJUTSU_SKILLS[slot];
+    if (!meta) return { ok: false, reason: 'Неизвестная способность' };
+    if (!hero.heroSkillCooldowns) hero.heroSkillCooldowns = [0, 0, 0];
+    if (hero.heroSkillCooldowns[slot] > 0.05) {
+      return { ok: false, reason: `Перезарядка: ${Math.ceil(hero.heroSkillCooldowns[slot])}с` };
+    }
+    const mana = hero.heroMana ?? 0;
+    if (mana < meta.manaCost) {
+      return { ok: false, reason: `Недостаточно маны (нужно ${meta.manaCost})` };
+    }
+
+    const enemyTeam: TeamId = team === 0 ? 1 : 0;
+    const lvl = hero.heroLevel ?? 1;
+
+    // ── SKILL 1 [1]: LAVA FISSURE (Огненный Разлом) ──
+    if (slot === 0) {
+      let dirX = Math.sin(hero.rotation);
+      let dirZ = Math.cos(hero.rotation);
+      if (typeof targetX === 'number' && typeof targetZ === 'number' && Number.isFinite(targetX) && Number.isFinite(targetZ)) {
+        const dx = targetX - hero.x;
+        const dz = targetZ - hero.z;
+        const len = Math.hypot(dx, dz);
+        if (len > 0.4) {
+          dirX = dx / len;
+          dirZ = dz / len;
+        }
+      } else {
+        const nearEnemy = this.findNearestEnemyUnitInRange(hero.x, hero.z, enemyTeam, 18, 0);
+        if (nearEnemy) {
+          const dx = nearEnemy.x - hero.x;
+          const dz = nearEnemy.z - hero.z;
+          const len = Math.hypot(dx, dz);
+          if (len > 0.2) {
+            dirX = dx / len;
+            dirZ = dz / len;
+          }
+        }
+      }
+
+      hero.rotation = Math.atan2(dirX, dirZ);
+      hero.heroMana = Math.max(0, mana - meta.manaCost);
+      hero.heroSkillCooldowns[0] = meta.cooldown;
+      this.cancelPendingAttack(hero);
+      hero.devourTargetUnitId = null;
+      hero.vx = 0;
+      hero.vz = 0;
+      hero.heroCastAnimState = 'CastSlam';
+      hero.heroCastAnimTimer = 0.85;
+      hero.animState = 'CastSlam';
+
+      const fissureLen = 12.5;
+      const startX = clamp(hero.x + dirX * 1.15, -MAP_HALF + 2, MAP_HALF - 2);
+      const startZ = clamp(hero.z + dirZ * 1.15, -MAP_HALF + 2, MAP_HALF - 2);
+      const endX = clamp(startX + dirX * fissureLen, -MAP_HALF + 2, MAP_HALF - 2);
+      const endZ = clamp(startZ + dirZ * fissureLen, -MAP_HALF + 2, MAP_HALF - 2);
+
+      const fissure: LavaFissureEntity = {
+        id: this.nextId++,
+        team,
+        sourceUnitId: hero.id,
+        startX,
+        startZ,
+        endX,
+        endZ,
+        width: 2.55,
+        life: 5.5,
+        maxLife: 5.5,
+        dps: 28 + lvl * 4,
+        tickTimer: 0.05, // immediate initial burn burst
+      };
+      this.lavaFissures.push(fissure);
+      this.events.push({
+        type: 'hero_lava_fissure',
+        team,
+        pos: { x: (startX + endX) * 0.5, y: this.map.sampleHeight((startX + endX) * 0.5, (startZ + endZ) * 0.5), z: (startZ + endZ) * 0.5 },
+        entityId: hero.id,
+        detail: `${startX.toFixed(1)},${startZ.toFixed(1)},${endX.toFixed(1)},${endZ.toFixed(1)}`,
+      });
+      return { ok: true };
+    }
+
+    // ── SKILL 2 [2]: TERRACOTTA HORDE (Орда Терракоты — 10 воинов) ──
+    if (slot === 1) {
+      hero.heroMana = Math.max(0, mana - meta.manaCost);
+      hero.heroSkillCooldowns[1] = meta.cooldown;
+      this.cancelPendingAttack(hero);
+      hero.devourTargetUnitId = null;
+      hero.vx = 0;
+      hero.vz = 0;
+      hero.heroCastAnimState = 'CastSummon';
+      hero.heroCastAnimTimer = 0.95;
+      hero.animState = 'CastSummon';
+
+      const nearEnemy = this.findNearestEnemyUnitInRange(hero.x, hero.z, enemyTeam, 24, 0);
+      const marchX = nearEnemy ? nearEnemy.x : clamp(hero.x + Math.sin(hero.rotation) * 10, -MAP_HALF + 4, MAP_HALF - 4);
+      const marchZ = nearEnemy ? nearEnemy.z : clamp(hero.z + Math.cos(hero.rotation) * 10, -MAP_HALF + 4, MAP_HALF - 4);
+
+      const count = 10;
+      const summonedIds: number[] = [];
+      for (let i = 0; i < count; i++) {
+        const ring = i < 5 ? 0 : 1;
+        const idxInRing = i % 5;
+        const arcSpan = Math.PI * 1.45;
+        const baseAngle = hero.rotation - arcSpan * 0.5 + (idxInRing / 4) * arcSpan + ring * 0.16;
+        const rad = ring === 0 ? 2.15 : 3.35;
+        const sx = clamp(hero.x + Math.sin(baseAngle) * rad, -MAP_HALF + 3, MAP_HALF - 3);
+        const sz = clamp(hero.z + Math.cos(baseAngle) * rad, -MAP_HALF + 3, MAP_HALF - 3);
+        const w = this.spawnUnitEntity(team, 'terracotta_warrior', sx, sz, hero.rotation);
+        w.summonTimer = 28.0;
+        w.summonMaxTimer = 28.0;
+        // Scale terracotta warriors gently with Hero level so they stay impactful late-game
+        const lvlHpBonus = (lvl - 1) * 7;
+        w.maxHp += lvlHpBonus;
+        w.hp = w.maxHp;
+        summonedIds.push(w.id);
+      }
+      this.issueMove(summonedIds, marchX, marchZ, true);
+      this.events.push({
+        type: 'hero_terracotta_horde',
+        team,
+        pos: { x: hero.x, y: hero.y + 0.6, z: hero.z },
+        entityId: hero.id,
+        detail: String(count),
+      });
+      return { ok: true };
+    }
+
+    // ── SKILL 3 [3]: DEVOUR (Пожирание — съесть любого воина кроме командиров + лечение) ──
+    const isEdible = (u: UnitEntity): boolean =>
+      u.hp > 0 &&
+      u.garrisonedInId === null &&
+      u.id !== hero.id &&
+      u.kind !== 'daimyo' &&
+      !UNITS[u.kind].isAltarHero;
+
+    let victim: UnitEntity | null = null;
+    if (typeof targetUnitId === 'number') {
+      const hovered = this.units.find((u) => u.id === targetUnitId && u.team !== team);
+      if (hovered) {
+        if (!isEdible(hovered)) {
+          return { ok: false, reason: 'Командиров (Даймё и Героев) нельзя съесть!' };
+        }
+        victim = hovered;
+      }
+    }
+    if (!victim) {
+      let bestDist = 15.5;
+      for (const cand of this.units) {
+        if (cand.team === team || !isEdible(cand) || (cand.stealthTimer ?? 0) > 0) continue;
+        const d = Math.hypot(cand.x - hero.x, cand.z - hero.z);
+        if (d < bestDist) {
+          bestDist = d;
+          victim = cand;
+        }
+      }
+    }
+    if (!victim) {
+      return { ok: false, reason: 'Нет подходящего вражеского воина рядом (до 15м)' };
+    }
+
+    const dist = Math.hypot(victim.x - hero.x, victim.z - hero.z);
+    if (dist <= 4.35 + victim.radius) {
+      this.executeHeroDevour(hero, victim);
+      return { ok: true };
+    }
+
+    // Chase target until within bite reach!
+    hero.devourTargetUnitId = victim.id;
+    hero.order = { kind: 'attack_unit', targetId: victim.id };
+    hero.waypoints = this.findUnitPath(hero, victim.x, victim.z);
+    return { ok: true };
+  }
+
+  private executeHeroDevour(hero: UnitEntity, victim: UnitEntity): void {
+    const meta = HERO_ONIJUTSU_SKILLS[2]!;
+    if (!hero.heroSkillCooldowns) hero.heroSkillCooldowns = [0, 0, 0];
+    if ((hero.heroMana ?? 0) < meta.manaCost || hero.heroSkillCooldowns[2] > 0.05) {
+      hero.devourTargetUnitId = null;
+      return;
+    }
+
+    hero.heroMana = Math.max(0, (hero.heroMana ?? 0) - meta.manaCost);
+    hero.heroSkillCooldowns[2] = meta.cooldown;
+    hero.devourTargetUnitId = null;
+    this.cancelPendingAttack(hero);
+    hero.vx = 0;
+    hero.vz = 0;
+    hero.rotation = Math.atan2(victim.x - hero.x, victim.z - hero.z);
+    hero.heroCastAnimState = 'CastDevour';
+    hero.heroCastAnimTimer = 0.82;
+    hero.animState = 'CastDevour';
+
+    const healAmount = Math.round(90 + victim.maxHp * 0.25);
+    hero.hp = Math.min(hero.maxHp, hero.hp + healAmount);
+
+    // Instantly devour the warrior!
+    const vx = victim.x;
+    const vy = victim.y;
+    const vz = victim.z;
+    this.applyDamageToUnit(victim, victim.hp + 9999, 'spirit', hero.team, 0.35);
+    victim.deathTimer = Math.max(victim.deathTimer, DEATH_DESPAWN_SECONDS - 0.15);
+    this.grantHeroXpNear(hero.team, hero.x, hero.z, 22);
+
+    this.events.push({
+      type: 'hero_devour',
+      team: hero.team,
+      pos: { x: vx, y: vy + 1.0, z: vz },
+      entityId: hero.id,
+      detail: `+${healAmount}`,
+    });
+  }
+
+  public activateShinobiStealth(team: TeamId, unitIds: number[]): { ok: boolean; count: number; reason?: string } {
+    let activated = 0;
+    let minCd = Infinity;
+    for (const id of unitIds) {
+      const u = this.units.find(
+        (item) =>
+          item.id === id &&
+          item.team === team &&
+          item.hp > 0 &&
+          item.garrisonedInId === null &&
+          (item.kind === 'shinobi' || item.kind === 'iga_jonin')
+      );
+      if (!u) continue;
+      if ((u.stunTimer ?? 0) > 0 || u.grappledByAnimalId != null) continue;
+      const cd = u.stealthCooldown ?? 0;
+      if (cd > 0.05) {
+        if (cd < minCd) minCd = cd;
+        continue;
+      }
+
+      const isJonin = u.kind === 'iga_jonin';
+      u.stealthTimer = isJonin ? 12.0 : 10.0;
+      u.stealthCooldown = isJonin ? 14.0 : 18.0;
+      this.cancelPendingAttack(u);
+
+      // Break lock-on from enemy units and hostile yokai!
+      for (const other of this.units) {
+        if (other.team !== team && other.order.kind === 'attack_unit' && other.order.targetId === u.id) {
+          this.cancelPendingAttack(other);
+          other.order = { kind: 'idle' };
+        }
+      }
+      for (const a of this.animals) {
+        if (a.targetUnitId === u.id && a.grappleTargetId !== u.id) {
+          a.targetUnitId = null;
+        }
+      }
+
+      this.events.push({
+        type: 'shinobi_stealth',
+        team,
+        pos: { x: u.x, y: u.y + 0.9, z: u.z },
+        entityId: u.id,
+      });
+      activated++;
+    }
+
+    if (activated > 0) return { ok: true, count: activated };
+    if (Number.isFinite(minCd)) return { ok: false, count: 0, reason: `Перезарядка невидимости: ${Math.ceil(minCd)}с` };
+    return { ok: false, count: 0, reason: 'Выберите Синоби или Дзёнина Ига' };
   }
 
   public drainEvents(): SimEvent[] {
@@ -1686,6 +2114,8 @@ export class GameSimulation implements SimCommandHost {
 
     const player = this.players[bldg.team];
     const uStats = UNITS[unitKind];
+    if (uStats.civOnly && uStats.civOnly !== player.civ) return false;
+    if (uStats.isAltarHero && this.hasActiveOrQueuedAltarHero(bldg.team)) return false;
     if (this.mode !== 'training' && player.age < uStats.ageReq) return false;
     if (bldg.queue.length >= 5) return false;
 
@@ -1866,8 +2296,9 @@ export class GameSimulation implements SimCommandHost {
     this.updateAnimals(dt);
     this.updateTreasures();
 
-    // 6. Update Projectiles (ballistic flight & splash impact)
+    // 6. Update Projectiles & Hero Lava Fissures
     this.updateProjectiles(dt);
+    this.updateLavaFissures(dt);
 
     // 7. Update Falling Trees & Cleanup Destroyed Entities
     this.updateResourcesAndCleanup(dt);
@@ -2234,6 +2665,26 @@ export class GameSimulation implements SimCommandHost {
       u.hitFlashTimer = Math.max(0, u.hitFlashTimer - dt);
       u.smokeDashCooldown = Math.max(0, (u.smokeDashCooldown ?? 0) - dt);
       u.warCryCooldown = Math.max(0, (u.warCryCooldown ?? 0) - dt);
+      if (u.stealthCooldown && u.stealthCooldown > 0) {
+        u.stealthCooldown = Math.max(0, u.stealthCooldown - dt);
+      }
+      if (u.stealthTimer && u.stealthTimer > 0) {
+        u.stealthTimer = Math.max(0, u.stealthTimer - dt);
+      }
+      if (u.heroSkillCooldowns) {
+        u.heroSkillCooldowns[0] = Math.max(0, u.heroSkillCooldowns[0] - dt);
+        u.heroSkillCooldowns[1] = Math.max(0, u.heroSkillCooldowns[1] - dt);
+        u.heroSkillCooldowns[2] = Math.max(0, u.heroSkillCooldowns[2] - dt);
+      }
+
+      // Temporary summoned warriors (e.g. Terracotta Horde) crumble cleanly after lifetime expires
+      if (u.summonTimer !== undefined && u.hp > 0) {
+        u.summonTimer -= dt;
+        if (u.summonTimer <= 0) {
+          u.hp = 0;
+          u.deathTimer = Math.max(u.deathTimer, DEATH_DESPAWN_SECONDS - 0.65);
+        }
+      }
 
       if (u.hp <= 0) {
         this.cancelPendingAttack(u);
@@ -2243,6 +2694,10 @@ export class GameSimulation implements SimCommandHost {
         u.vz = 0;
         u.knockVx = 0;
         u.knockVz = 0;
+        u.stunTimer = 0;
+        u.slowTimer = 0;
+        u.burnTimer = 0;
+        u.grappledByAnimalId = null;
         u.chargeTimer = 0;
         u.isCharged = false;
         u.deathTimer += dt;
@@ -2251,6 +2706,34 @@ export class GameSimulation implements SimCommandHost {
 
       if (u.garrisonedInId !== null) {
         continue;
+      }
+
+      // Tick yokai status timers: slow, spirit-fire burn DoT, and full stun / Kappa devour grapple
+      if (u.slowTimer && u.slowTimer > 0) {
+        u.slowTimer = Math.max(0, u.slowTimer - dt);
+      }
+      if (u.burnTimer && u.burnTimer > 0) {
+        u.burnTimer = Math.max(0, u.burnTimer - dt);
+        u.burnTickTimer = (u.burnTickTimer ?? 0.65) - dt;
+        if (u.burnTickTimer <= 0) {
+          u.burnTickTimer = 0.7;
+          const oppTeam: TeamId = u.team === 0 ? 1 : 0;
+          this.applyDamageToUnit(u, 5, 'spirit', oppTeam);
+          if (u.hp <= 0) {
+            continue;
+          }
+        }
+      }
+      if (u.stunTimer && u.stunTimer > 0) {
+        u.stunTimer = Math.max(0, u.stunTimer - dt);
+      }
+      if (u.grappledByAnimalId != null) {
+        const grappler = this.animals.find(
+          (a) => a.id === u.grappledByAnimalId && !a.dead && a.hp > 0 && a.grappleTargetId === u.id
+        );
+        if (!grappler) {
+          u.grappledByAnimalId = null;
+        }
       }
 
       // Physical knockback displacement & exponential decay
@@ -2279,13 +2762,76 @@ export class GameSimulation implements SimCommandHost {
         u.knockVz = 0;
       }
 
-      const stats = UNITS[u.kind];
-      if (stats.regenPerSec && u.hp < u.maxHp) {
-        u.hp = Math.min(u.maxHp, u.hp + stats.regenPerSec * dt);
+      // Full Stun / Kappa Devour Lock: unit cannot move, attack, gather, or act!
+      if ((u.stunTimer && u.stunTimer > 0) || u.grappledByAnimalId != null) {
+        this.cancelPendingAttack(u);
+        u.vx = 0;
+        u.vz = 0;
+        u.chargeTimer = 0;
+        u.isCharged = false;
+        u.animState = 'Idle';
+        u.y = this.map.sampleHeight(u.x, u.z);
+        continue;
       }
 
-      // Sohei Warrior Monk passive healing aura + Ofuda heal pulse for nearby wounded allies
-      if (u.kind === 'sohei' && stats.healRadius && stats.healRate) {
+      // Active Hero Skill Cast Animation Lock (CastSlam / CastSummon / CastDevour)
+      if (u.heroCastAnimTimer && u.heroCastAnimTimer > 0 && u.heroCastAnimState) {
+        u.heroCastAnimTimer = Math.max(0, u.heroCastAnimTimer - dt);
+        u.vx = 0;
+        u.vz = 0;
+        u.animState = u.heroCastAnimState;
+        u.y = this.map.sampleHeight(u.x, u.z);
+        if (u.heroCastAnimTimer <= 0) {
+          u.heroCastAnimState = null;
+          u.animState = 'Idle';
+        }
+        continue;
+      }
+
+      // Pending Devour chase check: execute bite as soon as Demon Onijutsu closes in!
+      if (u.kind === 'hero_onijutsu' && u.devourTargetUnitId != null) {
+        const victim = this.units.find(
+          (v) =>
+            v.id === u.devourTargetUnitId &&
+            v.hp > 0 &&
+            v.garrisonedInId === null &&
+            v.kind !== 'daimyo' &&
+            !UNITS[v.kind].isAltarHero
+        );
+        if (!victim) {
+          u.devourTargetUnitId = null;
+        } else {
+          const dVic = Math.hypot(victim.x - u.x, victim.z - u.z);
+          if (dVic <= 3.6 + victim.radius) {
+            this.executeHeroDevour(u, victim);
+            continue;
+          }
+        }
+      }
+
+      const stats = UNITS[u.kind];
+      const uPlayer = this.players[u.team];
+      const uMods = CIVS[uPlayer.civ].modifiers;
+      let regenRate = stats.regenPerSec ?? 0;
+      if (
+        uMods.samuraiMonkRegen > 0 &&
+        (u.kind === 'samurai' || u.kind === 'sohei' || u.kind === 'uesugi_yamabushi')
+      ) {
+        regenRate += uMods.samuraiMonkRegen;
+      }
+      if (stats.isAltarHero && u.heroLevel && u.heroLevel > 1) {
+        regenRate += (u.heroLevel - 1) * 0.55;
+      }
+      if (regenRate > 0 && u.hp < u.maxHp) {
+        u.hp = Math.min(u.maxHp, u.hp + regenRate * dt);
+      }
+      if (stats.isAltarHero && u.heroMaxMana && (u.heroMana ?? 0) < u.heroMaxMana) {
+        const manaRegen = 2.4 + ((u.heroLevel ?? 1) - 1) * 0.35;
+        u.heroMana = Math.min(u.heroMaxMana, (u.heroMana ?? 0) + manaRegen * dt);
+      }
+
+      // Sohei & Uesugi Yamabushi passive healing aura + Ofuda heal pulse for nearby wounded allies
+      if ((u.kind === 'sohei' || u.kind === 'uesugi_yamabushi') && stats.healRadius && stats.healRate) {
         const player = this.players[u.team];
         const techMult = player.researchedTechs.includes('shinto_blessing')
           ? (TECHS.shinto_blessing.effects.shrineHealMultiplier ?? 1.5)
@@ -2322,8 +2868,8 @@ export class GameSimulation implements SimCommandHost {
         }
       }
 
-      // Shinobi Smoke-Bomb Shadow Dash when engaging an enemy between 3.2m and 7.0m away
-      if (u.kind === 'shinobi' && (u.smokeDashCooldown ?? 0) <= 0) {
+      // Shinobi & Iga Jonin Smoke-Bomb Shadow Dash when engaging an enemy between 3.2m and 7.5m away
+      if ((u.kind === 'shinobi' || u.kind === 'iga_jonin') && (u.smokeDashCooldown ?? 0) <= 0) {
         const enemyTeam: TeamId = u.team === 0 ? 1 : 0;
         let dashTarget: UnitEntity | null = null;
         if (u.order.kind === 'attack_unit' && u.order.targetId !== undefined) {
@@ -2332,13 +2878,14 @@ export class GameSimulation implements SimCommandHost {
               (t) => t.id === u.order.targetId && t.team === enemyTeam && t.hp > 0 && t.garrisonedInId === null
             ) ?? null;
         } else if (u.order.kind === 'attack_move' || u.order.kind === 'patrol' || u.order.kind === 'idle') {
-          dashTarget = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, 7.0, 0);
+          dashTarget = this.findNearestEnemyUnitInRange(u.x, u.z, enemyTeam, 7.5, 0);
         }
         if (dashTarget) {
           const d = Math.hypot(dashTarget.x - u.x, dashTarget.z - u.z);
-          if (d >= 3.2 && d <= 7.0) {
-            u.smokeDashCooldown = 8.5;
-            u.buffTimer = Math.max(u.buffTimer ?? 0, 1.8);
+          if (d >= 3.0 && d <= 7.5) {
+            const baseCd = u.kind === 'iga_jonin' ? 6.5 : 8.5;
+            u.smokeDashCooldown = uPlayer.civ === 'iga' ? baseCd * 0.65 : baseCd;
+            u.buffTimer = Math.max(u.buffTimer ?? 0, u.kind === 'iga_jonin' ? 2.4 : 1.8);
             this.events.push({
               type: 'smoke_dash',
               team: u.team,
@@ -2434,9 +2981,10 @@ export class GameSimulation implements SimCommandHost {
     u.vz = 0;
     u.gatherTool = null;
     u.animState = 'Idle';
-    if (u.kind === 'cavalry' && ((u.chargeTimer ?? 0) > 0 || u.isCharged)) {
+    if ((u.kind === 'cavalry' || u.kind === 'takeda_akazonae') && ((u.chargeTimer ?? 0) > 0 || u.isCharged)) {
       u.chargeTimer = Math.max(0, (u.chargeTimer ?? 0) - dt * 2.5);
-      if (u.chargeTimer < 1.45) {
+      const req = u.kind === 'takeda_akazonae' ? 0.75 : 1.45;
+      if (u.chargeTimer < req) {
         u.isCharged = false;
       }
     }
@@ -3005,7 +3553,9 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private tickUnitAttackUnit(u: UnitEntity, dt: number): void {
-    const target = this.units.find((t) => t.id === u.order.targetId && t.hp > 0 && t.garrisonedInId === null);
+    const target = this.units.find(
+      (t) => t.id === u.order.targetId && t.hp > 0 && t.garrisonedInId === null && (t.stealthTimer ?? 0) <= 0
+    );
     if (!target) {
       this.cancelPendingAttack(u);
       u.order = { kind: 'idle' };
@@ -3281,7 +3831,22 @@ export class GameSimulation implements SimCommandHost {
     if (targetType === 'unit') {
       const target = this.units.find((t) => t.id === targetId && t.hp > 0 && t.garrisonedInId === null);
       if (!target) return;
-      const { damage, bonusVsBuilding } = this.computeUnitAttackOutput(u, target);
+      const out = this.computeUnitAttackOutput(u, target);
+      let damage = out.damage;
+      const bonusVsBuilding = out.bonusVsBuilding;
+
+      // Shinobi / Iga Jonin shadow ambush: attacking breaks invisibility for +65% bonus ambush damage!
+      if ((u.stealthTimer ?? 0) > 0) {
+        u.stealthTimer = 0;
+        damage = Math.round(damage * 1.65);
+        this.events.push({
+          type: 'iaido_crit',
+          team: u.team,
+          pos: { x: target.x, y: target.y + 1.0, z: target.z },
+          entityId: u.id,
+          detail: 'ambush',
+        });
+      }
 
       if (stats.projectileKind) {
         const burst = stats.burstCount ?? 1;
@@ -3327,6 +3892,8 @@ export class GameSimulation implements SimCommandHost {
             speed: stats.projectileSpeed ?? 24,
             arcHeight,
             isFlaming: isFlaming || undefined,
+            effectSlow: u.kind === 'iga_jonin' ? 2.2 : undefined,
+            effectBurn: u.kind === 'iga_jonin' ? 2.6 : undefined,
           });
         }
         this.events.push({
@@ -3335,11 +3902,12 @@ export class GameSimulation implements SimCommandHost {
           pos: { x: u.x, y: startY, z: u.z },
           entityId: u.id,
         });
-      } else if (u.kind === 'cavalry' && u.isCharged) {
+      } else if ((u.kind === 'cavalry' || u.kind === 'takeda_akazonae') && u.isCharged) {
         u.isCharged = false;
         u.chargeTimer = 0;
-        if (target.kind === 'ashigaru') {
-          // Spear Wall Brace! Halts cavalry momentum and impales the rider
+        const isAkazonae = u.kind === 'takeda_akazonae';
+        if (target.kind === 'ashigaru' && !isAkazonae) {
+          // Spear Wall Brace! Halts standard cavalry momentum and impales the rider
           this.applyDamageToUnit(target, damage + 4, stats.damageType, u.team, 0.25);
           this.applyKnockback(target, u.x, u.z, 1.5);
           this.applyDamageToUnit(u, 11, 'melee', target.team, 0.28);
@@ -3356,18 +3924,27 @@ export class GameSimulation implements SimCommandHost {
             detail: 'spear_brace',
           });
         } else {
-          const chargeDamage = damage + 16;
+          const chargeDamage = damage + (isAkazonae ? 24 : 16);
+          const splashRad = isAkazonae ? 2.4 : 1.8;
           this.applyDamageToUnit(target, chargeDamage, stats.damageType, u.team, 0.32);
-          this.applyKnockback(target, u.x, u.z, 7.2);
-          const splashDmg = Math.max(1, Math.round(chargeDamage * 0.35));
+          this.applyKnockback(target, u.x, u.z, isAkazonae ? 8.4 : 7.2);
+          if (isAkazonae) {
+            target.stunTimer = Math.max(target.stunTimer ?? 0, 1.05);
+            target.burnTimer = Math.max(target.burnTimer ?? 0, 2.8);
+          }
+          const splashDmg = Math.max(1, Math.round(chargeDamage * (isAkazonae ? 0.45 : 0.35)));
           for (let j = 0; j < this.units.length; j++) {
             const other = this.units[j]!;
             if (other.team === u.team || other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) {
               continue;
             }
-            if (Math.hypot(other.x - target.x, other.z - target.z) <= 1.8) {
+            if (Math.hypot(other.x - target.x, other.z - target.z) <= splashRad) {
               this.applyDamageToUnit(other, splashDmg, stats.damageType, u.team, 0.24);
-              this.applyKnockback(other, u.x, u.z, 4.5);
+              this.applyKnockback(other, u.x, u.z, isAkazonae ? 5.6 : 4.5);
+              if (isAkazonae) {
+                other.stunTimer = Math.max(other.stunTimer ?? 0, 0.85);
+                other.burnTimer = Math.max(other.burnTimer ?? 0, 2.4);
+              }
             }
           }
           this.events.push({
@@ -3380,7 +3957,37 @@ export class GameSimulation implements SimCommandHost {
         }
       } else {
         let handledSpecial = false;
-        if (u.kind === 'samurai') {
+        if (u.kind === 'hero_onijutsu') {
+          // Demon Onijutsu innate Fire Element: fiery cleave + burn on every hit, blazing quake every 3rd hit!
+          u.comboCount = (u.comboCount ?? 0) + 1;
+          const isFireSlam = u.comboCount % 3 === 0;
+          const mainDmg = isFireSlam ? Math.round(damage * 1.45) : damage;
+          const cleaveRad = isFireSlam ? 3.2 : 2.1;
+          this.applyDamageToUnit(target, mainDmg, stats.damageType, u.team, 0.32);
+          target.burnTimer = Math.max(target.burnTimer ?? 0, 3.2);
+          this.applyKnockback(target, u.x, u.z, isFireSlam ? 6.8 : 3.2);
+          for (let j = 0; j < this.units.length; j++) {
+            const other = this.units[j]!;
+            if (other.team === u.team || other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) {
+              continue;
+            }
+            if (Math.hypot(other.x - target.x, other.z - target.z) <= cleaveRad) {
+              this.applyDamageToUnit(other, Math.round(mainDmg * 0.48), stats.damageType, u.team, 0.24);
+              other.burnTimer = Math.max(other.burnTimer ?? 0, 2.6);
+              if (isFireSlam) {
+                this.applyKnockback(other, u.x, u.z, 4.8);
+              }
+            }
+          }
+          this.events.push({
+            type: isFireSlam ? 'yokai_oni_slam' : 'iaido_crit',
+            team: u.team,
+            pos: { x: target.x, y: target.y + 1.0, z: target.z },
+            entityId: u.id,
+            detail: isFireSlam ? 'quake' : 'onijutsu',
+          });
+          handledSpecial = true;
+        } else if (u.kind === 'samurai' || u.kind === 'tokugawa_hatamoto') {
           u.comboCount = (u.comboCount ?? 0) + 1;
           if (u.comboCount % 3 === 0) {
             handledSpecial = true;
@@ -3592,16 +4199,17 @@ export class GameSimulation implements SimCommandHost {
       u.rotation = lerpAngle(u.rotation, targetRot, Math.min(1, dt * 12));
     }
 
-    // Cavalry uses 'Walk' (trot) on peaceful move/patrol and 'Run' (gallop) ONLY on attack/charge
-    if (u.kind === 'cavalry') {
+    // Cavalry & Takeda Akazonae charge buildup (Akazonae charges 2x faster!)
+    if (u.kind === 'cavalry' || u.kind === 'takeda_akazonae') {
+      const req = u.kind === 'takeda_akazonae' ? 0.75 : 1.45;
       if (run) {
         u.chargeTimer = Math.min(3.0, (u.chargeTimer ?? 0) + dt);
-        if (u.chargeTimer >= 1.45) {
+        if (u.chargeTimer >= req) {
           u.isCharged = true;
         }
       } else {
         u.chargeTimer = Math.max(0, (u.chargeTimer ?? 0) - dt * 2.0);
-        if (u.chargeTimer < 1.45) {
+        if (u.chargeTimer < req) {
           u.isCharged = false;
         }
       }
@@ -3709,10 +4317,86 @@ export class GameSimulation implements SimCommandHost {
       // Japanese Mythological Yokai Guardians (Oni, Tengu, Kitsune, Kappa) guarding Treasure Shrines
       if (a.isMythic) {
         a.hitFlashTimer = Math.max(0, (a.hitFlashTimer ?? 0) - dt);
+        a.specialCooldown = Math.max(0, (a.specialCooldown ?? 0) - dt);
+
+        // ── KAPPA ACTIVE DEVOUR GRAPPLE (вгрызается в юнита, полностью оглушает и лечится) ──
+        if (a.kind === 'kappa' && a.grappleTargetId != null) {
+          const victim = this.units.find(
+            (u) => u.id === a.grappleTargetId && u.hp > 0 && u.garrisonedInId === null
+          );
+          a.grappleTimer = (a.grappleTimer ?? 0) - dt;
+
+          if (!victim || a.grappleTimer <= 0) {
+            if (victim && victim.grappledByAnimalId === a.id) {
+              victim.grappledByAnimalId = null;
+              victim.stunTimer = Math.min(victim.stunTimer ?? 0, 0.12);
+            }
+            a.grappleTargetId = null;
+            a.grappleTimer = 0;
+            a.specialCooldown = 5.2;
+            a.attackCooldown = 0.85;
+          } else {
+            // Keep Kappa locked directly onto victim's throat/chest, chewing relentlessly!
+            const dxV = victim.x - a.x;
+            const dzV = victim.z - a.z;
+            const distV = Math.hypot(dxV, dzV);
+            const latchDist = 0.72;
+            if (distV > 0.05) {
+              const nx = dxV / distV;
+              const nz = dzV / distV;
+              if (distV > latchDist + 0.08) {
+                const pull = Math.min(distV - latchDist, dt * 8.5);
+                a.x = clamp(a.x + nx * pull, -MAP_HALF + 3, MAP_HALF - 3);
+                a.z = clamp(a.z + nz * pull, -MAP_HALF + 3, MAP_HALF - 3);
+              }
+              a.rotation = Math.atan2(nx, nz);
+              victim.rotation = Math.atan2(-nx, -nz);
+            }
+            a.vx = 0;
+            a.vz = 0;
+            a.animState = 'Attack';
+            victim.grappledByAnimalId = a.id;
+            victim.stunTimer = Math.max(victim.stunTimer ?? 0, 0.35);
+
+            a.grappleTickTimer = (a.grappleTickTimer ?? 0.5) - dt;
+            if (a.grappleTickTimer <= 0) {
+              a.grappleTickTimer = 0.55;
+              const oppTeam: TeamId = victim.team === 0 ? 1 : 0;
+              this.applyDamageToUnit(victim, 11, 'melee', oppTeam);
+              // Devour lifesteal: Kappa heals while gnawing on victim
+              a.hp = Math.min(a.maxHp, a.hp + 9);
+              this.events.push({
+                type: 'yokai_kappa_bite',
+                team: oppTeam,
+                pos: {
+                  x: (a.x + victim.x) * 0.5,
+                  y: victim.y + 0.85,
+                  z: (a.z + victim.z) * 0.5,
+                },
+                entityId: victim.id,
+                detail: 'bite',
+              });
+              if (victim.hp <= 0) {
+                victim.grappledByAnimalId = null;
+                a.grappleTargetId = null;
+                a.grappleTimer = 0;
+                a.hp = Math.min(a.maxHp, a.hp + 16);
+                a.specialCooldown = 4.0;
+                a.targetUnitId = null;
+              }
+            }
+
+            a.y = this.map.sampleHeight(a.x, a.z);
+            continue;
+          }
+        }
+
         const distHome = Math.hypot(a.x - a.homePos.x, a.z - a.homePos.z);
         let target: UnitEntity | null =
           a.targetUnitId !== null
-            ? (this.units.find((u) => u.id === a.targetUnitId && u.hp > 0 && u.garrisonedInId === null) ?? null)
+            ? (this.units.find(
+                (u) => u.id === a.targetUnitId && u.hp > 0 && u.garrisonedInId === null && (u.stealthTimer ?? 0) <= 0
+              ) ?? null)
             : null;
 
         if (target && Math.hypot(target.x - a.homePos.x, target.z - a.homePos.z) > 16.5) {
@@ -3721,13 +4405,13 @@ export class GameSimulation implements SimCommandHost {
         }
 
         if (!target && distHome < 13.5) {
-          let bestDist = 9.0;
+          let bestDist = 9.8;
           for (let j = 0; j < this.units.length; j++) {
             const u = this.units[j]!;
-            if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+            if (u.hp <= 0 || u.garrisonedInId !== null || (u.stealthTimer ?? 0) > 0) continue;
             const dFromHome = Math.hypot(u.x - a.homePos.x, u.z - a.homePos.z);
             const dFromSelf = Math.hypot(u.x - a.x, u.z - a.z);
-            if (dFromHome <= 11.5 && dFromSelf < bestDist) {
+            if (dFromHome <= 12.2 && dFromSelf < bestDist) {
               bestDist = dFromSelf;
               target = u;
             }
@@ -3738,54 +4422,275 @@ export class GameSimulation implements SimCommandHost {
         if (target) {
           const atkRange = (a.attackRange ?? 1.9) + a.radius + target.radius;
           const distT = Math.hypot(target.x - a.x, target.z - a.z);
-          if (distT > atkRange) {
-            const spd = a.kind === 'kitsune' ? 4.8 : a.kind === 'tengu' ? 4.6 : a.kind === 'kappa' ? 4.3 : 3.5;
+          const dmg = a.attackDamage ?? 16;
+          const oppTeam: TeamId = target.team === 0 ? 1 : 0;
+
+          // ── ONI RANGED SPECIAL: Hurls Molten Magma Boulder at distant foes (3.8m..10.2m) ──
+          if (a.kind === 'oni' && distT > atkRange + 1.2 && distT <= 10.2 && a.specialCooldown <= 0 && a.attackCooldown <= 0.35) {
+            a.vx = 0;
+            a.vz = 0;
+            a.rotation = Math.atan2(target.x - a.x, target.z - a.z);
+            a.animState = 'Attack';
+            a.specialCooldown = 4.6;
+            a.attackCooldown = 1.25;
+            this.spawnProjectile({
+              kind: 'oni_magma_rock',
+              team: oppTeam,
+              damage: Math.round(dmg * 1.15),
+              damageType: 'siege',
+              bonusVsBuilding: 12,
+              splashRadius: 2.35,
+              startPos: { x: a.x, y: a.y + 1.9, z: a.z },
+              targetPos: { x: target.x, y: target.y + 0.25, z: target.z },
+              targetId: null,
+              targetType: 'ground',
+              speed: 15.5,
+              arcHeight: 3.3,
+              sourceAnimalId: a.id,
+              knockbackForce: 6.4,
+            });
+            this.events.push({
+              type: 'yokai_oni_slam',
+              team: oppTeam,
+              pos: { x: a.x, y: a.y + 1.2, z: a.z },
+              entityId: a.id,
+              detail: 'throw',
+            });
+          } else if (a.kind === 'kappa' && distT > atkRange + 0.45 && distT <= 7.0 && a.attackCooldown <= 0) {
+            // ── KAPPA GAP-CLOSER SPIT: Sara Water Orb slows fleeing targets so Kappa catches & devours them! ──
+            a.rotation = Math.atan2(target.x - a.x, target.z - a.z);
+            a.animState = 'Attack';
+            a.attackCooldown = 1.75;
+            this.spawnProjectile({
+              kind: 'kappa_water_orb',
+              team: oppTeam,
+              damage: Math.round(dmg * 0.78),
+              damageType: 'spirit',
+              bonusVsBuilding: 0,
+              splashRadius: 0,
+              startPos: { x: a.x, y: a.y + 1.15, z: a.z },
+              targetPos: { x: target.x, y: target.y + 0.85, z: target.z },
+              targetId: target.id,
+              targetType: 'unit',
+              speed: 17.5,
+              arcHeight: 1.45,
+              sourceAnimalId: a.id,
+              effectSlow: 2.8,
+            });
+            this.events.push({
+              type: 'yokai_kappa_bite',
+              team: oppTeam,
+              pos: { x: a.x, y: a.y + 1.1, z: a.z },
+              entityId: a.id,
+              detail: 'spit',
+            });
+          } else if (distT > atkRange) {
+            const spd = a.kind === 'kitsune' ? 4.8 : a.kind === 'tengu' ? 4.6 : a.kind === 'kappa' ? 4.55 : 3.55;
             this.moveAnimalToward(a, target.x, target.z, spd, dt, 'Run');
           } else {
             a.vx = 0;
             a.vz = 0;
             a.rotation = lerpAngle(a.rotation, Math.atan2(target.x - a.x, target.z - a.z), Math.min(1, dt * 12));
             a.animState = 'Attack';
+
             if (a.attackCooldown <= 0) {
-              const dmg = a.attackDamage ?? 16;
-              if (a.kind === 'tengu' || a.kind === 'kitsune') {
-                a.attackCooldown = a.kind === 'tengu' ? 1.55 : 1.45;
-                this.spawnProjectile({
-                  kind: 'spirit_bolt',
-                  team: target.team === 0 ? 1 : 0,
-                  damage: dmg,
-                  damageType: 'spirit',
-                  bonusVsBuilding: 0,
-                  splashRadius: 0,
-                  startPos: { x: a.x, y: a.y + 1.35, z: a.z },
-                  targetPos: { x: target.x, y: target.y + 0.9, z: target.z },
-                  targetId: target.id,
-                  targetType: 'unit',
-                  speed: 22,
-                  arcHeight: 1.2,
-                });
-              } else {
-                a.attackCooldown = a.kind === 'oni' ? 1.85 : 1.25;
-                const oppTeam: TeamId = target.team === 0 ? 1 : 0;
-                this.applyDamageToUnit(target, dmg, 'melee', oppTeam);
-                if (a.kind === 'oni') {
-                  this.applyKnockback(target, a.x, a.z, 6.2);
-                  // Sweeping Kanabo splash slam damages adjacent enemies!
-                  for (let k = 0; k < this.units.length; k++) {
+              a.attackCounter = (a.attackCounter ?? 0) + 1;
+
+              if (a.kind === 'tengu') {
+                // ── DAI-TENGU: 3-Way Wind-Blade Crescent Fan OR Cyclone Tornado (every 3rd attack)! ──
+                const useCyclone = a.attackCounter % 3 === 0 && a.specialCooldown <= 0;
+                if (useCyclone) {
+                  a.specialCooldown = 4.8;
+                  a.attackCooldown = 1.75;
+                  this.spawnProjectile({
+                    kind: 'tengu_cyclone',
+                    team: oppTeam,
+                    damage: Math.round(dmg * 1.2),
+                    damageType: 'spirit',
+                    bonusVsBuilding: 0,
+                    splashRadius: 2.8,
+                    startPos: { x: a.x, y: a.y + 1.4, z: a.z },
+                    targetPos: { x: target.x, y: target.y + 0.35, z: target.z },
+                    targetId: null,
+                    targetType: 'ground',
+                    speed: 16.5,
+                    arcHeight: 0.45,
+                    sourceAnimalId: a.id,
+                    knockbackForce: 7.4,
+                  });
+                  this.events.push({
+                    type: 'yokai_tengu_gale',
+                    team: oppTeam,
+                    pos: { x: a.x, y: a.y + 1.35, z: a.z },
+                    entityId: a.id,
+                    detail: 'cyclone',
+                  });
+                } else {
+                  a.attackCooldown = 1.5;
+                  const baseAng = Math.atan2(target.z - a.z, target.x - a.x);
+                  const fanDist = Math.max(4.5, Math.min(10.5, distT + 1.4));
+                  const spreads = [0, -0.25, 0.25];
+                  for (let si = 0; si < spreads.length; si++) {
+                    const ang = baseAng + spreads[si]!;
+                    const isCenter = si === 0;
+                    const tx = isCenter ? target.x : a.x + Math.cos(ang) * fanDist;
+                    const tz = isCenter ? target.z : a.z + Math.sin(ang) * fanDist;
+                    const ty = isCenter ? target.y + 0.9 : this.map.sampleHeight(tx, tz) + 0.7;
+                    this.spawnProjectile({
+                      kind: 'tengu_wind_blade',
+                      team: oppTeam,
+                      damage: Math.round(dmg * (isCenter ? 0.85 : 0.62)),
+                      damageType: 'spirit',
+                      bonusVsBuilding: 0,
+                      splashRadius: isCenter ? 0.95 : 1.15,
+                      startPos: { x: a.x, y: a.y + 1.4, z: a.z },
+                      targetPos: { x: tx, y: ty, z: tz },
+                      targetId: isCenter ? target.id : null,
+                      targetType: isCenter ? 'unit' : 'ground',
+                      speed: 25.5,
+                      arcHeight: 0.28,
+                      sourceAnimalId: a.id,
+                      knockbackForce: 2.9,
+                    });
+                  }
+                  this.events.push({
+                    type: 'yokai_tengu_gale',
+                    team: oppTeam,
+                    pos: { x: a.x, y: a.y + 1.35, z: a.z },
+                    entityId: a.id,
+                    detail: 'blades',
+                  });
+                }
+              } else if (a.kind === 'kitsune') {
+                // ── KYUBI-NO-KITSUNE: Triple Curving Foxfire Volley (Spirit Burn) OR Cursed Ofuda Sphere! ──
+                const useCurseOrb = a.attackCounter % 3 === 0 && a.specialCooldown <= 0;
+                if (useCurseOrb) {
+                  a.specialCooldown = 5.2;
+                  a.attackCooldown = 1.65;
+                  this.spawnProjectile({
+                    kind: 'kitsune_curse_orb',
+                    team: oppTeam,
+                    damage: Math.round(dmg * 1.1),
+                    damageType: 'spirit',
+                    bonusVsBuilding: 0,
+                    splashRadius: 2.7,
+                    startPos: { x: a.x, y: a.y + 1.45, z: a.z },
+                    targetPos: { x: target.x, y: target.y + 0.65, z: target.z },
+                    targetId: target.id,
+                    targetType: 'unit',
+                    speed: 17.0,
+                    arcHeight: 2.1,
+                    sourceAnimalId: a.id,
+                    effectBurn: 4.0,
+                    effectSlow: 3.0,
+                  });
+                  this.events.push({
+                    type: 'yokai_kitsune_fire',
+                    team: oppTeam,
+                    pos: { x: a.x, y: a.y + 1.4, z: a.z },
+                    entityId: a.id,
+                    detail: 'curse',
+                  });
+                } else {
+                  a.attackCooldown = 1.45;
+                  // Pick up to 3 targets around primary target so foxfire orbs curve gracefully into the squad!
+                  const volleyTargets: UnitEntity[] = [target];
+                  for (let k = 0; k < this.units.length && volleyTargets.length < 3; k++) {
                     const other = this.units[k]!;
                     if (other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) continue;
-                    if (Math.hypot(other.x - target.x, other.z - target.z) <= 2.3) {
-                      this.applyDamageToUnit(other, Math.round(dmg * 0.45), 'melee', oppTeam);
-                      this.applyKnockback(other, a.x, a.z, 4.2);
+                    if (Math.hypot(other.x - target.x, other.z - target.z) <= 5.5) {
+                      volleyTargets.push(other);
+                    }
+                  }
+                  const curves = [0, -2.35, 2.35];
+                  for (let oi = 0; oi < 3; oi++) {
+                    const tUnit = volleyTargets[oi % volleyTargets.length]!;
+                    this.spawnProjectile({
+                      kind: 'kitsune_foxfire',
+                      team: oppTeam,
+                      damage: Math.round(dmg * 0.56),
+                      damageType: 'spirit',
+                      bonusVsBuilding: 0,
+                      splashRadius: 0,
+                      startPos: { x: a.x, y: a.y + 1.45 + (oi === 0 ? 0.2 : 0), z: a.z },
+                      targetPos: { x: tUnit.x, y: tUnit.y + 0.9, z: tUnit.z },
+                      targetId: tUnit.id,
+                      targetType: 'unit',
+                      speed: 19.5,
+                      arcHeight: 1.55 + (oi === 0 ? 0.45 : 0),
+                      curveOffset: curves[oi]!,
+                      sourceAnimalId: a.id,
+                      effectBurn: 3.2,
+                    });
+                  }
+                  this.events.push({
+                    type: 'yokai_kitsune_fire',
+                    team: oppTeam,
+                    pos: { x: a.x, y: a.y + 1.4, z: a.z },
+                    entityId: a.id,
+                    detail: 'volley',
+                  });
+                }
+              } else if (a.kind === 'kappa') {
+                // ── KAPPA MELEE: Latch & Devour (full stun + lifesteal) OR rapid double claw slash! ──
+                if (a.specialCooldown <= 0 && target.grappledByAnimalId == null) {
+                  a.grappleTargetId = target.id;
+                  a.grappleTimer = 3.5;
+                  a.grappleTickTimer = 0.25;
+                  target.grappledByAnimalId = a.id;
+                  target.stunTimer = Math.max(target.stunTimer ?? 0, 0.5);
+                  this.cancelPendingAttack(target);
+                  this.events.push({
+                    type: 'yokai_kappa_grab',
+                    team: oppTeam,
+                    pos: { x: target.x, y: target.y + 0.9, z: target.z },
+                    entityId: target.id,
+                    detail: 'grab',
+                  });
+                } else {
+                  a.attackCooldown = 1.1;
+                  this.applyDamageToUnit(target, dmg, 'melee', oppTeam);
+                  target.slowTimer = Math.max(target.slowTimer ?? 0, 1.4);
+                  this.events.push({
+                    type: 'melee_hit',
+                    team: oppTeam,
+                    pos: { x: target.x, y: target.y + 0.9, z: target.z },
+                    entityId: target.id,
+                    detail: 'kappa',
+                  });
+                }
+              } else {
+                // ── ONI MELEE: Sweeping Kanabo Slam + Every 3rd Hit Seismic Earthshaker Stun! ──
+                const isQuake = a.attackCounter % 3 === 0;
+                a.attackCooldown = isQuake ? 2.0 : 1.75;
+                const mainDmg = isQuake ? Math.round(dmg * 1.35) : dmg;
+                const splashRad = isQuake ? 3.35 : 2.4;
+                const splashMult = isQuake ? 0.65 : 0.45;
+                const kbForce = isQuake ? 7.6 : 6.0;
+
+                this.applyDamageToUnit(target, mainDmg, 'melee', oppTeam);
+                this.applyKnockback(target, a.x, a.z, kbForce);
+                if (isQuake) {
+                  target.stunTimer = Math.max(target.stunTimer ?? 0, 1.35);
+                }
+
+                for (let k = 0; k < this.units.length; k++) {
+                  const other = this.units[k]!;
+                  if (other.id === target.id || other.hp <= 0 || other.garrisonedInId !== null) continue;
+                  if (Math.hypot(other.x - target.x, other.z - target.z) <= splashRad) {
+                    this.applyDamageToUnit(other, Math.round(dmg * splashMult), 'melee', oppTeam);
+                    this.applyKnockback(other, a.x, a.z, kbForce * 0.72);
+                    if (isQuake) {
+                      other.stunTimer = Math.max(other.stunTimer ?? 0, 1.35);
                     }
                   }
                 }
                 this.events.push({
-                  type: 'melee_hit',
+                  type: isQuake ? 'yokai_oni_slam' : 'melee_hit',
                   team: oppTeam,
-                  pos: { x: target.x, y: target.y + 0.9, z: target.z },
+                  pos: { x: target.x, y: target.y + 0.85, z: target.z },
                   entityId: target.id,
-                  detail: a.kind,
+                  detail: isQuake ? 'quake' : 'oni',
                 });
               }
             }
@@ -3894,7 +4799,9 @@ export class GameSimulation implements SimCommandHost {
     animal.hitFlashTimer = 0.18;
 
     if (animal.isMythic && attacker && animal.hp > 0) {
-      animal.targetUnitId = attacker.id;
+      if (animal.grappleTargetId == null) {
+        animal.targetUnitId = attacker.id;
+      }
       if (animal.treasureId !== undefined) {
         for (const sibling of this.animals) {
           if (sibling.treasureId === animal.treasureId && !sibling.dead && sibling.targetUnitId === null) {
@@ -3927,7 +4834,19 @@ export class GameSimulation implements SimCommandHost {
       animal.animState = 'Death';
       animal.vx = 0;
       animal.vz = 0;
+      if (animal.grappleTargetId != null) {
+        const freed = this.units.find((u) => u.id === animal.grappleTargetId);
+        if (freed && freed.grappledByAnimalId === animal.id) {
+          freed.grappledByAnimalId = null;
+          freed.stunTimer = Math.min(freed.stunTimer ?? 0, 0.1);
+        }
+        animal.grappleTargetId = null;
+        animal.grappleTimer = 0;
+      }
       if (animal.isMythic) {
+        if (attacker) {
+          this.grantHeroXpNear(attacker.team, animal.x, animal.z, 95);
+        }
         this.events.push({
           type: 'unit_died',
           team: attacker ? attacker.team : 0,
@@ -4050,22 +4969,33 @@ export class GameSimulation implements SimCommandHost {
       const p = this.projectiles[i]!;
       if (p.hit) continue;
 
-      if (p.kind !== 'boulder' && p.targetType === 'unit' && p.targetId !== null) {
+      const isGroundAoE =
+        p.kind === 'boulder' ||
+        p.kind === 'oni_magma_rock' ||
+        p.kind === 'tengu_cyclone';
+      if (!isGroundAoE && p.targetType === 'unit' && p.targetId !== null) {
         const target = this.units.find((u) => u.id === p.targetId && u.hp > 0);
         if (target) {
           p.targetPos = { x: target.x, y: target.y + 0.9, z: target.z };
         }
       }
 
-      const totalDist = Math.max(
-        0.5,
-        Math.hypot(p.targetPos.x - p.startPos.x, p.targetPos.z - p.startPos.z)
-      );
+      const dx = p.targetPos.x - p.startPos.x;
+      const dz = p.targetPos.z - p.startPos.z;
+      const totalDist = Math.max(0.5, Math.hypot(dx, dz));
       p.progress = Math.min(1, p.progress + (p.speed * dt) / totalDist);
 
       const t = p.progress;
-      p.pos.x = p.startPos.x + (p.targetPos.x - p.startPos.x) * t;
-      p.pos.z = p.startPos.z + (p.targetPos.z - p.startPos.z) * t;
+      let px = p.startPos.x + dx * t;
+      let pz = p.startPos.z + dz * t;
+      if (p.curveOffset) {
+        // Lateral sweeping curve for Kitsunebi spiritual foxfire orbs
+        const lateral = Math.sin(t * Math.PI) * p.curveOffset;
+        px += (-dz / totalDist) * lateral;
+        pz += (dx / totalDist) * lateral;
+      }
+      p.pos.x = px;
+      p.pos.z = pz;
       const baseY = p.startPos.y + (p.targetPos.y - p.startPos.y) * t;
       p.pos.y = baseY + 4 * p.arcHeight * t * (1 - t);
 
@@ -4078,6 +5008,26 @@ export class GameSimulation implements SimCommandHost {
     this.projectiles = this.projectiles.filter((p) => !p.hit);
   }
 
+  private applyProjectileStatusEffects(p: ProjectileEntity, target: UnitEntity, scale = 1): void {
+    if (p.effectSlow && p.effectSlow > 0) {
+      target.slowTimer = Math.max(target.slowTimer ?? 0, p.effectSlow * scale);
+    }
+    if (p.effectBurn && p.effectBurn > 0) {
+      target.burnTimer = Math.max(target.burnTimer ?? 0, p.effectBurn * scale);
+      if (target.burnTickTimer === undefined || target.burnTickTimer <= 0) {
+        target.burnTickTimer = 0.6;
+      }
+    }
+    if (p.effectStun && p.effectStun > 0) {
+      target.stunTimer = Math.max(target.stunTimer ?? 0, p.effectStun * scale);
+    }
+    if (p.knockbackForce && p.knockbackForce > 0) {
+      const originX = p.splashRadius > 0 ? p.targetPos.x : p.startPos.x;
+      const originZ = p.splashRadius > 0 ? p.targetPos.z : p.startPos.z;
+      this.applyKnockback(target, originX, originZ, p.knockbackForce * scale);
+    }
+  }
+
   private resolveProjectileImpact(p: ProjectileEntity): void {
     this.events.push({
       type: 'projectile_hit',
@@ -4088,22 +5038,27 @@ export class GameSimulation implements SimCommandHost {
 
     if (p.splashRadius > 0) {
       const enemyTeam: TeamId = p.team === 0 ? 1 : 0;
+      const isNeutralYokai = p.sourceAnimalId !== undefined;
       for (const u of this.units) {
-        if (u.team !== enemyTeam || u.hp <= 0 || u.garrisonedInId !== null) continue;
+        if ((!isNeutralYokai && u.team !== enemyTeam) || u.hp <= 0 || u.garrisonedInId !== null) continue;
         const d = Math.hypot(u.x - p.targetPos.x, u.z - p.targetPos.z);
         if (d <= p.splashRadius + u.radius) {
-          const falloff = 1 - (d / (p.splashRadius + u.radius)) * 0.5;
+          const falloff = 1 - (d / (p.splashRadius + u.radius)) * 0.45;
           this.applyDamageToUnit(u, Math.round(p.damage * falloff), p.damageType, p.team);
           if (p.kind === 'boulder') {
             this.applyKnockback(u, p.targetPos.x, p.targetPos.z, 7.8 * falloff);
+          } else {
+            this.applyProjectileStatusEffects(p, u, falloff);
           }
         }
       }
-      for (const b of this.buildings) {
-        if (b.team !== enemyTeam || b.hp <= 0) continue;
-        const d = Math.hypot(b.x - p.targetPos.x, b.z - p.targetPos.z);
-        if (d <= p.splashRadius + b.radius) {
-          this.applyDamageToBuilding(b, p.damage + p.bonusVsBuilding, p.damageType, p.team);
+      if (!isNeutralYokai || p.bonusVsBuilding > 0) {
+        for (const b of this.buildings) {
+          if (b.team !== enemyTeam || b.hp <= 0) continue;
+          const d = Math.hypot(b.x - p.targetPos.x, b.z - p.targetPos.z);
+          if (d <= p.splashRadius + b.radius) {
+            this.applyDamageToBuilding(b, p.damage + p.bonusVsBuilding, p.damageType, p.team);
+          }
         }
       }
       return;
@@ -4115,6 +5070,8 @@ export class GameSimulation implements SimCommandHost {
         this.applyDamageToUnit(target, p.damage, p.damageType, p.team);
         if (p.kind === 'musket_ball') {
           this.applyKnockback(target, p.startPos.x, p.startPos.z, 3.8);
+        } else {
+          this.applyProjectileStatusEffects(p, target, 1);
         }
       }
     } else if (p.targetType === 'building' && p.targetId !== null) {
@@ -4174,8 +5131,12 @@ export class GameSimulation implements SimCommandHost {
     let bonus = 0;
     let mult = 1.0;
 
-    if (kind === 'cavalry') {
-      mult *= CIVS[player.civ].modifiers.cavalryHpMultiplier;
+    const civMods = CIVS[player.civ].modifiers;
+    if (kind === 'cavalry' || kind === 'takeda_akazonae') {
+      mult *= civMods.cavalryHpMultiplier;
+    }
+    if (kind === 'samurai' || kind === 'sohei' || kind === 'uesugi_yamabushi') {
+      mult *= civMods.samuraiMonkHpMultiplier;
     }
     for (const tid of player.researchedTechs) {
       const ef = TECHS[tid]?.effects;
@@ -4220,8 +5181,12 @@ export class GameSimulation implements SimCommandHost {
     let speed = UNITS[u.kind].moveSpeed;
     const player = this.players[u.team];
 
-    if (u.kind === 'cavalry') {
-      speed *= CIVS[player.civ].modifiers.cavalrySpeedMultiplier;
+    const civMods = CIVS[player.civ].modifiers;
+    if (u.kind === 'cavalry' || u.kind === 'takeda_akazonae') {
+      speed *= civMods.cavalrySpeedMultiplier;
+    }
+    if (UNITS[u.kind].armorClasses.includes('infantry')) {
+      speed *= civMods.infantrySpeedMultiplier;
     }
     for (const tid of player.researchedTechs) {
       const ef = TECHS[tid]?.effects;
@@ -4238,8 +5203,63 @@ export class GameSimulation implements SimCommandHost {
     if (u.buffTimer && u.buffTimer > 0) {
       speed *= 1.3;
     }
+    if (u.stealthTimer && u.stealthTimer > 0) {
+      speed *= 1.22;
+    }
+    if (u.slowTimer && u.slowTimer > 0) {
+      speed *= 0.55;
+    }
 
     return speed;
+  }
+
+  private updateLavaFissures(dt: number): void {
+    for (let i = this.lavaFissures.length - 1; i >= 0; i--) {
+      const f = this.lavaFissures[i]!;
+      f.life -= dt;
+      if (f.life <= 0) {
+        this.lavaFissures.splice(i, 1);
+        continue;
+      }
+      f.tickTimer -= dt;
+      if (f.tickTimer > 0) continue;
+      f.tickTimer = 0.35;
+
+      const abx = f.endX - f.startX;
+      const abz = f.endZ - f.startZ;
+      const abLenSq = Math.max(0.001, abx * abx + abz * abz);
+      const halfW = f.width * 0.5;
+      const tickDmg = Math.max(4, Math.round(f.dps * 0.35));
+
+      for (let j = 0; j < this.units.length; j++) {
+        const u = this.units[j]!;
+        if (u.team === f.team || u.hp <= 0 || u.garrisonedInId !== null) continue;
+        const apx = u.x - f.startX;
+        const apz = u.z - f.startZ;
+        const t = clamp((apx * abx + apz * abz) / abLenSq, 0, 1);
+        const cx = f.startX + abx * t;
+        const cz = f.startZ + abz * t;
+        const dist = Math.hypot(u.x - cx, u.z - cz);
+        if (dist <= halfW + u.radius) {
+          this.applyDamageToUnit(u, tickDmg, 'spirit', f.team, 0.24);
+          u.burnTimer = Math.max(u.burnTimer ?? 0, 4.0);
+        }
+      }
+      // Also scorch hostile mythic yokai caught in the lava crack!
+      for (let j = 0; j < this.animals.length; j++) {
+        const a = this.animals[j]!;
+        if (a.dead || a.isSacred || !a.isHostile) continue;
+        const apx = a.x - f.startX;
+        const apz = a.z - f.startZ;
+        const t = clamp((apx * abx + apz * abz) / abLenSq, 0, 1);
+        const cx = f.startX + abx * t;
+        const cz = f.startZ + abz * t;
+        if (Math.hypot(a.x - cx, a.z - cz) <= halfW + a.radius) {
+          const heroSrc = this.units.find((u) => u.id === f.sourceUnitId) ?? null;
+          this.applyDamageToAnimal(a, tickDmg, heroSrc);
+        }
+      }
+    }
   }
 
   private getEffectiveUnitRange(u: UnitEntity): number {
@@ -4289,6 +5309,10 @@ export class GameSimulation implements SimCommandHost {
 
     if (stats.armorClasses.includes('gunpowder')) {
       atk = Math.round(atk * CIVS[player.civ].modifiers.gunpowderAttackMultiplier);
+    }
+    if (stats.isAltarHero && attacker.heroLevel && attacker.heroLevel > 1) {
+      // Dota 2 Primary Fire Attribute damage scaling (+5 dmg per level!)
+      atk += (attacker.heroLevel - 1) * 5;
     }
 
     for (const tid of player.researchedTechs) {
@@ -4374,15 +5398,32 @@ export class GameSimulation implements SimCommandHost {
       }
     }
 
+    // Tokugawa Hatamoto protective aura: nearby allies take 20% reduced damage!
+    let hatamotoMitigation = 1.0;
+    const hatamotoRadSq = 6.0 * 6.0;
+    for (let hi = 0; hi < this.units.length; hi++) {
+      const h = this.units[hi]!;
+      if (h.team !== target.team || h.kind !== 'tokugawa_hatamoto' || h.hp <= 0 || h.garrisonedInId !== null) {
+        continue;
+      }
+      const dx = h.x - target.x;
+      const dz = h.z - target.z;
+      if (dx * dx + dz * dz <= hatamotoRadSq) {
+        hatamotoMitigation = 0.8;
+        break;
+      }
+    }
+
+    const heroArmorBonus = stats.isAltarHero && target.heroLevel ? Math.floor((target.heroLevel - 1) * 0.6) : 0;
     const armor =
       damageType === 'melee'
-        ? meleeArmor
+        ? meleeArmor + heroArmorBonus
         : damageType === 'pierce'
-          ? pierceArmor
+          ? pierceArmor + heroArmorBonus
           : damageType === 'gunpowder'
-            ? Math.floor(pierceArmor * 0.5)
+            ? Math.floor((pierceArmor + heroArmorBonus) * 0.5)
             : 0; // 'siege' & 'spirit' bypass physical armor
-    const finalDmg = Math.max(1, rawDamage - armor);
+    const finalDmg = Math.max(1, Math.round((rawDamage - armor) * hatamotoMitigation));
     target.hp = Math.max(0, target.hp - finalDmg);
     target.hitFlashTimer = Math.max(target.hitFlashTimer, flashDuration);
 
@@ -4400,9 +5441,24 @@ export class GameSimulation implements SimCommandHost {
       target.chargeTimer = 0;
       target.isCharged = false;
       target.selected = false;
+      if (stats.isAltarHero) {
+        targetPlayer.heroSavedKind = target.kind;
+        targetPlayer.heroSavedLevel = target.heroLevel ?? 1;
+        targetPlayer.heroSavedXp = target.heroXp ?? 0;
+      }
       targetPlayer.stats.unitsLost++;
       if (attackerTeam !== target.team) {
-        this.players[attackerTeam].stats.enemiesKilled++;
+        const atkPlayer = this.players[attackerTeam];
+        atkPlayer.stats.enemiesKilled++;
+        const atkMods = CIVS[atkPlayer.civ].modifiers;
+        if (atkMods.killGoldBounty > 0) {
+          atkPlayer.resources.gold += atkMods.killGoldBounty;
+        }
+        if (atkMods.killSpiritBonus > 0) {
+          atkPlayer.spirit = Math.min(atkPlayer.maxSpirit, atkPlayer.spirit + atkMods.killSpiritBonus);
+        }
+        const xpReward = stats.isAltarHero ? 120 : target.kind === 'daimyo' || target.kind === 'ozutsu' ? 75 : 35;
+        this.grantHeroXpNear(attackerTeam, target.x, target.z, xpReward);
       }
       this.events.push({
         type: 'unit_died',
@@ -4560,6 +5616,14 @@ export class GameSimulation implements SimCommandHost {
         stone: Math.round(base.stone * mods.ashigaruCostMultiplier),
       };
     }
+    if ((kind === 'shinobi' || kind === 'iga_jonin') && mods.shinobiCostMultiplier !== 1.0) {
+      return {
+        wood: base.wood,
+        food: base.food,
+        gold: Math.round(base.gold * mods.shinobiCostMultiplier),
+        stone: base.stone,
+      };
+    }
     return cloneResources(base);
   }
 
@@ -4568,8 +5632,13 @@ export class GameSimulation implements SimCommandHost {
     const player = this.players[team];
     const mods = CIVS[player.civ].modifiers;
     let wood = base.wood;
+    let stone = base.stone;
     if (kind === 'town_center') wood = Math.round(wood * mods.tcWoodCostMultiplier);
     if (kind === 'farm') wood = Math.round(wood * mods.farmCostMultiplier);
+    if ((kind === 'shrine' || kind === 'dojo') && mods.shrineDojoCostMultiplier !== 1.0) {
+      wood = Math.round(wood * mods.shrineDojoCostMultiplier);
+      stone = Math.round(stone * mods.shrineDojoCostMultiplier);
+    }
     let woodDiscount = 0;
     for (const tid of player.researchedTechs) {
       woodDiscount += TECHS[tid]?.effects.woodBuildingDiscount ?? 0;
@@ -4577,7 +5646,7 @@ export class GameSimulation implements SimCommandHost {
     if (woodDiscount > 0 && wood > 0) {
       wood = Math.max(10, Math.round(wood * (1 - Math.min(0.35, woodDiscount))));
     }
-    return { wood, food: base.food, gold: base.gold, stone: base.stone };
+    return { wood, food: base.food, gold: base.gold, stone };
   }
 
   private canAfford(have: Resources, cost: Resources): boolean {
@@ -4702,7 +5771,7 @@ export class GameSimulation implements SimCommandHost {
     let bestDist = Infinity;
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i]!;
-      if (u.team !== enemyTeam || u.hp <= 0 || u.garrisonedInId !== null) continue;
+      if (u.team !== enemyTeam || u.hp <= 0 || u.garrisonedInId !== null || (u.stealthTimer ?? 0) > 0) continue;
       const d = Math.hypot(u.x - x, u.z - z);
       if (d <= maxRange + u.radius && d >= minRange && d < bestDist) {
         bestDist = d;

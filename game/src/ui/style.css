@@ -77,7 +77,7 @@ body {
   );
 }
 
-/* Screen-Space Okami Washi Rice-Paper Fiber Grain Overlay */
+/* Subtle Silky Washi Paper Tone Overlay (Zero High-Frequency Grain/Shimmer) */
 #washi-overlay {
   display: block;
   position: fixed;
@@ -87,9 +87,9 @@ body {
   pointer-events: none;
   z-index: 5;
   mix-blend-mode: multiply;
-  opacity: 0.17;
+  opacity: 0.065;
   background-repeat: repeat;
-  background-size: 256px 256px;
+  background-size: 512px 512px;
 }
 
 /* Crisp Sumi-e Manga Splash-Page Viewport Frame */
@@ -2638,8 +2638,8 @@ body.is-menu-open #emakimono-decor {
 
 .civ-cards {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
   margin-bottom: 10px;
 }
 
@@ -3098,6 +3098,26 @@ body.is-menu-open #time-banner {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
+}
+
+.sel-unit-order {
+  font-size: 11px;
+  font-weight: 700;
+  color: #f3d28e;
+  margin-bottom: 3px;
+}
+
+.sel-unit-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: #e6dac2;
+  max-width: 520px;
+}
+
+.sel-unit-bonus {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: #f2be6b;
 }
 
 .sandbox-civ-pill,

@@ -6,6 +6,7 @@ import type {
   CivId,
   ResourceKind,
   TeamId,
+  UnitKind,
 } from './types';
 
 export interface AgeInfo {
@@ -96,6 +97,7 @@ export const BUILDING_MODEL_KEYS: Record<BuildingKind, BuildingModelKey> = {
   watch_tower: 'tower',
   wall: 'wall',
   castle: 'castle',
+  hero_altar: 'hero_altar',
 };
 
 const JAPANESE_BUILDING_MODELS: Record<BuildingKind, string> = {
@@ -114,6 +116,7 @@ const JAPANESE_BUILDING_MODELS: Record<BuildingKind, string> = {
   watch_tower: 'models/bldg_jp_tower.glb',
   wall: 'models/bldg_jp_wall.glb',
   castle: 'models/bldg_jp_castle.glb',
+  hero_altar: 'models/bldg_jp_hero_altar.glb',
 };
 
 export interface BrushPowerDef {
@@ -205,6 +208,22 @@ export interface CivModifiers {
   buildingHpByAge: [number, number, number, number];
   /** Passive Spirit generation multiplier */
   spiritGenMultiplier: number;
+  /** Infantry & shinobi move speed multiplier */
+  infantrySpeedMultiplier: number;
+  /** Shinobi & shadow unit gold cost multiplier */
+  shinobiCostMultiplier: number;
+  /** Bonus gold gained on every enemy unit kill */
+  killGoldBounty: number;
+  /** Bonus Spirit gained on every enemy unit kill */
+  killSpiritBonus: number;
+  /** Samurai & monk HP multiplier */
+  samuraiMonkHpMultiplier: number;
+  /** Passive HP/sec regeneration for samurai & monks */
+  samuraiMonkRegen: number;
+  /** Shrine & Dojo wood/stone build cost multiplier */
+  shrineDojoCostMultiplier: number;
+  /** Celestial Brush Spirit cost multiplier */
+  brushCostMultiplier: number;
 }
 
 export interface CivDefinition {
@@ -216,6 +235,7 @@ export interface CivDefinition {
   description: string;
   accentColor: string;
   bannerIcon: string;
+  uniqueUnit: UnitKind;
   bonuses: string[];
   uniqueStrength: string;
   modifiers: CivModifiers;
@@ -230,16 +250,17 @@ export const CIVS: Record<CivId, CivDefinition> = {
     kanji: '織田',
     subtitle: 'Пять лепестков · сталь, строй асигару и залпы тэппо',
     description:
-      'Смелые новаторы провинции Овари. Полагаются на дешёвые фаланги асигару с длинными копьями яри и сокрушительные залпы пороховых аркебуз тэппо.',
+      'Смелые новаторы провинции Овари. Полагаются на дешёвые фаланги асигару и залповых аркебузиров Ода с тактикой стрельбы в три шеренги.',
     accentColor: '#c93126',
     bannerIcon: 'icons/civ_oda.png',
+    uniqueUnit: 'oda_tanegashima',
     bonuses: [
+      'Уникальный юнит: Залповый стрелок Ода (двойной бронебойный залп тэппо с III эпохи)',
       'Асигару стоят на 20% дешевле и обучаются на 15% быстрее',
-      'Стрелки тэппо и расчёты одзуцу наносят +15% урона',
-      'Дальнобойность лучников юми увеличена на +1 с эпохи Камакура',
-      'Кузницы и додзё работают на 15% быстрее',
+      'Пороховые отряды (Тэппо, Одзуцу, Залповые стрелки) наносят +15% урона',
+      'Кузницы и додзё работают на 15% быстрее; лучники юми получают +1 к дальности',
     ],
-    uniqueStrength: 'Массовые фаланги асигару и смертоносный огонь тэппо',
+    uniqueStrength: 'Залповый стрелок Ода · Порох и фаланги',
     modifiers: {
       archerRangeKamakuraBonus: 1,
       archerRangeSengokuBonus: 0,
@@ -253,6 +274,14 @@ export const CIVS: Record<CivId, CivDefinition> = {
       forageGatherMultiplier: 1.0,
       buildingHpByAge: [1.0, 1.0, 1.0, 1.0],
       spiritGenMultiplier: 1.0,
+      infantrySpeedMultiplier: 1.0,
+      shinobiCostMultiplier: 1.0,
+      killGoldBounty: 0,
+      killSpiritBonus: 0,
+      samuraiMonkHpMultiplier: 1.0,
+      samuraiMonkRegen: 0,
+      shrineDojoCostMultiplier: 1.0,
+      brushCostMultiplier: 1.0,
     },
     buildingModels: { ...JAPANESE_BUILDING_MODELS },
   },
@@ -263,16 +292,17 @@ export const CIVS: Record<CivId, CivDefinition> = {
     kanji: '武田',
     subtitle: 'Фуринкадзан · красная конница горного ветра',
     description:
-      'Повелители горной провинции Каи. Знамениты стремительными атаками конных самураев и плодородными рисовыми террасами у подножия Фудзи.',
+      'Повелители горной провинции Каи. Сметают вражеские армии сокрушительной огненной конницей Акадзонаэ и процветают на рисовых террасах.',
     accentColor: '#d97724',
     bannerIcon: 'icons/civ_takeda.png',
+    uniqueUnit: 'takeda_akazonae',
     bonuses: [
-      'Конные самураи имеют +20% к здоровью и +10% к скорости',
-      'Рисовые поля (фермы) стоят на 25% меньше дерева',
-      'Охота на оленей и сбор ягод на 20% быстрее',
-      'Даймё Такэда восстанавливают дух клана в бою на 15% быстрее',
+      'Уникальный юнит: Алый Всадник Акадзонаэ (огненный разгон со взрывом и оглушением)',
+      'Вся конница имеет +20% к здоровью и +10% к скорости',
+      'Рисовые поля стоят на 25% меньше дерева; охота и ягоды +20% быстрее',
+      'Клан накапливает Дух Ками на 15% быстрее',
     ],
-    uniqueStrength: 'Сокрушительная кавалерия и богатая рисовая экономика',
+    uniqueStrength: 'Акадзонаэ · Огненная конница',
     modifiers: {
       archerRangeKamakuraBonus: 0,
       archerRangeSengokuBonus: 0,
@@ -286,6 +316,14 @@ export const CIVS: Record<CivId, CivDefinition> = {
       forageGatherMultiplier: 1.2,
       buildingHpByAge: [1.0, 1.0, 1.0, 1.0],
       spiritGenMultiplier: 1.15,
+      infantrySpeedMultiplier: 1.0,
+      shinobiCostMultiplier: 1.0,
+      killGoldBounty: 0,
+      killSpiritBonus: 0,
+      samuraiMonkHpMultiplier: 1.0,
+      samuraiMonkRegen: 0,
+      shrineDojoCostMultiplier: 1.0,
+      brushCostMultiplier: 1.0,
     },
     buildingModels: { ...JAPANESE_BUILDING_MODELS },
   },
@@ -294,18 +332,19 @@ export const CIVS: Record<CivId, CivDefinition> = {
     name: 'Клан Токугава',
     kanji: '徳川',
     nameEn: 'Clan Tokugawa',
-    subtitle: 'Три листа мальвы · несокрушимые замки и гармония ками',
+    subtitle: 'Три листа мальвы · несокрушимые замки и стражи сёгуна',
     description:
-      'Терпеливые стратеги и хранители сёгуната. Их каменные цитадели исигаки выдерживают любую осаду, а святилища даруют щедрый поток Небесного Духа.',
+      'Терпеливые стратеги и хранители сёгуната. Их каменные цитадели исигаки неприступны, а золотые стражи Хатамото прикрывают союзников броневой аурой.',
     accentColor: '#2458a8',
     bannerIcon: 'icons/civ_tokugawa.png',
+    uniqueUnit: 'tokugawa_hatamoto',
     bonuses: [
-      'Прочность зданий растёт с эпохами: +10% / +20% / +30% / +40%',
-      'Новые главные усадьбы стоят на 30% меньше дерева',
-      'Добыча камня быстрее на 20%, а дерева — на 10%',
-      'Святилища и главные усадьбы накапливают Дух на 25% быстрее',
+      'Уникальный юнит: Страж Хатамото (элитная тяжёлая броня + аура защиты союзников -20% урона)',
+      'Прочность всех зданий растёт с эпохами: +10% / +20% / +30% / +40%',
+      'Новые усадьбы стоят на 30% меньше дерева; камень +20%, дерево +10%',
+      'Святилища и усадьбы накапливают Дух Ками на 25% быстрее',
     ],
-    uniqueStrength: 'Неприступные замки и частые силы Небесной Кисти',
+    uniqueStrength: 'Страж Хатамото · Крепости и аура защиты',
     modifiers: {
       archerRangeKamakuraBonus: 0,
       archerRangeSengokuBonus: 1,
@@ -319,12 +358,110 @@ export const CIVS: Record<CivId, CivDefinition> = {
       forageGatherMultiplier: 1.0,
       buildingHpByAge: [1.1, 1.2, 1.3, 1.4],
       spiritGenMultiplier: 1.25,
+      infantrySpeedMultiplier: 1.0,
+      shinobiCostMultiplier: 1.0,
+      killGoldBounty: 0,
+      killSpiritBonus: 0,
+      samuraiMonkHpMultiplier: 1.0,
+      samuraiMonkRegen: 0,
+      shrineDojoCostMultiplier: 1.0,
+      brushCostMultiplier: 1.0,
+    },
+    buildingModels: { ...JAPANESE_BUILDING_MODELS },
+  },
+  iga: {
+    id: 'iga',
+    name: 'Клан Ига',
+    nameEn: 'Clan Iga',
+    kanji: '伊賀',
+    subtitle: 'Тени туманных гор · ниндзюцу, яды и молниеносные засады',
+    description:
+      'Тайная конфедерация синоби из гор Ига. Их воины стремительно обходят фланги, осыпают врагов отравленными кунаями и богатеют с каждого трофея.',
+    accentColor: '#5d348f',
+    bannerIcon: 'icons/civ_iga.png',
+    uniqueUnit: 'iga_jonin',
+    bonuses: [
+      'Уникальный юнит: Дзёнин Ига (тройной веер ядовитых кунаев: замедление + яд DoT)',
+      'Вся пехота и синоби двигаются на 12% быстрее; синоби стоят на 15% меньше золота',
+      'Добыча золота быстрее на 15%; каждое убийство врага приносит +8 Золота',
+      'Дымовой рывок синоби и дзёнинов перезаряжается на 35% быстрее',
+    ],
+    uniqueStrength: 'Дзёнин Ига · Ядовитые засады и скорость',
+    modifiers: {
+      archerRangeKamakuraBonus: 0,
+      archerRangeSengokuBonus: 0,
+      tcWoodCostMultiplier: 1.0,
+      gatherRates: { wood: 1.0, food: 1.0, gold: 1.15, stone: 1.0 },
+      ashigaruCostMultiplier: 1.0,
+      gunpowderAttackMultiplier: 1.0,
+      cavalryHpMultiplier: 1.0,
+      cavalrySpeedMultiplier: 1.0,
+      farmCostMultiplier: 1.0,
+      forageGatherMultiplier: 1.0,
+      buildingHpByAge: [1.0, 1.0, 1.0, 1.0],
+      spiritGenMultiplier: 1.05,
+      infantrySpeedMultiplier: 1.12,
+      shinobiCostMultiplier: 0.85,
+      killGoldBounty: 8,
+      killSpiritBonus: 0,
+      samuraiMonkHpMultiplier: 1.0,
+      samuraiMonkRegen: 0,
+      shrineDojoCostMultiplier: 1.0,
+      brushCostMultiplier: 1.0,
+    },
+    buildingModels: { ...JAPANESE_BUILDING_MODELS },
+  },
+  uesugi: {
+    id: 'uesugi',
+    name: 'Клан Уэсуги',
+    nameEn: 'Clan Uesugi',
+    kanji: '上杉',
+    subtitle: 'Дракон Этиго · воины Бисямонтэна и мистики ямабуси',
+    description:
+      'Благородные защитники веры из снежного Этиго. Их самураи и монахи регенерируют в бою, а оммёдзи Ямабуси сокрушают врагов духовными взрывами и лечат войско.',
+    accentColor: '#1f7a73',
+    bannerIcon: 'icons/civ_uesugi.png',
+    uniqueUnit: 'uesugi_yamabushi',
+    bonuses: [
+      'Уникальный юнит: Оммёдзи Ямабуси (дальнобойные духовные взрывы по площади + мощное исцеление)',
+      'Самураи, монахи и ямабуси получают +15% к здоровью и регенерацию +1.5 HP/с',
+      'Святилища и додзё стоят на 20% меньше; силы Небесной Кисти дешевле на 15%',
+      'Убийство вражеского воина восстанавливает +4 Духа Ками',
+    ],
+    uniqueStrength: 'Ямабуси · Магия духов, регенерация и Кисть',
+    modifiers: {
+      archerRangeKamakuraBonus: 0,
+      archerRangeSengokuBonus: 0,
+      tcWoodCostMultiplier: 1.0,
+      gatherRates: { wood: 1.05, food: 1.05, gold: 1.0, stone: 1.0 },
+      ashigaruCostMultiplier: 1.0,
+      gunpowderAttackMultiplier: 1.0,
+      cavalryHpMultiplier: 1.0,
+      cavalrySpeedMultiplier: 1.0,
+      farmCostMultiplier: 1.0,
+      forageGatherMultiplier: 1.0,
+      buildingHpByAge: [1.0, 1.0, 1.0, 1.0],
+      spiritGenMultiplier: 1.15,
+      infantrySpeedMultiplier: 1.0,
+      shinobiCostMultiplier: 1.0,
+      killGoldBounty: 0,
+      killSpiritBonus: 4,
+      samuraiMonkHpMultiplier: 1.15,
+      samuraiMonkRegen: 1.5,
+      shrineDojoCostMultiplier: 0.8,
+      brushCostMultiplier: 0.85,
     },
     buildingModels: { ...JAPANESE_BUILDING_MODELS },
   },
 };
 
-export const CIV_LIST: CivDefinition[] = [CIVS.oda, CIVS.takeda, CIVS.tokugawa];
+export const CIV_LIST: CivDefinition[] = [
+  CIVS.oda,
+  CIVS.takeda,
+  CIVS.tokugawa,
+  CIVS.iga,
+  CIVS.uesugi,
+];
 
 export function getBuildingModelPath(civ: CivId, kind: BuildingKind): string {
   return CIVS[civ].buildingModels[kind];

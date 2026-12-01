@@ -878,7 +878,21 @@ export class StrategicAI {
     const myDaimyo = military.filter((u) => u.kind === 'daimyo').length;
     const mySohei = military.filter((u) => u.kind === 'sohei').length;
 
-    // 1. Castle Elite Units: Daimyo Aura Commander + Ozutsu Siege against enemy fortifications
+    // 1. Castle & Clan Unique Elite Units: prioritize clan's signature unit from Era III!
+    const clanUnique = CIVS[player.civ].uniqueUnit;
+    const myUniqueCount = military.filter((u) => u.kind === clanUnique).length;
+    const uniqueHome =
+      UNITS[clanUnique].trainedAt === 'archery'
+        ? archery
+        : UNITS[clanUnique].trainedAt === 'stable'
+          ? stable
+          : UNITS[clanUnique].trainedAt === 'shrine'
+            ? shrine
+            : dojo;
+    if (player.age >= 3 && myUniqueCount < 4) {
+      if (uniqueHome && canQueueUnit(uniqueHome, clanUnique)) return;
+      if (castle && canQueueUnit(castle, clanUnique)) return;
+    }
     if (castle) {
       if (player.age >= 3 && myDaimyo < 1 && canQueueUnit(castle, 'daimyo')) return;
       if (player.age >= 4 && myOzutsu < (enemyHasFort ? 3 : 2) && canQueueUnit(castle, 'ozutsu')) return;

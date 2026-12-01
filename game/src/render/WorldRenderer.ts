@@ -124,6 +124,7 @@ interface UnitVisual {
   pendingAnimationDt: number;
   lastAttackSeq: number;
   isFlashing: boolean;
+  stealthApplied: boolean;
   meshMaterials: UnitMeshMaterialEntry[];
   props: Record<VillagerPropKey, THREE.Object3D[]>;
   hasVillagerProps: boolean;
@@ -327,6 +328,9 @@ const UNIT_ANIM_FALLBACKS: Record<UnitAnimState, UnitAnimState[]> = {
   Butcher: ['Butcher', 'Chop', 'Attack', 'Idle'],
   Build: ['Build', 'Chop', 'Attack', 'Idle'],
   Carry: ['Carry', 'Walk', 'Run', 'Idle'],
+  CastSlam: ['CastSlam', 'Attack', 'Idle'],
+  CastSummon: ['CastSummon', 'Attack2', 'Attack', 'Idle'],
+  CastDevour: ['CastDevour', 'Attack', 'Idle'],
   Death: ['Death'],
 };
 
@@ -500,12 +504,12 @@ function createTaperedBladeGeometry(opts: TaperedBladeOptions): THREE.BufferGeom
  * dark emerald base fading to bright spring tip.
  */
 function createGrassTuftGeometry(): THREE.BufferGeometry {
+  // 4 broader, expressive painterly brush-stroke blades (less subpixel shimmer, stronger sumi-e look!)
   const blades: Array<{ h: number; w: number; yaw: number; tilt: number; arch: number; rOff: number }> = [
-    { h: 0.38, w: 0.058, yaw: 0.18, tilt: 0.11, arch: 0.08, rOff: 0.03 },
-    { h: 0.56, w: 0.068, yaw: 1.44, tilt: 0.13, arch: 0.11, rOff: 0.02 },
-    { h: 0.72, w: 0.072, yaw: 2.71, tilt: 0.08, arch: 0.13, rOff: 0.01 },
-    { h: 0.45, w: 0.060, yaw: 3.96, tilt: 0.14, arch: 0.09, rOff: 0.03 },
-    { h: 0.64, w: 0.066, yaw: 5.22, tilt: 0.10, arch: 0.12, rOff: 0.02 },
+    { h: 0.42, w: 0.088, yaw: 0.25, tilt: 0.13, arch: 0.09, rOff: 0.03 },
+    { h: 0.62, w: 0.098, yaw: 1.82, tilt: 0.14, arch: 0.12, rOff: 0.02 },
+    { h: 0.54, w: 0.092, yaw: 3.45, tilt: 0.12, arch: 0.10, rOff: 0.02 },
+    { h: 0.70, w: 0.096, yaw: 5.05, tilt: 0.10, arch: 0.13, rOff: 0.01 },
   ];
   const parts = blades.map((b) =>
     createTaperedBladeGeometry({
@@ -516,9 +520,9 @@ function createGrassTuftGeometry(): THREE.BufferGeometry {
       arch: b.arch,
       radialOffset: b.rOff,
       segments: 4,
-      baseHex: 0x0c2414,
-      midHex: 0x4ca33d,
-      tipHex: 0xa4eb5e,
+      baseHex: 0x16381c,
+      midHex: 0x56a83c,
+      tipHex: 0xaee864,
     }),
   );
   const merged = mergeGeometries(parts)!;
@@ -1089,7 +1093,7 @@ export class WorldRenderer {
     this.assetManager.setMaxAnisotropy(
       Math.min(16, this.renderer.capabilities.getMaxAnisotropy()),
     );
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(
       canvas.clientWidth || window.innerWidth,
       canvas.clientHeight || window.innerHeight,
@@ -1241,7 +1245,7 @@ export class WorldRenderer {
   public setQuality(level: GraphicsQuality): void {
     this.quality = level;
     const dpr = window.devicePixelRatio || 1;
-    const maxDpr = level === 'high' ? 1.5 : level === 'medium' ? 1.25 : 1.0;
+    const maxDpr = level === 'high' ? 2.0 : level === 'medium' ? 1.5 : 1.0;
     this.renderer.setPixelRatio(Math.min(dpr, maxDpr));
     this.renderer.setSize(
       this.renderer.domElement.clientWidth || window.innerWidth,
@@ -1772,14 +1776,9 @@ export class WorldRenderer {
             vec3 creamGoldRay = srgbLin(vec3(1.000, 0.945, 0.800)); // #fff1cc
             vec3 rayCol = mix(creamGoldRay, vermilionRay, rayMask);
 
-            // Manga halftone screentone dots (網点) across the distant sunburst rays
-            vec2 stUv = vec2(gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y) * (0.70710678 / 6.0);
-            float dotDist = length(fract(stUv) - 0.5);
-            float dotRad = mix(0.12, 0.26, clamp(kDist / 1.35, 0.0, 1.0));
-            float halftone = 1.0 - smoothstep(dotRad - 0.07, dotRad + 0.07, dotDist);
+            // Soft painterly watercolor brush wash across the sunburst rays (no screen halftone shimmer)
             vec3 inkTone = srgbLin(vec3(0.08, 0.04, 0.06));
-            rayCol = mix(rayCol, inkTone, halftone * 0.14 * smoothstep(0.16, 0.80, kDist));
-            rayCol = mix(rayCol, inkTone, rayInkLine * 0.65);
+            rayCol = mix(rayCol, inkTone, rayInkLine * 0.56);
 
             // Side-horizon fan falls off smoothly with angular distance so it emanates naturally from the far map edge
             float angularFade = smoothstep(-0.15, 0.62, kCos);
@@ -2375,13 +2374,12 @@ export class WorldRenderer {
 
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
-        `// Crisp sumi-e dark base + ink tip/grazing outline on grass blades, lilies, reeds & pebbles
-        float fBaseInk = 1.0 - smoothstep( 0.0, 0.13, vFoliageLocalY );
+        `// Soft painterly watercolor grass strokes (delicate rooted shadow, zero harsh black shimmer!)
+        float fBaseInk = 1.0 - smoothstep( 0.0, 0.16, vFoliageLocalY );
         float fRim = 1.0 - clamp( abs( dot( normalize( normal ), normalize( vViewPosition ) ) ), 0.0, 1.0 );
-        float fEdgeInk = smoothstep( 0.64, 0.88, fRim );
-        float fTipInk = smoothstep( 0.56, 0.74, vFoliageLocalY ) * smoothstep( 0.42, 0.72, fRim );
-        float fInkMask = clamp( max( fBaseInk * 0.72, max( fEdgeInk * 0.76, fTipInk * 0.62 ) ), 0.0, 0.88 );
-        outgoingLight = mix( outgoingLight, vec3( 0.010, 0.008, 0.014 ), fInkMask );
+        float fEdgeInk = smoothstep( 0.72, 0.94, fRim );
+        float fInkMask = clamp( max( fBaseInk * 0.34, fEdgeInk * 0.18 ), 0.0, 0.42 );
+        outgoingLight = mix( outgoingLight, vec3( 0.032, 0.052, 0.036 ), fInkMask );
         #include <opaque_fragment>`,
       );
 
@@ -2392,22 +2390,19 @@ export class WorldRenderer {
         float exploredF = smoothstep( 0.15, 0.85, fogRawF );
         float visibleF = smoothstep( 1.15, 1.85, fogRawF );
         float lumaF = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) );
-        vec3 memoryF = mix( vec3( lumaF ) * vec3( 0.72, 0.68, 0.64 ), gl_FragColor.rgb * vec3( 0.62, 0.66, 0.78 ), 0.52 );
-        vec2 fScroll = vFoliageWorldPos.xz * 0.045;
+        vec3 memoryF = mix( vec3( lumaF ) * vec3( 0.74, 0.70, 0.65 ), gl_FragColor.rgb * vec3( 0.64, 0.68, 0.80 ), 0.52 );
+        vec2 fScroll = vFoliageWorldPos.xz * 0.042;
         float fWarp = fNoise( fScroll + vec2( 3.1, 7.4 ) );
-        float fCloudRaw = fNoise( fScroll * 1.8 + vec2( fWarp * 1.8, -fWarp * 1.4 ) );
-        float fCloud = smoothstep( 0.34, 0.74, fCloudRaw );
-        float fInkA = smoothstep( 0.35, 0.42, fCloudRaw ) * ( 1.0 - smoothstep( 0.43, 0.50, fCloudRaw ) );
-        float fInkB = smoothstep( 0.63, 0.68, fCloudRaw ) * ( 1.0 - smoothstep( 0.69, 0.75, fCloudRaw ) );
-        vec2 fStUv = vec2( gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y ) * ( 0.70710678 / 5.5 );
-        float fDot = 1.0 - smoothstep( 0.16, 0.26, length( fract( fStUv ) - 0.5 ) );
-        vec3 shroudF = mix( vec3( 0.855, 0.788, 0.655 ), vec3( 0.48, 0.41, 0.34 ), fCloud * 0.56 );
-        shroudF = mix( shroudF, vec3( 0.34, 0.28, 0.23 ), fDot * fCloud * 0.38 );
-        shroudF = mix( shroudF, vec3( 0.12, 0.095, 0.085 ), clamp( fInkA + fInkB * 0.75, 0.0, 1.0 ) * 0.72 );
+        float fCloudRaw = fNoise( fScroll * 1.7 + vec2( fWarp * 1.9, -fWarp * 1.5 ) );
+        float fCloud = smoothstep( 0.32, 0.76, fCloudRaw );
+        float fInkA = smoothstep( 0.35, 0.42, fCloudRaw ) * ( 1.0 - smoothstep( 0.43, 0.51, fCloudRaw ) );
+        float fInkB = smoothstep( 0.62, 0.68, fCloudRaw ) * ( 1.0 - smoothstep( 0.69, 0.76, fCloudRaw ) );
+        vec3 shroudF = mix( vec3( 0.865, 0.802, 0.675 ) * ( 1.0 + ( fWarp - 0.5 ) * 0.08 ), vec3( 0.50, 0.43, 0.36 ), fCloud * 0.54 );
+        shroudF = mix( shroudF, vec3( 0.16, 0.125, 0.110 ), clamp( fInkA + fInkB * 0.65, 0.0, 1.0 ) * 0.62 );
         gl_FragColor.rgb = mix( shroudF, mix( memoryF, gl_FragColor.rgb, visibleF ), exploredF );`,
       );
     };
-    mat.customProgramCacheKey = () => `okami-foliage-manga-v4-${windStrength.toFixed(2)}`;
+    mat.customProgramCacheKey = () => `okami-foliage-brush-v5-${windStrength.toFixed(2)}`;
     return mat;
   }
 
@@ -2441,11 +2436,11 @@ export class WorldRenderer {
       return false;
     };
 
-    // 1. ~3,200 Ōkami Tapered Calligraphic Grass Blade-Fans (5 curved pointed blades each)
+    // 1. ~2,200 Ōkami Tapered Painterly Grass Brush-Fans (cleaner meadow silhouette, zero distant shimmer)
     const grassGeo = createGrassTuftGeometry();
-    const grassMat = this.createFoliageMaterial(0.09, 58, 92);
+    const grassMat = this.createFoliageMaterial(0.085, 52, 82);
 
-    const grassTarget = 3200;
+    const grassTarget = 2200;
     const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, grassTarget);
     grassMesh.castShadow = false;
     grassMesh.receiveShadow = true;
@@ -3158,8 +3153,40 @@ export class WorldRenderer {
       }
 
       const fogState = this.sampleFogState(fog, u.x, u.z);
-      const isVisible = u.garrisonedInId === null && (u.team === 0 || fogState === 2);
+      const isStealthed = u.hp > 0 && (u.stealthTimer ?? 0) > 0;
+      const isEnemyHiddenByStealth = u.team !== 0 && isStealthed;
+      const isVisible = u.garrisonedInId === null && !isEnemyHiddenByStealth && (u.team === 0 || fogState === 2);
       vis.group.visible = isVisible;
+
+      // Apply ghostly semi-transparent shadow shader to player's own invisible Shinobi / Iga Jonin!
+      if (vis.stealthApplied !== isStealthed) {
+        vis.stealthApplied = isStealthed;
+        for (let m = 0; m < vis.meshMaterials.length; m++) {
+          const entry = vis.meshMaterials[m]!;
+          const mats = Array.isArray(entry.normalMaterial) ? entry.normalMaterial : [entry.normalMaterial];
+          const nextMats = mats.map((orig) => {
+            if (!orig.userData._stealthCloned) {
+              const clonedMat = orig.clone();
+              clonedMat.userData._stealthCloned = true;
+              return clonedMat;
+            }
+            return orig;
+          });
+          entry.normalMaterial = Array.isArray(entry.normalMaterial) ? nextMats : nextMats[0]!;
+          for (const mat of nextMats) {
+            mat.transparent = isStealthed;
+            mat.opacity = isStealthed ? 0.34 : 1.0;
+            mat.depthWrite = !isStealthed;
+            mat.needsUpdate = true;
+          }
+          if (!vis.isFlashing) {
+            entry.mesh.material = entry.normalMaterial;
+          }
+        }
+        for (const oe of vis.outlineEntries) {
+          oe.outline.visible = this.outlinesEnabled && !isStealthed;
+        }
+      }
 
       // Velocity-predicted target for silky 60-144 FPS gliding between 20 Hz ticks
       const targetX = u.x + u.vx * lead;
@@ -3283,7 +3310,19 @@ export class WorldRenderer {
 
       vis.modelRoot.position.y = 0;
       vis.modelRoot.rotation.z = 0;
-      if (alive && u.animState === 'Idle') {
+      const isGrappled = alive && u.grappledByAnimalId != null;
+      const isStunned = alive && (isGrappled || (u.stunTimer ?? 0) > 0);
+      if (isStunned) {
+        // Visibly shudder & recoil while stunned by Oni shockwave or trapped in Kappa's jaws!
+        vis.modelRoot.scale.setScalar(vis.baseScale);
+        vis.modelRoot.rotation.z = Math.sin(this.elapsedSeconds * 34 + u.id) * (isGrappled ? 0.16 : 0.11);
+        vis.modelRoot.rotation.x = isGrappled ? -0.22 : -0.12;
+        vis.dustTimer += dt;
+        if (vis.dustTimer >= 0.14) {
+          vis.dustTimer = 0;
+          this.vfx.spawnUnitStatusFx(isGrappled ? 'grapple' : 'stun', vis.x, vis.y, vis.z);
+        }
+      } else if (alive && u.animState === 'Idle') {
         const breathe = 1 + Math.sin(this.elapsedSeconds * 2.2 + u.idleVariant * 1.7 + u.id) * 0.015;
         vis.modelRoot.scale.set(vis.baseScale, vis.baseScale * breathe, vis.baseScale);
         const glance = Math.sin(this.elapsedSeconds * 0.65 + u.idleVariant * 2.9 + u.id * 0.5) * 0.07;
@@ -3292,10 +3331,24 @@ export class WorldRenderer {
         vis.modelRoot.scale.setScalar(vis.baseScale);
       }
 
-      // Hoof / wheel dust puffs for moving cavalry & ozutsu siege cannons
+      // Kitsunebi spirit-fire burn wisps & Kappa water slow droplets
+      if (alive && !isStunned && ((u.burnTimer ?? 0) > 0 || (u.slowTimer ?? 0) > 0)) {
+        vis.dustTimer += dt;
+        if (vis.dustTimer >= 0.18) {
+          vis.dustTimer = 0;
+          if ((u.burnTimer ?? 0) > 0) {
+            this.vfx.spawnUnitStatusFx('burn', vis.x, vis.y, vis.z);
+          }
+          if ((u.slowTimer ?? 0) > 0) {
+            this.vfx.spawnUnitStatusFx('slow', vis.x, vis.y, vis.z);
+          }
+        }
+      }
+
+      // Hoof / wheel dust puffs for moving cavalry & ozutsu siege cannons + Hero / Akazonae Fire Aura!
       if (
         alive &&
-        (u.kind === 'cavalry' || u.kind === 'ozutsu') &&
+        (u.kind === 'cavalry' || u.kind === 'takeda_akazonae' || u.kind === 'ozutsu') &&
         (u.animState === 'Walk' || u.animState === 'Run')
       ) {
         const dustCadence = u.isCharged === true ? 0.08 : 0.16;
@@ -3303,6 +3356,15 @@ export class WorldRenderer {
         if (vis.dustTimer >= dustCadence) {
           vis.dustTimer = 0;
           this.vfx.spawnDustPuff(vis.x, vis.y, vis.z, vis.rotation);
+          if (u.kind === 'takeda_akazonae' && u.isCharged) {
+            this.vfx.spawnHeroFireAura(vis.x, vis.y, vis.z, 0.75);
+          }
+        }
+      } else if (alive && u.kind === 'hero_onijutsu') {
+        vis.dustTimer += dt;
+        if (vis.dustTimer >= 0.14) {
+          vis.dustTimer = 0;
+          this.vfx.spawnHeroFireAura(vis.x, vis.y, vis.z, 1.0);
         }
       }
 
@@ -3415,12 +3477,32 @@ export class WorldRenderer {
 
   private createUnitVisual(u: UnitEntity, initialEra: Age = 1): UnitVisual {
     const stats = UNITS[u.kind];
-    const cloned = this.assetManager.cloneAnimatedModel(stats.modelPath, u.team);
+    const cloned = this.assetManager.cloneAnimatedModel(
+      stats.modelPath,
+      stats.isAltarHero || u.kind === 'terracotta_warrior' ? null : u.team,
+    );
     const group = new THREE.Group();
     const modelRoot = cloned.scene;
     modelRoot.scale.setScalar(stats.scale);
     modelRoot.rotation.y = u.rotation;
     group.add(modelRoot);
+
+    // Ancient baked-clay Terracotta Warrior material override (warm kiln terracotta + glowing golden ember seams!)
+    if (u.kind === 'terracotta_warrior') {
+      const terracottaMat = new THREE.MeshStandardMaterial({
+        color: 0xc26c42,
+        emissive: 0x6a2608,
+        emissiveIntensity: 0.42,
+        roughness: 0.86,
+        metalness: 0.08,
+      });
+      this.assetManager.applyOkamiMaterial(terracottaMat, { inkStrength: 0.95 });
+      modelRoot.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh || m.userData?.isMangaOutline) return;
+        m.material = terracottaMat;
+      });
+    }
 
     // Crew-pushed Siege Engine (Ozutsu / Trebuchet): attach wooden push-poles + 2 live animated Ashigaru crewmen!
     let siegeCrew: SiegeCrewMember[] | undefined;
@@ -3586,12 +3668,121 @@ export class WorldRenderer {
     selectionRing.raycast = NOOP_INDICATOR_RAYCAST;
     group.add(selectionRing);
 
+    // Distinctive 3D Clan Regalia for the 5 Exclusive Clan Units & Hero Fire Aura for Demon Onijutsu!
+    if (
+      u.kind === 'oda_tanegashima' ||
+      u.kind === 'takeda_akazonae' ||
+      u.kind === 'tokugawa_hatamoto' ||
+      u.kind === 'iga_jonin' ||
+      u.kind === 'uesugi_yamabushi' ||
+      u.kind === 'hero_onijutsu'
+    ) {
+      const regalia = new THREE.Group();
+      const goldMat = new THREE.MeshStandardMaterial({
+        color: 0xf4c430,
+        metalness: 0.78,
+        roughness: 0.28,
+        emissive: 0x5c3c06,
+      });
+      if (u.kind === 'oda_tanegashima' || u.kind === 'takeda_akazonae' || u.kind === 'tokugawa_hatamoto') {
+        const flagColor =
+          u.kind === 'oda_tanegashima' ? 0xc92a1e : u.kind === 'takeda_akazonae' ? 0xe03218 : 0xf4c430;
+        const flagMat = new THREE.MeshStandardMaterial({
+          color: flagColor,
+          roughness: 0.52,
+          side: THREE.DoubleSide,
+          emissive: u.kind === 'takeda_akazonae' ? 0x551206 : 0x1a1004,
+        });
+        const count = u.kind === 'tokugawa_hatamoto' ? 2 : 1;
+        const backZ = u.kind === 'takeda_akazonae' ? -0.55 : -0.32;
+        const baseY = u.kind === 'takeda_akazonae' ? 1.25 : 0.85;
+        for (let fi = 0; fi < count; fi++) {
+          const ox = count === 2 ? (fi === 0 ? -0.24 : 0.24) : 0;
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.55, 6), goldMat);
+          pole.position.set(ox, baseY + 0.75, backZ);
+          const cloth = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.85, 0.44), flagMat);
+          cloth.position.set(ox, baseY + 1.08, backZ - 0.24);
+          regalia.add(pole, cloth);
+        }
+        if (u.kind === 'tokugawa_hatamoto') {
+          // Golden protective aura ring beneath Hatamoto Guard!
+          const aura = new THREE.Mesh(
+            new THREE.RingGeometry(0.68, 0.82, 24),
+            new THREE.MeshBasicMaterial({
+              color: 0xffdf66,
+              transparent: true,
+              opacity: 0.52,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            }),
+          );
+          aura.rotation.x = -Math.PI / 2;
+          aura.position.y = 0.07;
+          aura.raycast = NOOP_INDICATOR_RAYCAST;
+          regalia.add(aura);
+        }
+      } else if (u.kind === 'iga_jonin') {
+        // Glowing jade-emerald venom aura ring around Iga Shadow Master
+        const jadeRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.54, 0.68, 20),
+          new THREE.MeshBasicMaterial({
+            color: 0x3cf0a8,
+            transparent: true,
+            opacity: 0.56,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        jadeRing.rotation.x = -Math.PI / 2;
+        jadeRing.position.y = 0.07;
+        jadeRing.raycast = NOOP_INDICATOR_RAYCAST;
+        regalia.add(jadeRing);
+      } else if (u.kind === 'uesugi_yamabushi') {
+        // Golden sacred spirit halo behind Yamabushi Mystic's shoulders
+        const halo = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.04, 6, 18), goldMat);
+        halo.position.set(0, 1.48, -0.26);
+        regalia.add(halo);
+      } else if (u.kind === 'hero_onijutsu') {
+        // Blazing crimson-gold Fire Hero Aura ring at Demon Onijutsu's feet!
+        const fireRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.68, 0.92, 28),
+          new THREE.MeshBasicMaterial({
+            color: 0xff5a18,
+            transparent: true,
+            opacity: 0.72,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        fireRing.rotation.x = -Math.PI / 2;
+        fireRing.position.y = 0.08;
+        fireRing.raycast = NOOP_INDICATOR_RAYCAST;
+        const innerRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.48, 0.58, 24),
+          new THREE.MeshBasicMaterial({
+            color: 0xffd24d,
+            transparent: true,
+            opacity: 0.68,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          }),
+        );
+        innerRing.rotation.x = -Math.PI / 2;
+        innerRing.position.y = 0.09;
+        innerRing.raycast = NOOP_INDICATOR_RAYCAST;
+        regalia.add(fireRing, innerRing);
+      }
+      modelRoot.add(regalia);
+    }
+
     const barHeight =
-      stats.kind === 'ozutsu'
-        ? 2.8
-        : stats.kind === 'daimyo' || stats.kind === 'cavalry'
-          ? 2.45
-          : 2.05;
+      stats.kind === 'hero_onijutsu'
+        ? 3.55
+        : stats.kind === 'ozutsu'
+          ? 2.8
+          : stats.kind === 'daimyo' || stats.kind === 'cavalry' || stats.kind === 'takeda_akazonae'
+            ? 2.45
+            : 2.05;
     const { hpBarGroup, hpFill, hpFillMat } = this.createHpBar(barHeight);
     group.add(hpBarGroup);
 
@@ -3629,6 +3820,7 @@ export class WorldRenderer {
       pendingAnimationDt: 0,
       lastAttackSeq: u.attackSeq,
       isFlashing: false,
+      stealthApplied: false,
       meshMaterials,
       props,
       hasVillagerProps,
@@ -3723,15 +3915,20 @@ export class WorldRenderer {
     if (!nextAction) return;
 
     const isAttackState = nextState === 'Attack' || nextState === 'Attack2';
+    const isCastState = nextState === 'CastSlam' || nextState === 'CastSummon' || nextState === 'CastDevour';
     const stats = UNITS[vis.kind];
     if (isAttackState) {
       const clipDur = Math.max(0.2, nextAction.getClip().duration);
       nextAction.timeScale = clamp(clipDur / Math.max(0.4, stats.attackRate), 0.7, 2.2);
+    } else if (isCastState) {
+      const clipDur = Math.max(0.4, nextAction.getClip().duration);
+      const targetDur = nextState === 'CastSummon' ? 0.95 : 0.84;
+      nextAction.timeScale = clamp(clipDur / targetDur, 0.85, 2.0);
     } else {
       nextAction.timeScale = 1.0;
     }
 
-    if (nextState === 'Death') {
+    if (nextState === 'Death' || isCastState) {
       nextAction.setLoop(THREE.LoopOnce, 1);
       nextAction.clampWhenFinished = true;
     } else {
@@ -3850,21 +4047,26 @@ export class WorldRenderer {
         vis.eraDecorGroup.visible = true;
         vis.modelRoot.position.y = vis.eraPlinthHeight;
 
-        // Rising temple incense & hearth smoke on Japanese settlements, forges & shrines
+        // Rising temple incense, hearth smoke & Hero Altar fire embers
         if (
           isVisible &&
           (b.kind === 'town_center' ||
             b.kind === 'house' ||
             b.kind === 'forge' ||
-            b.kind === 'shrine')
+            b.kind === 'shrine' ||
+            b.kind === 'hero_altar')
         ) {
           vis.smokeTimer += dt;
           if (vis.smokeTimer >= 0.44) {
             vis.smokeTimer = 0;
             this.cullSphere.set(this.tmpVec3.set(b.x, b.y + vis.modelHeight * 0.8, b.z), b.radius + 4);
             if (this.frustum.intersectsSphere(this.cullSphere)) {
-              const smokeH = vis.modelHeight * 0.92;
-              this.vfx.spawnChimneySmoke(b.x + 0.45, b.y + smokeH, b.z - 0.35);
+              if (b.kind === 'hero_altar') {
+                this.vfx.spawnHeroFireAura(b.x, b.y + 1.4, b.z, 1.35);
+              } else {
+                const smokeH = vis.modelHeight * 0.92;
+                this.vfx.spawnChimneySmoke(b.x + 0.45, b.y + smokeH, b.z - 0.35);
+              }
             }
           }
         }
@@ -4716,16 +4918,23 @@ export class WorldRenderer {
           vis.pendingAnimationDt += dt;
           // Update mythic yokai animations EVERY frame for ultra-fluid skeletal motion!
           if (vis.isMythic || distSq <= 64 * 64 || ((this.frameCounter + vis.id) & 1) === 0) {
-            vis.mixer.update(vis.pendingAnimationDt);
+            const animSpeedMult = a.kind === 'kappa' && a.grappleTargetId != null ? 1.7 : 1.0;
+            vis.mixer.update(vis.pendingAnimationDt * animSpeedMult);
             vis.pendingAnimationDt = 0;
           }
         }
 
         if (vis.isMythic) {
-          if (a.hitFlashTimer && a.hitFlashTimer > 0) {
+          if (a.kind === 'kappa' && a.grappleTargetId != null && !a.dead) {
+            // Fierce gnawing lunge-pitch while Kappa devours its stunned victim!
+            vis.modelRoot.rotation.x = 0.2 + Math.sin(this.elapsedSeconds * 18 + vis.id) * 0.14;
+            vis.modelRoot.scale.setScalar(1.06);
+          } else if (a.hitFlashTimer && a.hitFlashTimer > 0) {
             const punch = 1 + (a.hitFlashTimer / 0.18) * 0.1;
+            vis.modelRoot.rotation.x = 0;
             vis.modelRoot.scale.setScalar(punch);
           } else {
+            vis.modelRoot.rotation.x = 0;
             vis.modelRoot.scale.setScalar(1);
           }
 

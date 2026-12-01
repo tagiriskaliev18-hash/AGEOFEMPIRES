@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { BuildingEntity, ProjectileEntity, SimEvent, SimSnapshot } from '../data/types.ts';
+import type { BuildingEntity, LavaFissureEntity, ProjectileEntity, SimEvent, SimSnapshot } from '../data/types.ts';
 
 interface ParticleSlot {
   active: boolean;
@@ -85,7 +85,14 @@ type OnomatopoeiaKind =
   | 'charge'
   | 'clang'
   | 'poof'
-  | 'kiai';
+  | 'kiai'
+  | 'chomp'
+  | 'foxfire'
+  | 'quake'
+  | 'fissure'
+  | 'terracotta'
+  | 'devour'
+  | 'stealth';
 
 interface PaperCloudSlot {
   active: boolean;
@@ -667,11 +674,35 @@ export class VfxSystem {
     clang: 0,
     poof: 0,
     kiai: 0,
+    chomp: 0,
+    foxfire: 0,
+    quake: 0,
+    fissure: 0,
+    terracotta: 0,
+    devour: 0,
+    stealth: 0,
   };
 
   private readonly projectiles = new Map<number, ProjectileVisual>();
   private readonly seenProjectileIds = new Set<number>();
   private readonly projectileGroup = new THREE.Group();
+
+  private readonly lavaFissureVisuals = new Map<
+    number,
+    {
+      group: THREE.Group;
+      mesh: THREE.Mesh;
+      mat: THREE.ShaderMaterial;
+      emberTimer: number;
+      startX: number;
+      startZ: number;
+      endX: number;
+      endZ: number;
+      age: number;
+    }
+  >();
+  private readonly seenFissureIds = new Set<number>();
+  private readonly fissureGroup = new THREE.Group();
 
   private readonly dummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
@@ -701,6 +732,40 @@ export class VfxSystem {
   private readonly spiritCoreMat: THREE.MeshBasicMaterial;
   private readonly spiritHaloGeo: THREE.BufferGeometry;
   private readonly spiritHaloMat: THREE.MeshBasicMaterial;
+
+  // 6 Bespoke Yokai Mythic Projectile Geometries & Materials
+  private readonly oniRockCoreGeo: THREE.BufferGeometry;
+  private readonly oniRockCoreMat: THREE.MeshStandardMaterial;
+  private readonly oniRockLavaGeo: THREE.BufferGeometry;
+  private readonly oniRockLavaMat: THREE.MeshBasicMaterial;
+
+  private readonly tenguBladeEdgeGeo: THREE.BufferGeometry;
+  private readonly tenguBladeEdgeMat: THREE.MeshBasicMaterial;
+  private readonly tenguBladeInkGeo: THREE.BufferGeometry;
+  private readonly tenguBladeInkMat: THREE.MeshBasicMaterial;
+
+  private readonly tenguCycloneFunnelGeo: THREE.BufferGeometry;
+  private readonly tenguCycloneFunnelMat: THREE.MeshBasicMaterial;
+  private readonly tenguCycloneRingGeo: THREE.BufferGeometry;
+  private readonly tenguCycloneRingMat: THREE.MeshBasicMaterial;
+  private readonly tenguFeatherGeo: THREE.BufferGeometry;
+  private readonly tenguFeatherMat: THREE.MeshBasicMaterial;
+
+  private readonly kitsuneFlameCoreGeo: THREE.BufferGeometry;
+  private readonly kitsuneFlameCoreMat: THREE.MeshBasicMaterial;
+  private readonly kitsuneFlameOuterGeo: THREE.BufferGeometry;
+  private readonly kitsuneFlameOuterMat: THREE.MeshBasicMaterial;
+
+  private readonly kitsuneCurseCoreGeo: THREE.BufferGeometry;
+  private readonly kitsuneCurseCoreMat: THREE.MeshBasicMaterial;
+  private readonly kitsuneCurseHaloGeo: THREE.BufferGeometry;
+  private readonly kitsuneCurseHaloMat: THREE.MeshBasicMaterial;
+  private readonly kitsuneCurseOfudaGeo: THREE.BufferGeometry;
+
+  private readonly kappaWaterCoreGeo: THREE.BufferGeometry;
+  private readonly kappaWaterCoreMat: THREE.MeshStandardMaterial;
+  private readonly kappaWaterRingGeo: THREE.BufferGeometry;
+  private readonly kappaWaterRingMat: THREE.MeshBasicMaterial;
 
   constructor(
     getGroundHeight: (x: number, z: number) => number = () => 0,
@@ -786,6 +851,119 @@ export class VfxSystem {
       transparent: true,
       opacity: 0.52,
       blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    // 6. Oni Molten Magma Boulder (Obsidian crust + glowing crimson-orange lava fissure core)
+    this.oniRockCoreGeo = new THREE.DodecahedronGeometry(0.54, 1);
+    this.oniRockCoreMat = new THREE.MeshStandardMaterial({
+      color: 0x241d1d,
+      emissive: new THREE.Color(0xc92a14),
+      emissiveIntensity: 0.95,
+      roughness: 0.82,
+    });
+    this.oniRockLavaGeo = new THREE.OctahedronGeometry(0.62, 0);
+    this.oniRockLavaMat = new THREE.MeshBasicMaterial({
+      color: 0xff621a,
+      transparent: true,
+      opacity: 0.52,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    // 7. Dai-Tengu Sweeping Wind-Blade Crescent (wide turquoise razor arc + sumi-e ink edge)
+    this.tenguBladeEdgeGeo = buildCrescentSlashGeo(0.76, 0.34, Math.PI * 0.92);
+    this.tenguBladeEdgeGeo.rotateY(-Math.PI / 2);
+    this.tenguBladeEdgeMat = new THREE.MeshBasicMaterial({
+      color: 0x7afff0,
+      transparent: true,
+      opacity: 0.94,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.tenguBladeInkGeo = buildCrescentSlashGeo(0.84, 0.16, Math.PI * 0.96);
+    this.tenguBladeInkGeo.rotateY(-Math.PI / 2);
+    this.tenguBladeInkMat = new THREE.MeshBasicMaterial({
+      color: 0x102832,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    // 8. Dai-Tengu Cyclone Tornado (spinning jade funnel + swirling wind rings + crimson feathers)
+    this.tenguCycloneFunnelGeo = new THREE.CylinderGeometry(0.88, 0.24, 1.85, 10, 1, true);
+    this.tenguCycloneFunnelMat = new THREE.MeshBasicMaterial({
+      color: 0xa6fff4,
+      transparent: true,
+      opacity: 0.56,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.tenguCycloneRingGeo = new THREE.TorusGeometry(0.68, 0.06, 6, 16);
+    this.tenguCycloneRingGeo.rotateX(Math.PI / 2);
+    this.tenguCycloneRingMat = new THREE.MeshBasicMaterial({
+      color: 0x1e8f8a,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    this.tenguFeatherGeo = new THREE.PlaneGeometry(0.18, 0.46);
+    this.tenguFeatherMat = new THREE.MeshBasicMaterial({
+      color: 0xd92626,
+      side: THREE.DoubleSide,
+    });
+
+    // 9. Kyubi-no-Kitsune Foxfire Orb (teardrop spiritual azure-violet ghost flame Hitodama)
+    const flameHead = new THREE.SphereGeometry(0.22, 8, 6);
+    const flameTail = new THREE.ConeGeometry(0.21, 0.68, 7);
+    flameTail.rotateX(-Math.PI / 2);
+    flameTail.translate(0, 0, -0.34);
+    this.kitsuneFlameCoreGeo = mergeGeometries([
+      bakeVertexColor(flameHead, 0xd4f6ff),
+      bakeVertexColor(flameTail, 0x80d8ff),
+    ])!;
+    this.kitsuneFlameCoreMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+    });
+    this.kitsuneFlameOuterGeo = new THREE.SphereGeometry(0.36, 8, 6);
+    this.kitsuneFlameOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xb04cff,
+      transparent: true,
+      opacity: 0.52,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    // 10. Kyubi-no-Kitsune Cursed Ofuda Sphere (violet-gold spirit orb orbited by sacred paper seals)
+    this.kitsuneCurseCoreGeo = new THREE.SphereGeometry(0.38, 10, 8);
+    this.kitsuneCurseCoreMat = new THREE.MeshBasicMaterial({ color: 0xffd26e });
+    this.kitsuneCurseHaloGeo = new THREE.SphereGeometry(0.62, 10, 8);
+    this.kitsuneCurseHaloMat = new THREE.MeshBasicMaterial({
+      color: 0x9933ff,
+      transparent: true,
+      opacity: 0.48,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.kitsuneCurseOfudaGeo = new THREE.PlaneGeometry(0.22, 0.48);
+
+    // 11. Kappa Sara Water Orb (glossy jade-turquoise river water sphere + orbiting foam ring)
+    this.kappaWaterCoreGeo = new THREE.SphereGeometry(0.30, 10, 8);
+    this.kappaWaterCoreMat = new THREE.MeshStandardMaterial({
+      color: 0x1fc7a8,
+      emissive: new THREE.Color(0x0f7872),
+      emissiveIntensity: 0.75,
+      roughness: 0.16,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.88,
+    });
+    this.kappaWaterRingGeo = new THREE.TorusGeometry(0.42, 0.055, 6, 16);
+    this.kappaWaterRingMat = new THREE.MeshBasicMaterial({
+      color: 0xc2fff6,
+      transparent: true,
+      opacity: 0.82,
       depthWrite: false,
     });
 
@@ -1170,6 +1348,13 @@ export class VfxSystem {
       clang: createOnomatopoeiaTexture('カキン!!', '#ffffff', '#ffd24a', 'rgba(255, 248, 224, 0.95)', '#0e0b10'),
       poof: createOnomatopoeiaTexture('シュッ!!', '#e8f4ff', '#4a6499', 'rgba(252, 245, 228, 0.96)', '#121828'),
       kiai: createOnomatopoeiaTexture('気合!!', '#fff4b0', '#e07b16', 'rgba(255, 98, 48, 0.95)', '#0e0b10'),
+      chomp: createOnomatopoeiaTexture('ガブッ!!', '#6effd8', '#149e78', 'rgba(235, 255, 248, 0.96)', '#0c241d'),
+      foxfire: createOnomatopoeiaTexture('妖火!!', '#d2a8ff', '#6a1ee0', 'rgba(255, 244, 226, 0.95)', '#1e0a36'),
+      quake: createOnomatopoeiaTexture('轟!!', '#ff8c42', '#b81414', 'rgba(255, 232, 184, 0.96)', '#0e0b10'),
+      fissure: createOnomatopoeiaTexture('裂焔!!', '#ffdf4d', '#e01616', 'rgba(255, 198, 92, 0.96)', '#12080a'),
+      terracotta: createOnomatopoeiaTexture('陶軍!!', '#ffe28a', '#b85c24', 'rgba(248, 224, 178, 0.96)', '#1a0f08'),
+      devour: createOnomatopoeiaTexture('喰!!', '#ff4d6d', '#9e0b22', 'rgba(255, 214, 186, 0.96)', '#12060a'),
+      stealth: createOnomatopoeiaTexture('隠!!', '#b8d4ff', '#5832b8', 'rgba(224, 232, 255, 0.95)', '#0e0a22'),
     };
     for (let i = 0; i < MAX_ONOMATOPOEIA; i++) {
       const mat = new THREE.SpriteMaterial({
@@ -1196,6 +1381,7 @@ export class VfxSystem {
     }
 
     this.group.add(this.projectileGroup);
+    this.group.add(this.fissureGroup);
   }
 
   public setGroundHeightSampler(fn: (x: number, z: number) => number): void {
@@ -1266,6 +1452,104 @@ export class VfxSystem {
     );
   }
 
+  public spawnHeroFireAura(x: number, y: number, z: number, scale = 1.0): void {
+    for (let i = 0; i < 3; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = (0.35 + Math.random() * 0.65) * scale;
+      this.spawnParticle(
+        x + Math.cos(a) * r,
+        y + 0.25 + Math.random() * 0.9 * scale,
+        z + Math.sin(a) * r,
+        (Math.random() - 0.5) * 0.6,
+        1.55 + Math.random() * 1.15,
+        (Math.random() - 0.5) * 0.6,
+        0.55 + Math.random() * 0.35,
+        0.22 * scale,
+        0.02,
+        -0.35,
+        0.9,
+        i === 0 ? 0xff4214 : i === 1 ? 0xff9d24 : 0xffe46b,
+      );
+    }
+  }
+
+  public spawnUnitStatusFx(kind: 'grapple' | 'stun' | 'burn' | 'slow', x: number, y: number, z: number): void {
+    if (kind === 'grapple') {
+      // Swirling jade river-water capture splash around Kappa's stunned prey
+      for (let i = 0; i < 3; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.spawnParticle(
+          x + Math.cos(a) * 0.55,
+          y + 0.35 + Math.random() * 0.75,
+          z + Math.sin(a) * 0.55,
+          Math.cos(a) * 1.4,
+          1.1 + Math.random() * 0.9,
+          Math.sin(a) * 1.4,
+          0.38,
+          0.16,
+          0.02,
+          2.2,
+          0.8,
+          i === 0 ? 0x26e6b8 : 0xb5fff4,
+        );
+      }
+      if (Math.random() < 0.35) {
+        this.spawnRing(x, y + 0.14, z, 0x28e6b8, 0.55, 1.35, 0.34, false);
+      }
+    } else if (kind === 'stun') {
+      // Bright orbiting golden-white stun sparks above head
+      const a = Math.random() * Math.PI * 2;
+      this.spawnParticle(
+        x + Math.cos(a) * 0.42,
+        y + 1.85 + Math.random() * 0.25,
+        z + Math.sin(a) * 0.42,
+        -Math.sin(a) * 1.2,
+        0.35,
+        Math.cos(a) * 1.2,
+        0.32,
+        0.14,
+        0.02,
+        0,
+        0.6,
+        Math.random() > 0.35 ? 0xffe45e : 0xffffff,
+      );
+    } else if (kind === 'burn') {
+      // Rising violet-cyan Kitsunebi spiritual fire wisps
+      for (let i = 0; i < 2; i++) {
+        this.spawnParticle(
+          x + (Math.random() - 0.5) * 0.6,
+          y + 0.4 + Math.random() * 0.7,
+          z + (Math.random() - 0.5) * 0.6,
+          (Math.random() - 0.5) * 0.5,
+          1.35 + Math.random() * 0.7,
+          (Math.random() - 0.5) * 0.5,
+          0.42,
+          0.18,
+          0.02,
+          -0.2,
+          0.8,
+          Math.random() > 0.45 ? 0xb452ff : 0x5eeeff,
+        );
+      }
+    } else {
+      // Cool aqua water mist droplets trailing slowed feet
+      this.spawnParticle(
+        x + (Math.random() - 0.5) * 0.55,
+        y + 0.18 + Math.random() * 0.25,
+        z + (Math.random() - 0.5) * 0.55,
+        (Math.random() - 0.5) * 0.6,
+        0.45,
+        (Math.random() - 0.5) * 0.6,
+        0.36,
+        0.14,
+        0.03,
+        1.2,
+        0.7,
+        0x5ceee0,
+      );
+    }
+  }
+
   public handleSimEvents(
     events: SimEvent[],
     _snapshot?: SimSnapshot | null,
@@ -1288,9 +1572,17 @@ export class VfxSystem {
     this.onomatopoeiaCooldowns.clang = Math.max(0, this.onomatopoeiaCooldowns.clang - clampedDt);
     this.onomatopoeiaCooldowns.poof = Math.max(0, this.onomatopoeiaCooldowns.poof - clampedDt);
     this.onomatopoeiaCooldowns.kiai = Math.max(0, this.onomatopoeiaCooldowns.kiai - clampedDt);
+    this.onomatopoeiaCooldowns.chomp = Math.max(0, this.onomatopoeiaCooldowns.chomp - clampedDt);
+    this.onomatopoeiaCooldowns.foxfire = Math.max(0, this.onomatopoeiaCooldowns.foxfire - clampedDt);
+    this.onomatopoeiaCooldowns.quake = Math.max(0, this.onomatopoeiaCooldowns.quake - clampedDt);
+    this.onomatopoeiaCooldowns.fissure = Math.max(0, this.onomatopoeiaCooldowns.fissure - clampedDt);
+    this.onomatopoeiaCooldowns.terracotta = Math.max(0, this.onomatopoeiaCooldowns.terracotta - clampedDt);
+    this.onomatopoeiaCooldowns.devour = Math.max(0, this.onomatopoeiaCooldowns.devour - clampedDt);
+    this.onomatopoeiaCooldowns.stealth = Math.max(0, this.onomatopoeiaCooldowns.stealth - clampedDt);
 
     if (snapshot) {
       this.syncProjectiles(clampedDt, snapshot.projectiles, isPosVisible);
+      this.syncLavaFissures(clampedDt, snapshot.lavaFissures ?? [], isPosVisible);
       this.processEvents(snapshot.events, isPosVisible);
       this.emitBuildingFires(clampedDt, snapshot.buildings, isPosVisible);
     }
@@ -1394,10 +1686,136 @@ export class VfxSystem {
         continue;
       }
 
-      // Orient linear/arcing projectiles along trajectory tangent
-      const dx = p.targetPos.x - p.startPos.x;
+      if (p.kind === 'oni_magma_rock') {
+        vis.root.rotation.x += dt * 6.5;
+        vis.root.rotation.z += dt * 4.8;
+        if (visible) {
+          vis.trailTimer += dt;
+          while (vis.trailTimer >= 0.025) {
+            vis.trailTimer -= 0.025;
+            this.spawnParticle(
+              p.pos.x + (Math.random() - 0.5) * 0.35,
+              p.pos.y + (Math.random() - 0.5) * 0.35,
+              p.pos.z + (Math.random() - 0.5) * 0.35,
+              (Math.random() - 0.5) * 1.1,
+              0.7 + Math.random() * 0.8,
+              (Math.random() - 0.5) * 1.1,
+              0.52,
+              0.38,
+              0.04,
+              -0.3,
+              1.1,
+              Math.random() > 0.35 ? 0xff471a : 0xffb833,
+            );
+            this.spawnParticle(
+              p.pos.x,
+              p.pos.y,
+              p.pos.z,
+              (Math.random() - 0.5) * 0.7,
+              1.0 + Math.random() * 0.6,
+              (Math.random() - 0.5) * 0.7,
+              0.78,
+              0.44,
+              0.88,
+              -0.25,
+              1.6,
+              0x1e181b,
+            );
+          }
+        }
+        continue;
+      }
+
+      if (p.kind === 'tengu_cyclone') {
+        vis.root.rotation.y += dt * 16.5;
+        const pulse = 0.94 + Math.sin(p.progress * 26 + p.id) * 0.08;
+        vis.root.scale.set(pulse, 1.0, pulse);
+        if (visible) {
+          vis.trailTimer += dt;
+          while (vis.trailTimer >= 0.024) {
+            vis.trailTimer -= 0.024;
+            const ang = Math.random() * Math.PI * 2;
+            this.spawnParticle(
+              p.pos.x + Math.cos(ang) * 0.55,
+              p.pos.y + (Math.random() - 0.3) * 0.85,
+              p.pos.z + Math.sin(ang) * 0.55,
+              -Math.sin(ang) * 2.8,
+              1.2 + Math.random() * 0.8,
+              Math.cos(ang) * 2.8,
+              0.44,
+              0.22,
+              0.03,
+              -0.1,
+              0.8,
+              Math.random() > 0.25 ? 0x7afff0 : 0xd92626,
+            );
+          }
+        }
+        continue;
+      }
+
+      if (p.kind === 'kitsune_curse_orb') {
+        vis.root.rotation.y += dt * 7.8;
+        vis.root.rotation.x += dt * 2.2;
+        if (visible) {
+          vis.trailTimer += dt;
+          while (vis.trailTimer >= 0.028) {
+            vis.trailTimer -= 0.028;
+            this.spawnParticle(
+              p.pos.x + (Math.random() - 0.5) * 0.45,
+              p.pos.y + (Math.random() - 0.5) * 0.45,
+              p.pos.z + (Math.random() - 0.5) * 0.45,
+              (Math.random() - 0.5) * 0.9,
+              0.6 + Math.random() * 0.6,
+              (Math.random() - 0.5) * 0.9,
+              0.48,
+              0.24,
+              0.03,
+              -0.15,
+              1.1,
+              Math.random() > 0.4 ? 0xb44dff : 0xffdf70,
+            );
+          }
+        }
+        continue;
+      }
+
+      if (p.kind === 'kappa_water_orb') {
+        vis.root.rotation.x += dt * 9.5;
+        vis.root.rotation.y += dt * 11.0;
+        if (visible) {
+          vis.trailTimer += dt;
+          while (vis.trailTimer >= 0.028) {
+            vis.trailTimer -= 0.028;
+            this.spawnParticle(
+              p.pos.x + (Math.random() - 0.5) * 0.28,
+              p.pos.y + (Math.random() - 0.5) * 0.28,
+              p.pos.z + (Math.random() - 0.5) * 0.28,
+              (Math.random() - 0.5) * 1.1,
+              0.35 + Math.random() * 0.45,
+              (Math.random() - 0.5) * 1.1,
+              0.38,
+              0.18,
+              0.02,
+              2.6,
+              0.7,
+              Math.random() > 0.4 ? 0x2ae8c2 : 0xc8fff7,
+            );
+          }
+        }
+        continue;
+      }
+
+      // Orient linear/arcing/curving projectiles along trajectory tangent
+      let dx = p.targetPos.x - p.startPos.x;
       const dy = p.targetPos.y - p.startPos.y + 4 * p.arcHeight * (1 - 2 * p.progress);
-      const dz = p.targetPos.z - p.startPos.z;
+      let dz = p.targetPos.z - p.startPos.z;
+      if (p.curveOffset) {
+        const horizLen = Math.max(0.5, Math.hypot(dx, dz));
+        const dLat = Math.cos(p.progress * Math.PI) * Math.PI * p.curveOffset;
+        dx += (-dz / horizLen) * dLat;
+        dz += (dx / horizLen) * dLat;
+      }
       this.tmpVecA.set(dx, dy, dz);
       if (this.tmpVecA.lengthSq() > 1e-5) {
         this.tmpVecB.set(p.pos.x + this.tmpVecA.x, p.pos.y + this.tmpVecA.y, p.pos.z + this.tmpVecA.z);
@@ -1407,7 +1825,43 @@ export class VfxSystem {
       if (!visible) continue;
 
       vis.trailTimer += dt;
-      if (p.kind === 'musket_ball') {
+      if (p.kind === 'tengu_wind_blade') {
+        if (vis.trailTimer >= 0.02) {
+          vis.trailTimer = 0;
+          this.spawnParticle(
+            p.pos.x + (Math.random() - 0.5) * 0.55,
+            p.pos.y + (Math.random() - 0.5) * 0.16,
+            p.pos.z + (Math.random() - 0.5) * 0.55,
+            (Math.random() - 0.5) * 0.9,
+            0.25 + Math.random() * 0.35,
+            (Math.random() - 0.5) * 0.9,
+            0.3,
+            0.18,
+            0.02,
+            -0.05,
+            1.4,
+            Math.random() > 0.3 ? 0x7afff0 : 0xffffff,
+          );
+        }
+      } else if (p.kind === 'kitsune_foxfire') {
+        if (vis.trailTimer >= 0.02) {
+          vis.trailTimer = 0;
+          this.spawnParticle(
+            p.pos.x + (Math.random() - 0.5) * 0.22,
+            p.pos.y + (Math.random() - 0.5) * 0.22,
+            p.pos.z + (Math.random() - 0.5) * 0.22,
+            (Math.random() - 0.5) * 0.55,
+            0.55 + Math.random() * 0.45,
+            (Math.random() - 0.5) * 0.55,
+            0.42,
+            0.22,
+            0.02,
+            -0.18,
+            1.1,
+            Math.random() > 0.45 ? 0x62f0ff : 0xc15cff,
+          );
+        }
+      } else if (p.kind === 'musket_ball') {
         if (vis.trailTimer >= 0.018) {
           vis.trailTimer = 0;
           this.spawnParticle(
@@ -1527,6 +1981,92 @@ export class VfxSystem {
         const mesh = new THREE.Mesh(this.musketGeo, this.musketMat);
         mesh.castShadow = false;
         root = mesh;
+        break;
+      }
+      case 'oni_magma_rock': {
+        const g = new THREE.Group();
+        const rock = new THREE.Mesh(this.oniRockCoreGeo, this.oniRockCoreMat);
+        const lava = new THREE.Mesh(this.oniRockLavaGeo, this.oniRockLavaMat);
+        rock.castShadow = false;
+        lava.castShadow = false;
+        g.add(rock, lava);
+        root = g;
+        break;
+      }
+      case 'tengu_wind_blade': {
+        const g = new THREE.Group();
+        const edge = new THREE.Mesh(this.tenguBladeEdgeGeo, this.tenguBladeEdgeMat);
+        const ink = new THREE.Mesh(this.tenguBladeInkGeo, this.tenguBladeInkMat);
+        ink.position.y = -0.02;
+        edge.castShadow = false;
+        ink.castShadow = false;
+        g.add(ink, edge);
+        root = g;
+        break;
+      }
+      case 'tengu_cyclone': {
+        const g = new THREE.Group();
+        const funnel = new THREE.Mesh(this.tenguCycloneFunnelGeo, this.tenguCycloneFunnelMat);
+        funnel.position.y = 0.65;
+        funnel.castShadow = false;
+        g.add(funnel);
+        for (let ri = 0; ri < 2; ri++) {
+          const ring = new THREE.Mesh(this.tenguCycloneRingGeo, this.tenguCycloneRingMat);
+          ring.position.y = 0.35 + ri * 0.65;
+          ring.scale.setScalar(0.72 + ri * 0.36);
+          ring.rotation.z = ri === 0 ? 0.16 : -0.18;
+          ring.castShadow = false;
+          g.add(ring);
+        }
+        for (let fi = 0; fi < 3; fi++) {
+          const ang = (fi / 3) * Math.PI * 2;
+          const feather = new THREE.Mesh(this.tenguFeatherGeo, this.tenguFeatherMat);
+          feather.position.set(Math.cos(ang) * 0.72, 0.55 + fi * 0.25, Math.sin(ang) * 0.72);
+          feather.rotation.set(0.35, -ang, 0.45);
+          feather.castShadow = false;
+          g.add(feather);
+        }
+        root = g;
+        break;
+      }
+      case 'kitsune_foxfire': {
+        const g = new THREE.Group();
+        const core = new THREE.Mesh(this.kitsuneFlameCoreGeo, this.kitsuneFlameCoreMat);
+        const outer = new THREE.Mesh(this.kitsuneFlameOuterGeo, this.kitsuneFlameOuterMat);
+        core.castShadow = false;
+        outer.castShadow = false;
+        g.add(core, outer);
+        root = g;
+        break;
+      }
+      case 'kitsune_curse_orb': {
+        const g = new THREE.Group();
+        const core = new THREE.Mesh(this.kitsuneCurseCoreGeo, this.kitsuneCurseCoreMat);
+        const halo = new THREE.Mesh(this.kitsuneCurseHaloGeo, this.kitsuneCurseHaloMat);
+        core.castShadow = false;
+        halo.castShadow = false;
+        g.add(core, halo);
+        const ofudaMat = this.ofudaMesh.material as THREE.Material;
+        for (let oi = 0; oi < 3; oi++) {
+          const ang = (oi / 3) * Math.PI * 2;
+          const slip = new THREE.Mesh(this.kitsuneCurseOfudaGeo, ofudaMat);
+          slip.position.set(Math.cos(ang) * 0.68, (oi - 1) * 0.14, Math.sin(ang) * 0.68);
+          slip.rotation.set(0.2, -ang + Math.PI / 2, 0.25);
+          slip.castShadow = false;
+          g.add(slip);
+        }
+        root = g;
+        break;
+      }
+      case 'kappa_water_orb': {
+        const g = new THREE.Group();
+        const core = new THREE.Mesh(this.kappaWaterCoreGeo, this.kappaWaterCoreMat);
+        const ring = new THREE.Mesh(this.kappaWaterRingGeo, this.kappaWaterRingMat);
+        ring.rotation.x = 0.85;
+        core.castShadow = false;
+        ring.castShadow = false;
+        g.add(core, ring);
+        root = g;
         break;
       }
       case 'spirit_bolt': {
@@ -1871,6 +2411,60 @@ export class VfxSystem {
           } else if (ev.detail === 'musket_ball') {
             this.burstSparks(x, y + 0.75, z, 8, 0xffe680, 4.4, 0.22);
             this.spawnPaperCloud(x, y + 0.72, z, (Math.random() - 0.5) * 1.1, 0.6, (Math.random() - 0.5) * 1.1, 0.45, 0.22, 0.58, 0xf2ead7);
+          } else if (ev.detail === 'oni_magma_rock') {
+            const gy = this.getGroundHeight(x, z);
+            this.burstDebris(x, y + 0.45, z, 18, 0x3b2c2a, 7.2, 0.95, 0.30);
+            this.burstSparks(x, y + 0.55, z, 18, 0xff4f1a, 6.8, 0.55);
+            this.burstSparks(x, y + 0.55, z, 10, 0xffe066, 5.8, 0.42);
+            this.spawnEnsoRing(x, gy + 0.12, z, 0xff421a, 0.7, 4.4, 0.72, 1.8);
+            this.spawnRing(x, gy + 0.09, z, 0x120b0e, 0.8, 4.8, 0.75, false);
+            this.spawnStarburst(x, y + 0.75, z, 0xff6b24, 0.55, 2.5, 0.28);
+            this.trySpawnOnomatopoeia('quake', x, y + 2.8, z, 0.75, 1.15);
+            this.onCameraShake?.(0.32);
+          } else if (ev.detail === 'tengu_wind_blade') {
+            this.spawnSlashArc(x, y + 0.8, z, 0x62fff0, 1.45);
+            this.burstSparks(x, y + 0.8, z, 10, 0x7afff0, 5.2, 0.32);
+            this.burstSparks(x, y + 0.8, z, 4, 0xd92626, 4.0, 0.36);
+          } else if (ev.detail === 'tengu_cyclone') {
+            const gy = this.getGroundHeight(x, z);
+            this.spawnEnsoRing(x, gy + 0.14, z, 0x52ffe8, 0.8, 5.4, 0.85, 3.2);
+            this.spawnRing(x, gy + 0.12, z, 0x102832, 0.9, 5.8, 0.82, false);
+            this.burstSparks(x, gy + 1.0, z, 22, 0x7afff0, 7.4, 0.65);
+            this.burstDebris(x, gy + 1.1, z, 10, 0xd92626, 5.5, 0.85, 0.15);
+            for (let c = 0; c < 6; c++) {
+              const a = (c / 6) * Math.PI * 2;
+              this.spawnPaperCloud(
+                x + Math.cos(a) * 0.7,
+                gy + 0.6,
+                z + Math.sin(a) * 0.7,
+                Math.cos(a) * 3.4,
+                1.6 + Math.random() * 1.1,
+                Math.sin(a) * 3.4,
+                0.82,
+                0.42,
+                1.35,
+                0xdffef9,
+              );
+            }
+            this.trySpawnOnomatopoeia('gale', x, gy + 3.0, z, 0.7, 1.15);
+            this.onCameraShake?.(0.24);
+          } else if (ev.detail === 'kitsune_foxfire') {
+            this.burstSparks(x, y + 0.8, z, 12, 0x68f0ff, 4.4, 0.42);
+            this.burstSparks(x, y + 0.8, z, 10, 0xb852ff, 4.8, 0.48);
+            this.spawnRing(x, this.getGroundHeight(x, z) + 0.1, z, 0xb44dff, 0.3, 1.5, 0.36, false);
+          } else if (ev.detail === 'kitsune_curse_orb') {
+            const gy = this.getGroundHeight(x, z);
+            this.spawnEnsoRing(x, gy + 0.14, z, 0xb84dff, 0.75, 5.2, 0.92, -2.0);
+            this.spawnRing(x, gy + 0.12, z, 0x62f0ff, 0.6, 4.6, 0.75, false);
+            this.spawnOfudaBurst(x, gy + 0.85, z, 12, 3.2, 2.8, 2.6, 0xe8ccff);
+            this.burstSparks(x, gy + 0.9, z, 20, 0xb84dff, 6.2, 0.58);
+            this.burstSparks(x, gy + 0.9, z, 14, 0x62f0ff, 5.6, 0.5);
+            this.trySpawnOnomatopoeia('foxfire', x, gy + 2.9, z, 0.65, 1.15);
+          } else if (ev.detail === 'kappa_water_orb') {
+            const gy = this.getGroundHeight(x, z);
+            this.spawnRing(x, gy + 0.12, z, 0x26e6b8, 0.4, 2.4, 0.5, false);
+            this.burstSparks(x, y + 0.75, z, 14, 0x26e6b8, 5.2, 0.44);
+            this.burstSparks(x, y + 0.75, z, 10, 0xd8fff9, 4.4, 0.38);
           } else if (ev.detail === 'spirit_bolt') {
             this.burstSakuraPetals(x, y + 0.7, z, 12, 3.6, 0.75);
             this.burstSparks(x, y + 0.7, z, 8, 0xffd76e, 3.8, 0.36);
@@ -1880,6 +2474,150 @@ export class VfxSystem {
             this.burstSparks(x, y + 0.7, z, 4, 0xfff2c6, 3.0, 0.22);
           }
           break;
+        case 'yokai_oni_slam': {
+          const gy = this.getGroundHeight(x, z);
+          if (ev.detail === 'quake') {
+            this.spawnEnsoRing(x, gy + 0.14, z, 0xd9261c, 0.8, 6.2, 0.82, 2.2);
+            this.spawnRing(x, gy + 0.11, z, 0x0e0b10, 0.9, 6.8, 0.86, false);
+            this.spawnStarburst(x, gy + 1.0, z, 0xff6224, 0.7, 3.1, 0.30);
+            this.burstDebris(x, gy + 0.5, z, 18, 0x5c4738, 7.2, 0.85, 0.24);
+            this.burstSparks(x, gy + 0.8, z, 20, 0xff6224, 6.8, 0.48);
+            this.trySpawnOnomatopoeia('quake', x, gy + 3.0, z, 0.55, 1.25);
+            this.onCameraShake?.(0.38);
+          } else {
+            this.burstSparks(x, y + 0.6, z, 10, 0xff6224, 4.6, 0.3);
+            this.spawnPaperCloud(x, y + 0.3, z, 0, 0.8, 0, 0.55, 0.35, 0.95, 0x524540);
+          }
+          break;
+        }
+        case 'yokai_tengu_gale': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnSlashArc(x, y + 0.2, z, 0x7afff0, ev.detail === 'cyclone' ? 2.1 : 1.5);
+          this.burstSparks(x, y + 0.2, z, ev.detail === 'cyclone' ? 16 : 8, 0x7afff0, 5.4, 0.34);
+          if (ev.detail === 'cyclone') {
+            this.spawnRing(x, gy + 0.12, z, 0x52ffe8, 0.5, 3.2, 0.48, false);
+          }
+          break;
+        }
+        case 'yokai_kitsune_fire': {
+          this.burstSparks(x, y + 0.2, z, ev.detail === 'curse' ? 16 : 9, 0xb852ff, 4.6, 0.38);
+          this.burstSparks(x, y + 0.2, z, 7, 0x62f0ff, 4.0, 0.34);
+          if (ev.detail === 'curse') {
+            this.spawnOfudaBurst(x, y + 0.1, z, 6, 1.8, 1.6, 2.2, 0xe8ccff);
+          }
+          break;
+        }
+        case 'yokai_kappa_grab': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.14, z, 0x26e6b8, 0.5, 3.4, 0.78, 2.8);
+          this.spawnRing(x, gy + 0.11, z, 0x0e2a24, 0.55, 3.7, 0.72, false);
+          this.spawnStarburst(x, y + 0.2, z, 0x6effd8, 0.45, 2.1, 0.26);
+          this.burstSparks(x, y + 0.2, z, 18, 0x26e6b8, 5.6, 0.48);
+          this.burstSparks(x, y + 0.2, z, 10, 0xff3b3b, 4.6, 0.38);
+          this.trySpawnOnomatopoeia('chomp', x, y + 2.3, z, 0.5, 1.18);
+          this.onCameraShake?.(0.2);
+          break;
+        }
+        case 'yokai_kappa_bite': {
+          if (ev.detail === 'spit') {
+            this.burstSparks(x, y + 0.1, z, 8, 0x26e6b8, 4.0, 0.3);
+          } else {
+            this.spawnSlashArc(x, y, z, 0x26e6b8, 1.2);
+            this.burstSparks(x, y, z, 10, 0x26e6b8, 4.8, 0.34);
+            this.burstSparks(x, y, z, 8, 0xff3030, 4.4, 0.32);
+            this.burstJadeHealingMotes(x, y + 0.4, z, 5, 2.2, 0.65);
+          }
+          break;
+        }
+        case 'hero_summoned': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.14, z, 0xff4c18, 0.8, 7.2, 1.35, 2.0);
+          this.spawnRing(x, gy + 0.12, z, 0xffd75e, 0.6, 6.4, 1.15, false);
+          this.spawnStarburst(x, gy + 1.5, z, 0xff7722, 0.7, 3.6, 0.35);
+          this.burstSparks(x, gy + 1.2, z, 32, 0xff621a, 7.2, 0.95);
+          this.burstSparks(x, gy + 1.4, z, 22, 0xffe066, 6.2, 0.85);
+          this.trySpawnOnomatopoeia('kiai', x, gy + 3.6, z, 0.2, 1.35);
+          this.onCameraShake?.(0.32);
+          break;
+        }
+        case 'hero_level_up': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.14, z, 0xffd75e, 0.7, 5.8, 1.15, 2.4);
+          this.spawnRing(x, gy + 0.12, z, 0xff5a1a, 0.5, 5.2, 0.95, false);
+          this.burstSparks(x, gy + 1.4, z, 26, 0xffe670, 6.8, 0.9);
+          this.spawnOrigamiCranes(x, gy + 1.6, z, 4, 0xffdc75);
+          this.trySpawnOnomatopoeia('kiai', x, gy + 3.4, z, 0.3, 1.2);
+          break;
+        }
+        case 'hero_lava_fissure': {
+          const parts = (ev.detail ?? '').split(',').map(Number);
+          const sx = Number.isFinite(parts[0]) ? parts[0]! : x;
+          const sz = Number.isFinite(parts[1]) ? parts[1]! : z;
+          const ex = Number.isFinite(parts[2]) ? parts[2]! : x;
+          const ez = Number.isFinite(parts[3]) ? parts[3]! : z;
+          const sgy = this.getGroundHeight(sx, sz);
+          this.spawnEnsoRing(sx, sgy + 0.14, sz, 0xff3b0d, 0.6, 5.2, 0.95, 2.4);
+          this.spawnStarburst(sx, sgy + 1.0, sz, 0xff7722, 0.7, 3.8, 0.34);
+          // Erupting molten magma geysers along the entire fissure line!
+          for (let k = 0; k <= 6; k++) {
+            const frac = k / 6;
+            const px = sx + (ex - sx) * frac;
+            const pz = sz + (ez - sz) * frac;
+            const py = this.getGroundHeight(px, pz) + 0.3;
+            this.burstSparks(px, py, pz, 8, k % 2 === 0 ? 0xff4c12 : 0xffcc33, 6.2, 0.72);
+            this.spawnPaperCloud(px, py + 0.3, pz, (Math.random() - 0.5) * 1.4, 1.8 + Math.random() * 1.2, (Math.random() - 0.5) * 1.4, 0.85, 1.8, 0.9, 0x261a18);
+          }
+          this.trySpawnOnomatopoeia('fissure', (sx + ex) * 0.5, this.getGroundHeight((sx + ex) * 0.5, (sz + ez) * 0.5) + 3.4, (sz + ez) * 0.5, 0.15, 1.4);
+          this.onCameraShake?.(0.42);
+          break;
+        }
+        case 'hero_terracotta_horde': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.14, z, 0xd47634, 0.9, 8.2, 1.35, 1.8);
+          this.spawnRing(x, gy + 0.12, z, 0xffcc52, 0.7, 7.6, 1.15, false);
+          for (let k = 0; k < 10; k++) {
+            const ang = (k / 10) * Math.PI * 2;
+            const px = x + Math.cos(ang) * 2.8;
+            const pz = z + Math.sin(ang) * 2.8;
+            const py = this.getGroundHeight(px, pz) + 0.35;
+            this.burstSparks(px, py, pz, 6, 0xffaa33, 4.4, 0.68);
+            this.spawnPaperCloud(px, py + 0.25, pz, Math.cos(ang) * 0.9, 1.4, Math.sin(ang) * 0.9, 0.8, 1.7, 0.85, 0xb87a4b);
+          }
+          this.trySpawnOnomatopoeia('terracotta', x, gy + 3.6, z, 0.2, 1.38);
+          this.onCameraShake?.(0.28);
+          break;
+        }
+        case 'hero_devour': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.14, z, 0xd91638, 0.5, 4.4, 0.9, 3.0);
+          this.spawnStarburst(x, y + 0.3, z, 0xff2244, 0.6, 3.2, 0.32);
+          this.burstSparks(x, y + 0.4, z, 26, 0xe81e3c, 6.4, 0.65);
+          this.burstSparks(x, y + 0.6, z, 18, 0x4dff9e, 5.2, 0.75);
+          this.trySpawnOnomatopoeia('devour', x, y + 2.8, z, 0.2, 1.35);
+          this.onCameraShake?.(0.25);
+          break;
+        }
+        case 'shinobi_stealth': {
+          const gy = this.getGroundHeight(x, z);
+          this.spawnEnsoRing(x, gy + 0.12, z, 0x7b5cff, 0.4, 3.4, 0.72, 3.2);
+          this.burstSparks(x, y + 0.3, z, 16, 0x9b82ff, 4.2, 0.55);
+          for (let c = 0; c < 4; c++) {
+            this.spawnPaperCloud(
+              x + (Math.random() - 0.5) * 0.7,
+              y + 0.35 + Math.random() * 0.6,
+              z + (Math.random() - 0.5) * 0.7,
+              (Math.random() - 0.5) * 1.6,
+              0.9 + Math.random() * 0.7,
+              (Math.random() - 0.5) * 1.6,
+              0.65,
+              1.55,
+              0.72,
+              0x2d2448,
+            );
+          }
+          this.trySpawnOnomatopoeia('stealth', x, y + 2.3, z, 0.25, 1.15);
+          break;
+        }
         case 'unit_trained':
           this.spawnRing(x, this.getGroundHeight(x, z) + 0.08, z, 0x76c7ff, 0.4, 1.6, 0.55, false);
           break;
@@ -3019,6 +3757,233 @@ export class VfxSystem {
       this.projectileGroup.remove(vis.root);
     }
     this.projectiles.clear();
+
+    for (const fvis of this.lavaFissureVisuals.values()) {
+      this.fissureGroup.remove(fvis.group);
+      fvis.mesh.geometry.dispose();
+      fvis.mat.dispose();
+    }
+    this.lavaFissureVisuals.clear();
+  }
+
+  private syncLavaFissures(
+    dt: number,
+    fissures: LavaFissureEntity[],
+    isPosVisible?: (x: number, z: number) => boolean,
+  ): void {
+    this.seenFissureIds.clear();
+    for (let i = 0; i < fissures.length; i++) {
+      const f = fissures[i]!;
+      this.seenFissureIds.add(f.id);
+      let vis = this.lavaFissureVisuals.get(f.id);
+      if (!vis) {
+        vis = this.createLavaFissureVisual(f);
+        this.lavaFissureVisuals.set(f.id, vis);
+        this.fissureGroup.add(vis.group);
+      }
+
+      vis.age += dt;
+      const grow = Math.min(1.0, vis.age / 0.28);
+      const fade = Math.min(1.0, Math.max(0.0, f.life / 1.05));
+      vis.mat.uniforms['uTime']!.value = vis.age;
+      vis.mat.uniforms['uGrow']!.value = grow;
+      vis.mat.uniforms['uFade']!.value = fade;
+
+      const midX = (f.startX + f.endX) * 0.5;
+      const midZ = (f.startZ + f.endZ) * 0.5;
+      const visible = !isPosVisible || isPosVisible(midX, midZ) || isPosVisible(f.startX, f.startZ) || isPosVisible(f.endX, f.endZ);
+      vis.group.visible = visible;
+
+      if (visible && fade > 0.15) {
+        vis.emberTimer += dt;
+        while (vis.emberTimer >= 0.045) {
+          vis.emberTimer -= 0.045;
+          const t = Math.random() * grow;
+          const px = f.startX + (f.endX - f.startX) * t + (Math.random() - 0.5) * f.width * 0.45;
+          const pz = f.startZ + (f.endZ - f.startZ) * t + (Math.random() - 0.5) * f.width * 0.45;
+          const py = this.getGroundHeight(px, pz) + 0.12;
+          // Rising molten embers & fire tongues
+          this.spawnParticle(
+            px,
+            py,
+            pz,
+            (Math.random() - 0.5) * 0.85,
+            1.9 + Math.random() * 1.8,
+            (Math.random() - 0.5) * 0.85,
+            0.52,
+            0.34,
+            0.03,
+            -0.3,
+            0.7,
+            Math.random() > 0.35 ? 0xff5212 : 0xffd23a,
+          );
+          if (Math.random() < 0.28) {
+            this.spawnParticle(
+              px,
+              py + 0.2,
+              pz,
+              (Math.random() - 0.5) * 0.5,
+              1.3 + Math.random() * 0.8,
+              (Math.random() - 0.5) * 0.5,
+              0.75,
+              0.42,
+              0.85,
+              -0.15,
+              1.2,
+              0x1d161a,
+            );
+          }
+        }
+      }
+    }
+
+    for (const [id, vis] of this.lavaFissureVisuals) {
+      if (!this.seenFissureIds.has(id)) {
+        this.fissureGroup.remove(vis.group);
+        vis.mesh.geometry.dispose();
+        vis.mat.dispose();
+        this.lavaFissureVisuals.delete(id);
+      }
+    }
+  }
+
+  private createLavaFissureVisual(f: LavaFissureEntity) {
+    const group = new THREE.Group();
+    const segs = 24;
+    const dx = f.endX - f.startX;
+    const dz = f.endZ - f.startZ;
+    const len = Math.max(0.5, Math.hypot(dx, dz));
+    const dirX = dx / len;
+    const dirZ = dz / len;
+    const perpX = -dirZ;
+    const perpZ = dirX;
+    const halfW = f.width * 0.62;
+
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      // Organic jagged seismic crack zigzag offset
+      const zig = Math.sin(t * Math.PI * 5.0 + f.id * 1.7) * 0.28 * Math.sin(t * Math.PI);
+      const cx = f.startX + dx * t + perpX * zig;
+      const cz = f.startZ + dz * t + perpZ * zig;
+      // Taper ends neatly
+      const widthTaper = Math.sin(Math.pow(t, 0.72) * Math.PI) * 0.88 + 0.18;
+      const wL = halfW * widthTaper;
+
+      const lx = cx - perpX * wL;
+      const lz = cz - perpZ * wL;
+      const rx = cx + perpX * wL;
+      const rz = cz + perpZ * wL;
+      const ly = this.getGroundHeight(lx, lz) + 0.09;
+      const ry = this.getGroundHeight(rx, rz) + 0.09;
+
+      positions.push(lx, ly, lz, rx, ry, rz);
+      uvs.push(t, 0, t, 1);
+
+      if (i < segs) {
+        const base = i * 2;
+        indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+      uniforms: {
+        uTime: { value: 0 },
+        uGrow: { value: 0 },
+        uFade: { value: 1 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform float uGrow;
+        uniform float uFade;
+        varying vec2 vUv;
+
+        float lHash(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 34.23);
+          return fract(p.x * p.y);
+        }
+        float lNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(lHash(i), lHash(i + vec2(1.0, 0.0)), u.x),
+            mix(lHash(i + vec2(0.0, 1.0)), lHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        void main() {
+          if (vUv.x > uGrow) discard;
+          float edgeDist = abs(vUv.y - 0.5) * 2.0; // 0 = center, 1 = edge
+          float endFade = smoothstep(0.0, 0.06, vUv.x) * (1.0 - smoothstep(max(0.08, uGrow - 0.08), uGrow, vUv.x));
+          float jag = (lNoise(vec2(vUv.x * 14.0, vUv.y * 5.0)) - 0.5) * 0.34;
+          float crackDist = edgeDist + jag;
+
+          // Scorched jagged charcoal rim hugging the lava channel
+          float outerMask = (1.0 - smoothstep(0.68, 0.96, crackDist)) * endFade * uFade;
+          if (outerMask < 0.02) discard;
+
+          // Flowing boiling magma river streaming forward from hero slam!
+          float flowA = lNoise(vec2(vUv.x * 9.5 - uTime * 2.8, vUv.y * 5.5 + sin(vUv.x * 8.0) * 0.4));
+          float flowB = lNoise(vec2(vUv.x * 16.0 - uTime * 4.2, vUv.y * 9.0 - flowA * 1.4));
+          float magma = clamp(flowA * 0.58 + flowB * 0.42, 0.0, 1.0);
+
+          float lavaCoreMask = 1.0 - smoothstep(0.28, 0.62, crackDist);
+          float hotCore = smoothstep(0.42, 0.84, magma) * lavaCoreMask;
+          float coolFactor = mix(0.25, 1.0, uFade);
+
+          vec3 scorchedObsidian = vec3(0.07, 0.04, 0.05);
+          vec3 deepCrimsonLava = vec3(0.88, 0.14, 0.04);
+          vec3 blazingOrange = vec3(1.0, 0.52, 0.08);
+          vec3 whiteHotGold = vec3(1.0, 0.95, 0.56);
+
+          vec3 lavaCol = mix(deepCrimsonLava, blazingOrange, magma);
+          lavaCol = mix(lavaCol, whiteHotGold, hotCore * 0.85) * (1.15 + 0.35 * sin(uTime * 9.0 + vUv.x * 12.0)) * coolFactor;
+
+          vec3 col = mix(scorchedObsidian, lavaCol, lavaCoreMask);
+          gl_FragColor = vec4(col, outerMask * 0.96);
+        }
+      `,
+    });
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = 3;
+    group.add(mesh);
+
+    return {
+      group,
+      mesh,
+      mat,
+      emberTimer: 0,
+      startX: f.startX,
+      startZ: f.startZ,
+      endX: f.endX,
+      endZ: f.endZ,
+      age: 0,
+    };
   }
 
   public dispose(): void {
@@ -3090,5 +4055,33 @@ export class VfxSystem {
     this.spiritCoreMat.dispose();
     this.spiritHaloGeo.dispose();
     this.spiritHaloMat.dispose();
+
+    this.oniRockCoreGeo.dispose();
+    this.oniRockCoreMat.dispose();
+    this.oniRockLavaGeo.dispose();
+    this.oniRockLavaMat.dispose();
+    this.tenguBladeEdgeGeo.dispose();
+    this.tenguBladeEdgeMat.dispose();
+    this.tenguBladeInkGeo.dispose();
+    this.tenguBladeInkMat.dispose();
+    this.tenguCycloneFunnelGeo.dispose();
+    this.tenguCycloneFunnelMat.dispose();
+    this.tenguCycloneRingGeo.dispose();
+    this.tenguCycloneRingMat.dispose();
+    this.tenguFeatherGeo.dispose();
+    this.tenguFeatherMat.dispose();
+    this.kitsuneFlameCoreGeo.dispose();
+    this.kitsuneFlameCoreMat.dispose();
+    this.kitsuneFlameOuterGeo.dispose();
+    this.kitsuneFlameOuterMat.dispose();
+    this.kitsuneCurseCoreGeo.dispose();
+    this.kitsuneCurseCoreMat.dispose();
+    this.kitsuneCurseHaloGeo.dispose();
+    this.kitsuneCurseHaloMat.dispose();
+    this.kitsuneCurseOfudaGeo.dispose();
+    this.kappaWaterCoreGeo.dispose();
+    this.kappaWaterCoreMat.dispose();
+    this.kappaWaterRingGeo.dispose();
+    this.kappaWaterRingMat.dispose();
   }
 }

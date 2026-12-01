@@ -32,6 +32,11 @@ type SoundKey =
   | 'brush_thunder'
   | 'brush_gale'
   | 'amaterasu_blessing'
+  | 'yokai_oni_slam'
+  | 'yokai_tengu_gale'
+  | 'yokai_kitsune_fire'
+  | 'yokai_kappa_grab'
+  | 'yokai_kappa_bite'
   | 'ui_click'
   | 'select_unit'
   | 'move_order'
@@ -71,6 +76,11 @@ const COOLDOWN_MS: Record<SoundKey, number> = {
   brush_thunder: 400,
   brush_gale: 400,
   amaterasu_blessing: 600,
+  yokai_oni_slam: 260,
+  yokai_tengu_gale: 200,
+  yokai_kitsune_fire: 200,
+  yokai_kappa_grab: 300,
+  yokai_kappa_bite: 180,
   ui_click: 40,
   select_unit: 90,
   move_order: 90,
@@ -366,17 +376,49 @@ export class SoundEngine {
           }
           break;
         case 'projectile_hit': {
-          const isBoulder = ev.detail === 'boulder' || ev.detail === 'siege';
+          const isBoulder =
+            ev.detail === 'boulder' || ev.detail === 'siege' || ev.detail === 'oni_magma_rock';
           if (isBoulder) {
             const g = Math.max(spatialGain, 0.2);
             if (this.canPlay('projectile_boulder', g)) {
               this.synthBoulderHit(g);
             }
+          } else if (ev.detail === 'tengu_cyclone' && spatialGain > 0.04 && this.canPlay('yokai_tengu_gale', spatialGain)) {
+            this.synthYokaiTenguGale(spatialGain, true);
+          } else if (ev.detail === 'kitsune_curse_orb' && spatialGain > 0.04 && this.canPlay('yokai_kitsune_fire', spatialGain)) {
+            this.synthYokaiKitsuneFire(spatialGain, true);
+          } else if (ev.detail === 'kappa_water_orb' && spatialGain > 0.04 && this.canPlay('yokai_kappa_bite', spatialGain)) {
+            this.synthYokaiKappaBite(spatialGain, false);
           } else if (spatialGain > 0.04 && this.canPlay('projectile_hit', spatialGain)) {
             this.synthProjectileHit(spatialGain);
           }
           break;
         }
+        case 'yokai_oni_slam':
+          if (spatialGain > 0.04 && this.canPlay('yokai_oni_slam', spatialGain)) {
+            this.synthYokaiOniSlam(spatialGain, ev.detail === 'quake');
+          }
+          break;
+        case 'yokai_tengu_gale':
+          if (spatialGain > 0.04 && this.canPlay('yokai_tengu_gale', spatialGain)) {
+            this.synthYokaiTenguGale(spatialGain, ev.detail === 'cyclone');
+          }
+          break;
+        case 'yokai_kitsune_fire':
+          if (spatialGain > 0.04 && this.canPlay('yokai_kitsune_fire', spatialGain)) {
+            this.synthYokaiKitsuneFire(spatialGain, ev.detail === 'curse');
+          }
+          break;
+        case 'yokai_kappa_grab':
+          if (spatialGain > 0.04 && this.canPlay('yokai_kappa_grab', spatialGain)) {
+            this.synthYokaiKappaBite(spatialGain, true);
+          }
+          break;
+        case 'yokai_kappa_bite':
+          if (spatialGain > 0.04 && this.canPlay('yokai_kappa_bite', spatialGain)) {
+            this.synthYokaiKappaBite(spatialGain, false);
+          }
+          break;
         case 'building_complete': {
           const g = ev.team === 0 ? Math.max(0.6, spatialGain) : spatialGain;
           if (g > 0.05 && this.canPlay('building_complete', g)) {
@@ -388,6 +430,45 @@ export class SoundEngine {
           const g = Math.max(0.28, spatialGain);
           if (this.canPlay('building_destroyed', g)) {
             this.synthBuildingDestroyed(g);
+          }
+          break;
+        }
+        case 'hero_summoned':
+        case 'hero_level_up': {
+          const g = ev.team === 0 ? 0.85 : Math.max(0.35, spatialGain);
+          if (this.canPlay('age_up', g)) {
+            this.synthAgeUpFanfare(g * 0.9);
+          }
+          break;
+        }
+        case 'hero_lava_fissure': {
+          const g = ev.team === 0 ? 0.92 : Math.max(0.4, spatialGain);
+          if (this.canPlay('yokai_oni_slam', g)) {
+            this.synthYokaiOniSlam(g, true);
+            this.synthYokaiKitsuneFire(g * 0.72, true);
+          }
+          break;
+        }
+        case 'hero_terracotta_horde': {
+          const g = ev.team === 0 ? 0.88 : Math.max(0.35, spatialGain);
+          if (this.canPlay('war_cry', g)) {
+            this.synthWarCry(g);
+            this.synthYokaiOniSlam(g * 0.65, false);
+          }
+          break;
+        }
+        case 'hero_devour': {
+          const g = ev.team === 0 ? 0.9 : Math.max(0.35, spatialGain);
+          if (this.canPlay('yokai_kappa_grab', g)) {
+            this.synthYokaiKappaBite(g, true);
+            this.synthHealPulse(g * 0.78);
+          }
+          break;
+        }
+        case 'shinobi_stealth': {
+          const g = ev.team === 0 ? 0.78 : Math.max(0.25, spatialGain);
+          if (this.canPlay('smoke_dash', g)) {
+            this.synthSmokeDash(g);
           }
           break;
         }
@@ -966,6 +1047,36 @@ export class SoundEngine {
     this.synthTaikoDrum(ctx, t + 0.44, 120, 38, 0.52, 0.46 * g);
     this.tone(ctx, t + 0.08, 'sawtooth', 146.83, 164.81, 0.55, 0.16 * g, 640);
     this.tone(ctx, t + 0.5, 'sawtooth', 196.0, 185.0, 0.65, 0.18 * g, 720);
+  }
+
+  private synthYokaiOniSlam(g: number, isQuake: boolean): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    this.synthTaikoDrum(ctx, t, isQuake ? 112 : 138, isQuake ? 32 : 44, isQuake ? 0.55 : 0.3, (isQuake ? 0.52 : 0.34) * g);
+    this.noiseBurst(ctx, t, 'lowpass', isQuake ? 780 : 1100, 1.4, isQuake ? 0.38 : 0.2, 0.32 * g, 240);
+  }
+
+  private synthYokaiTenguGale(g: number, isCyclone: boolean): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    this.noiseBurst(ctx, t, 'bandpass', isCyclone ? 1400 : 2400, isCyclone ? 2.2 : 4.2, isCyclone ? 0.42 : 0.2, 0.28 * g, isCyclone ? 420 : 880);
+    this.tone(ctx, t, 'triangle', isCyclone ? 680 : 980, isCyclone ? 260 : 420, isCyclone ? 0.34 : 0.16, 0.16 * g);
+  }
+
+  private synthYokaiKitsuneFire(g: number, isCurse: boolean): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    this.synthKotoPluck(ctx, t, isCurse ? 659.25 : 783.99, 0.32, 0.18 * g);
+    this.synthKotoPluck(ctx, t + 0.05, isCurse ? 880.0 : 1174.66, 0.36, 0.16 * g);
+    this.noiseBurst(ctx, t, 'bandpass', 1800, 2.4, isCurse ? 0.34 : 0.2, 0.18 * g, 3600);
+  }
+
+  private synthYokaiKappaBite(g: number, isGrab: boolean): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    // Wet river-water splash + snappy jaws crunch
+    this.noiseBurst(ctx, t, 'bandpass', isGrab ? 1350 : 1650, 2.0, isGrab ? 0.26 : 0.14, (isGrab ? 0.32 : 0.22) * g, 520);
+    this.tone(ctx, t + 0.02, 'sawtooth', isGrab ? 240 : 320, 92, isGrab ? 0.16 : 0.1, (isGrab ? 0.26 : 0.18) * g, 720);
   }
 
   /* ==================== AMBIENT JAPANESE WIND & FURIN CHIMES ==================== */

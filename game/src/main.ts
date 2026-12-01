@@ -81,14 +81,15 @@ interface ExtendedWorldRenderer {
 }
 
 /**
- * Generates a seamless 256x256 Japanese handmade washi rice-paper mulberry fiber overlay
+ * Generates a seamless 512x512 silky handmade washi paper wash overlay
+ * (zero per-pixel grain/shimmer — only soft cloud washes & delicate long mulberry strands)
  * once on boot and applies it to #washi-overlay.
  */
 function applyWashiPaperOverlay(): void {
   const overlay = document.getElementById('washi-overlay');
   if (!overlay) return;
 
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -96,10 +97,10 @@ function applyWashiPaperOverlay(): void {
   if (!ctx) return;
 
   // Base warm natural washi ivory
-  ctx.fillStyle = '#f5ecd6';
+  ctx.fillStyle = '#f6efe0';
   ctx.fillRect(0, 0, size, size);
 
-  // Deterministic PRNG for clean reproducible paper grain
+  // Deterministic PRNG for clean reproducible paper wash
   let seed = 0x4f4b414d;
   const rand = (): number => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -108,13 +109,13 @@ function applyWashiPaperOverlay(): void {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 
-  // Seamless soft pulp cloud mottling (wrapped across 256px boundaries)
-  for (let i = 0; i < 42; i++) {
+  // Large seamless watercolor paper pulp clouds (wrapped across 512px boundaries, zero pixel noise)
+  for (let i = 0; i < 28; i++) {
     const cx = rand() * size;
     const cy = rand() * size;
-    const r = 18 + rand() * 34;
+    const r = 54 + rand() * 88;
     const warm = rand() > 0.45;
-    const col = warm ? 'rgba(182, 152, 108, 0.08)' : 'rgba(255, 250, 238, 0.12)';
+    const col = warm ? 'rgba(186, 156, 112, 0.065)' : 'rgba(255, 251, 242, 0.095)';
     for (let ox = -size; ox <= size; ox += size) {
       for (let oy = -size; oy <= size; oy += size) {
         const px = cx + ox;
@@ -122,7 +123,7 @@ function applyWashiPaperOverlay(): void {
         if (px + r < 0 || px - r > size || py + r < 0 || py - r > size) continue;
         const grad = ctx.createRadialGradient(px, py, 0, px, py, r);
         grad.addColorStop(0, col);
-        grad.addColorStop(1, 'rgba(245, 236, 214, 0)');
+        grad.addColorStop(1, 'rgba(246, 239, 224, 0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.arc(px, py, r, 0, Math.PI * 2);
@@ -131,35 +132,24 @@ function applyWashiPaperOverlay(): void {
     }
   }
 
-  // Fine pixel paper tooth
-  const img = ctx.getImageData(0, 0, size, size);
-  const data = img.data;
-  for (let i = 0; i < data.length; i += 4) {
-    const n = (rand() - 0.5) * 14;
-    data[i] = Math.max(0, Math.min(255, (data[i] ?? 245) + n));
-    data[i + 1] = Math.max(0, Math.min(255, (data[i + 1] ?? 236) + n));
-    data[i + 2] = Math.max(0, Math.min(255, (data[i + 2] ?? 214) + n * 0.9));
-  }
-  ctx.putImageData(img, 0, 0);
-
-  // Seamless mulberry (kozo) silk fibers wrapped across tile edges
+  // Sparse, long, silky mulberry (kozo) fibers wrapped across tile edges
   ctx.lineCap = 'round';
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < 36; i++) {
     const x0 = rand() * size;
     const y0 = rand() * size;
     const angle = rand() * Math.PI * 2;
-    const len = 10 + rand() * 24;
-    const bend = (rand() - 0.5) * 10;
+    const len = 34 + rand() * 64;
+    const bend = (rand() - 0.5) * 18;
     const x1 = x0 + Math.cos(angle) * len;
     const y1 = y0 + Math.sin(angle) * len;
     const mx = (x0 + x1) * 0.5 - Math.sin(angle) * bend;
     const my = (y0 + y1) * 0.5 + Math.cos(angle) * bend;
 
-    const isHighlight = rand() > 0.62;
+    const isHighlight = rand() > 0.58;
     ctx.strokeStyle = isHighlight
-      ? `rgba(255, 251, 240, ${(0.18 + rand() * 0.16).toFixed(2)})`
-      : `rgba(136, 108, 74, ${(0.1 + rand() * 0.12).toFixed(2)})`;
-    ctx.lineWidth = 0.6 + rand() * 0.9;
+      ? `rgba(255, 252, 244, ${(0.12 + rand() * 0.08).toFixed(2)})`
+      : `rgba(146, 120, 86, ${(0.06 + rand() * 0.06).toFixed(2)})`;
+    ctx.lineWidth = 1.0 + rand() * 1.2;
 
     for (let ox = -size; ox <= size; ox += size) {
       for (let oy = -size; oy <= size; oy += size) {
@@ -175,7 +165,7 @@ function applyWashiPaperOverlay(): void {
 }
 
 function parseCivParam(raw: string | null): CivId | undefined {
-  if (raw === 'oda' || raw === 'takeda' || raw === 'tokugawa') return raw;
+  if (raw === 'oda' || raw === 'takeda' || raw === 'tokugawa' || raw === 'iga' || raw === 'uesugi') return raw;
   return undefined;
 }
 
@@ -445,6 +435,25 @@ async function bootstrap(): Promise<void> {
       setActiveBrushPower(null);
       input.startAttackMoveMode();
     },
+    onCastHeroSkill: (heroUnitId, slot) => {
+      const res = sim.castHeroSkill(0, heroUnitId, slot);
+      if (!res.ok) {
+        sound.playError();
+        if (res.reason) hud.showToast('Способность Героя', res.reason, 'danger');
+      } else {
+        hud.markDirty();
+      }
+    },
+    onActivateShinobiStealth: (unitIds) => {
+      const res = sim.activateShinobiStealth(0, unitIds);
+      if (!res.ok) {
+        sound.playError();
+        if (res.reason) hud.showToast('Покров Тени', res.reason, 'danger');
+      } else {
+        hud.showToast('Покров Тени · 影隠れ', 'Синоби скрылся в тенях (+22% скорости, +65% урон из засады)', 'spirit');
+        hud.markDirty();
+      }
+    },
     onSelectIdleVillager: () => {
       input.focusIdleVillager();
     },
@@ -615,6 +624,25 @@ async function bootstrap(): Promise<void> {
       hud.markDirty();
     },
     onCastBrushPower: (power, x, z) => castBrushPowerAt(power, x, z),
+    onCastHeroSkill: (heroUnitId, slot, targetX, targetZ, targetUnitId) => {
+      const res = sim.castHeroSkill(0, heroUnitId, slot, targetX, targetZ, targetUnitId);
+      if (!res.ok) {
+        sound.playError();
+        if (res.reason) hud.showToast('Способность Героя', res.reason, 'danger');
+      } else {
+        hud.markDirty();
+      }
+    },
+    onActivateShinobiStealth: (unitIds) => {
+      const res = sim.activateShinobiStealth(0, unitIds);
+      if (!res.ok) {
+        sound.playError();
+        if (res.reason) hud.showToast('Покров Тени', res.reason, 'danger');
+      } else {
+        hud.showToast('Покров Тени · 影隠れ', 'Синоби скрылся в тенях (+22% скорости, +65% урон из засады)', 'spirit');
+        hud.markDirty();
+      }
+    },
     onBrushModeChanged: (power) => {
       activeBrushPower = power;
       hud.setActiveBrushPower(power);

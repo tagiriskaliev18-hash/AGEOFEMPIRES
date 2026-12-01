@@ -440,10 +440,12 @@ export class AssetManager {
         viewNorm = normalize( normalMatrix * viewNorm );
 
         float camDist = max( 8.0, -mvPosition.z );
-        float pxScale = clamp( camDist * 0.00145, 0.016, 0.095 ) * uOutlineScale${breathExpr};
-        float brushPressure = max(
-          0.28,
-          0.68 + 0.52 * sin( wp.x * 3.7 + wp.y * 5.3 + wp.z * 3.1 ) * cos( wp.y * 4.1 - wp.x * 2.9 )
+        float pxScale = clamp( camDist * 0.00172, 0.018, 0.098 ) * uOutlineScale${breathExpr};
+        // Smooth, expressive calligraphic fude brush-pressure taper (low-frequency = zero jagged shimmer!)
+        float brushPressure = clamp(
+          0.74 + 0.34 * sin( wp.x * 0.95 + wp.y * 1.45 + wp.z * 0.85 ) * cos( wp.y * 1.10 - wp.x * 0.72 ),
+          0.38,
+          1.18
         );
         mvPosition.xyz += viewNorm * ( pxScale * brushPressure );
         gl_Position = projectionMatrix * mvPosition;`,
@@ -587,9 +589,14 @@ export class AssetManager {
     };
 
     mat.onBeforeCompile = (shader) => {
+      let vertHeader = 'varying vec3 vOkamiWorldPos;\n';
       if (swayWind) {
         shader.uniforms.uTime = this.sharedTime;
-        shader.vertexShader = 'uniform float uTime;\n' + shader.vertexShader;
+        vertHeader += 'uniform float uTime;\n';
+      }
+      shader.vertexShader = vertHeader + shader.vertexShader;
+
+      if (swayWind) {
         shader.vertexShader = shader.vertexShader.replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
@@ -606,7 +613,23 @@ export class AssetManager {
         );
       }
 
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        {
+          vec4 oWp = vec4( transformed, 1.0 );
+          #ifdef USE_BATCHING
+            oWp = batchingMatrix * oWp;
+          #endif
+          #ifdef USE_INSTANCING
+            oWp = instanceMatrix * oWp;
+          #endif
+          vOkamiWorldPos = ( modelMatrix * oWp ).xyz;
+        }`,
+      );
+
       let fragHeader = `
+      varying vec3 vOkamiWorldPos;
       float okamiHash21( vec2 p ) {
         p = fract( p * vec2( 127.1, 311.7 ) );
         p += dot( p, p + 34.23 );
@@ -621,6 +644,13 @@ export class AssetManager {
           mix( okamiHash21( i + vec2( 0.0, 1.0 ) ), okamiHash21( i + vec2( 1.0, 1.0 ) ), u.x ),
           u.y
         );
+      }
+      // Smooth world-space anisotropic fude brush-stroke field (zero screen-space moire or shimmer!)
+      float okamiBrushField( vec3 wp ) {
+        vec2 bUv = vec2( wp.x * 0.78 + wp.z * 0.62, wp.y * 1.15 - wp.x * 0.28 + wp.z * 0.24 );
+        float broad = okamiValueNoise( vec2( bUv.x * 0.85, bUv.y * 2.1 ) );
+        float bristle = okamiValueNoise( vec2( bUv.x * 1.45 + broad * 0.65, bUv.y * 4.4 ) );
+        return broad * 0.62 + bristle * 0.38;
       }\n`;
       if (usePlayerColor) {
         shader.uniforms.uPlayerColor = { value: playerColor };
@@ -656,22 +686,21 @@ export class AssetManager {
         float okamiDirectLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
         float okamiLightLvl = clamp( okamiDirectLum / okamiAlbedoLum, 0.0, 1.8 );
 
-        // Dry-brush terminator wobble before quantizing into 3 crisp manga cel bands
-        vec2 brushCoord = vec2(
-          gl_FragCoord.x * 0.78801 - gl_FragCoord.y * 0.61566,
-          gl_FragCoord.x * 0.61566 + gl_FragCoord.y * 0.78801
-        );
-        float brushNoise = okamiValueNoise( vec2( brushCoord.x * 0.18, brushCoord.y * 0.045 ) ) - 0.5;
-        float okamiWobbledLvl = okamiLightLvl + brushNoise * 0.09;
+        // World-space dry-brush fude terminator — anchored cleanly on the 3D surface (zero screen-space shimmer!)
+        float okamiBrushStroke = okamiBrushField( vOkamiWorldPos );
+        float brushNoise = okamiBrushStroke - 0.5;
+        float okamiWobbledLvl = okamiLightLvl + brushNoise * 0.14;
 
-        // 3 graphic comic bands: rich indigo-sumi shadow -> 1.26x vibrant ukiyo-e pigment -> crisp ivory paper highlight
-        float okamiBandMid = smoothstep( 0.16, 0.25, okamiWobbledLvl );
-        float okamiBandHigh = smoothstep( 0.61, 0.73, okamiWobbledLvl );
-        float okamiCelWeight = mix( 0.28, mix( 0.96, 1.28, okamiBandHigh ), okamiBandMid );
-        float okamiDirectScale = okamiCelWeight / max( 0.15, okamiLightLvl );
+        // 3 painterly Nihonga / Ōkami watercolor bands with soft wet-edge pigment pooling
+        float okamiBandMid = smoothstep( 0.14, 0.30, okamiWobbledLvl );
+        float okamiBandHigh = smoothstep( 0.58, 0.78, okamiWobbledLvl );
+        float okamiCelWeight = mix( 0.34, mix( 0.98, 1.24, okamiBandHigh ), okamiBandMid );
+        float okamiDirectScale = okamiCelWeight / max( 0.16, okamiLightLvl );
 
-        vec3 okamiMidBoost = vec3( 1.26 );
-        vec3 okamiWarmHi = vec3( 1.09, 1.04, 0.92 );
+        // Watercolor pigment pooling along the shadow-to-light brush terminator
+        float pigmentEdge = okamiBandMid * ( 1.0 - smoothstep( 0.28, 0.54, okamiWobbledLvl ) );
+        vec3 okamiMidBoost = mix( vec3( 1.20 ), vec3( 1.08, 1.02, 1.12 ), pigmentEdge * 0.45 );
+        vec3 okamiWarmHi = vec3( 1.08, 1.03, 0.91 );
         vec3 okamiBandTint = mix( okamiMidBoost, okamiWarmHi, okamiBandHigh );
         reflectedLight.directDiffuse = mix(
           vec3( 0.0 ),
@@ -679,73 +708,41 @@ export class AssetManager {
           okamiBandMid
         );
 
-        // Luminous ukiyo-e indigo-sumi shadow tint
-        vec3 okamiIndigoTint = vec3( 0.22, 0.28, 0.46 ) * diffuseColor.rgb * 0.52;
-        vec3 okamiShadowAmbient = max( reflectedLight.indirectDiffuse * vec3( 0.80, 0.86, 1.12 ), okamiIndigoTint );
-        reflectedLight.indirectDiffuse = mix( okamiShadowAmbient, reflectedLight.indirectDiffuse * 1.12, okamiBandMid );
+        // Luminous ukiyo-e indigo-sumi ink wash in shadows with subtle world-space brush variation
+        vec3 okamiIndigoTint = vec3( 0.20, 0.26, 0.44 ) * diffuseColor.rgb * ( 0.46 + okamiBrushStroke * 0.18 );
+        vec3 okamiShadowAmbient = max( reflectedLight.indirectDiffuse * vec3( 0.80, 0.86, 1.10 ), okamiIndigoTint );
+        reflectedLight.indirectDiffuse = mix( okamiShadowAmbient, reflectedLight.indirectDiffuse * 1.10, okamiBandMid );
         ${canopyBounceCode}`,
       );
 
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
         `vec3 nF = normalize( normal );
-        float okamiShadowFactor = 1.0 - clamp( okamiWobbledLvl / 0.74, 0.0, 1.0 );
+        float okamiShadowFactor = 1.0 - clamp( okamiWobbledLvl / 0.72, 0.0, 1.0 );
 
-        // 2. G-Pen interior crease inking along roof ridges, beams, armor plates & folds
-        float crease = length( fwidth( nF ) ) * 1.45 + fwidth( okamiLightLvl ) * 0.35;
-        float gPenInk = smoothstep( 0.24, 0.52, crease );
-
-        // 3. Directional sumi-e brush crosshatching (38 deg + -52 deg) & 45 deg manga screentone (網点)
-        vec2 h1Uv = vec2(
-          gl_FragCoord.x * 0.78801 - gl_FragCoord.y * 0.61566,
-          gl_FragCoord.x * 0.61566 + gl_FragCoord.y * 0.78801
+        // Painterly world-space sumi-e ink wash brush strokes in deep shadows (silky smooth, zero halftone shimmer!)
+        float shadowBrushWash = smoothstep( 0.38, 0.82, okamiShadowFactor ) * ( 0.28 + 0.72 * ( 1.0 - okamiBrushStroke ) );
+        float litBrushSheen = ( okamiBrushStroke - 0.5 ) * ${isCanopy ? '0.09' : '0.11'};
+        outgoingLight *= ( 1.0 + litBrushSheen );
+        outgoingLight = mix(
+          outgoingLight,
+          outgoingLight * vec3( 0.58, 0.60, 0.70 ) + vec3( 0.012, 0.014, 0.026 ),
+          shadowBrushWash * ${isCanopy ? '0.26' : '0.46'}
         );
-        float strokeGrain1 = okamiValueNoise( vec2( floor( h1Uv.x / 5.5 ), h1Uv.y * 0.045 ) );
-        float line1 = abs( fract( h1Uv.x / 5.5 ) - 0.5 ) * 2.0;
-        float hatch1 = ( 1.0 - smoothstep( 0.20 * strokeGrain1, 0.36 * strokeGrain1 + 0.06, line1 ) )
-                     * smoothstep( 0.35, 0.56, okamiShadowFactor );
 
-        vec2 h2Uv = vec2(
-          gl_FragCoord.x * 0.61566 + gl_FragCoord.y * 0.78801,
-          -gl_FragCoord.x * 0.78801 + gl_FragCoord.y * 0.61566
-        );
-        float strokeGrain2 = okamiValueNoise( vec2( floor( h2Uv.x / 6.0 ) + 19.3, h2Uv.y * 0.05 ) );
-        float line2 = abs( fract( h2Uv.x / 6.0 ) - 0.5 ) * 2.0;
-        float hatch2 = ( 1.0 - smoothstep( 0.18 * strokeGrain2, 0.34 * strokeGrain2 + 0.06, line2 ) )
-                     * smoothstep( 0.68, 0.86, okamiShadowFactor );
-
-        // Classic 45-degree manga screentone halftone dots (cellSize ~ 4.5px) in mid-shadow
-        vec2 stUv = vec2( gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y ) * ( 0.70710678 / 4.5 );
-        float dotDist = length( fract( stUv ) - 0.5 );
-        float toneMask = smoothstep( 0.22, 0.34, okamiShadowFactor ) * ( 1.0 - smoothstep( 0.58, 0.76, okamiShadowFactor ) );
-        float dotRadius = mix( 0.13, 0.31, clamp( ( okamiShadowFactor - 0.22 ) / 0.42, 0.0, 1.0 ) );
-        float amiten = ( 1.0 - smoothstep( dotRadius - 0.08, dotRadius + 0.08, dotDist ) ) * toneMask;
-
-        // Screen-space washi rice-paper cross-weave fiber (+-3.5%)
-        float washiA = okamiHash21( floor( gl_FragCoord.xy * 0.5 ) );
-        float washiB = okamiHash21( floor( gl_FragCoord.xy * vec2( 0.22, 0.90 ) ) );
-        float washiFiber = ( ( washiA * 0.62 + washiB * 0.38 ) - 0.5 ) * 0.07;
-        outgoingLight *= ( 1.0 + washiFiber );
-
-        // Apply manga screentone dots, sumi-e crosshatch strokes, and G-pen crease ink
-        float hatchInk = clamp( hatch1 * 0.50 + hatch2 * 0.54, 0.0, 0.78 );
-        outgoingLight = mix( outgoingLight, vec3( 0.015, 0.012, 0.022 ), amiten * ${isCanopy ? '0.24' : '0.44'} );
-        outgoingLight = mix( outgoingLight, vec3( 0.010, 0.008, 0.015 ), hatchInk * ${isCanopy ? '0.36' : '0.84'} );
-        outgoingLight = mix( outgoingLight, vec3( 0.008, 0.006, 0.012 ), gPenInk * ${isCanopy ? '0.32' : '0.84'} );
-
-        // 4. Bold grazing ink rim + crisp sunlit comic rim highlight
+        // Soft sumi-e calligraphy ink rim + warm sunlit ivory brush highlight along silhouette
         float rim = 1.0 - clamp( abs( dot( nF, normalize( vViewPosition ) ) ), 0.0, 1.0 );
-        float ink = smoothstep( 0.58, 0.82, rim );
-        float sunRim = smoothstep( 0.46, 0.68, rim ) * ( 1.0 - ink ) * smoothstep( 0.26, 0.82, okamiLightLvl ) * max( 0.25, nF.y );
-        outgoingLight += vec3( 1.0, 0.96, 0.82 ) * sunRim * ${sunRimStrength.toFixed(3)};
-        outgoingLight = mix( outgoingLight, vec3( 0.012, 0.009, 0.018 ), ink * ${inkStrength.toFixed(3)} );
+        float ink = smoothstep( 0.62, 0.86, rim );
+        float sunRim = smoothstep( 0.46, 0.70, rim ) * ( 1.0 - ink ) * smoothstep( 0.24, 0.80, okamiLightLvl ) * max( 0.25, nF.y );
+        outgoingLight += vec3( 1.0, 0.96, 0.84 ) * sunRim * ${(sunRimStrength * 1.15).toFixed(3)};
+        outgoingLight = mix( outgoingLight, vec3( 0.020, 0.016, 0.028 ), ink * ${(inkStrength * 0.82).toFixed(3)} );
 
-        // 5. Foliage leaf-cluster alpha border manga ink contour (#17121b)
+        // Soft watercolor petal/leaf rim ink on tree canopies (clean painted foliage clouds, no harsh black speckle)
         ${
           isCanopy
             ? `#ifdef USE_ALPHATEST
-                float leafEdgeInk = 1.0 - smoothstep( 0.40, 0.58, diffuseColor.a );
-                outgoingLight = mix( outgoingLight, vec3( 0.010, 0.007, 0.014 ), leafEdgeInk * 0.94 );
+                float leafEdgeInk = 1.0 - smoothstep( 0.36, 0.56, diffuseColor.a );
+                outgoingLight = mix( outgoingLight, vec3( 0.045, 0.036, 0.058 ), leafEdgeInk * 0.42 );
               #endif`
             : ''
         }
@@ -756,7 +753,7 @@ export class AssetManager {
     const pcKey = usePlayerColor ? playerColor.getHexString() : 'none';
     const glowKey = canopyGlowColor ? canopyGlowColor.getHexString() : '0';
     mat.customProgramCacheKey = () =>
-      `okami-manga-v4-${pcKey}-${isCanopy ? 1 : 0}-${swayWind ? 1 : 0}-${glowKey}-${inkStrength.toFixed(2)}`;
+      `okami-brush-v5-${pcKey}-${isCanopy ? 1 : 0}-${swayWind ? 1 : 0}-${glowKey}-${inkStrength.toFixed(2)}`;
     mat.needsUpdate = true;
   }
 
@@ -800,7 +797,7 @@ export class AssetManager {
           this.applyTextureAnisotropy(mat.aoMap);
 
           if (mat.normalMap) {
-            mat.normalScale.set(1.16, 1.16);
+            mat.normalScale.set(0.42, 0.42);
           }
 
           if (mat.aoMap) {
@@ -1247,7 +1244,9 @@ export class AssetManager {
         path.includes('scaffolding') ||
         path.includes('prop_') ||
         path.includes('era') ||
-        path.includes('yokai_')
+        path.includes('yokai_') ||
+        path.includes('hero_onijutsu') ||
+        path.includes('hero_altar')
       ) {
         continue;
       }

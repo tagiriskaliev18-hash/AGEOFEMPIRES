@@ -733,6 +733,27 @@ def create_armature(name, bone_specs):
     return arm_obj
 
 
+def set_world_rot(pb, rx_deg=0.0, ry_deg=0.0, rz_deg=0.0):
+    """
+    Apply an exact world-space rotation (degrees) cleanly in bone-local pose space.
+    Order is Mz @ Mx @ My so `ry_deg` ALWAYS abducts a hanging arm cleanly outward
+    before `rx_deg` swings it forward/upward and `rz_deg` twists horizontally!
+    """
+    R = pb.bone.matrix_local.to_3x3()
+    Mx = Matrix.Rotation(math.radians(rx_deg), 3, 'X')
+    My = Matrix.Rotation(math.radians(ry_deg), 3, 'Y')
+    Mz = Matrix.Rotation(math.radians(rz_deg), 3, 'Z')
+    M_w = Mz @ Mx @ My
+    M_l = R.inverted() @ M_w @ R
+    pb.rotation_euler = M_l.to_euler('XYZ')
+
+
+def set_world_loc(pb, wx=0.0, wy=0.0, wz=0.0):
+    """Apply an exact world-space translation (wx, wy, wz) cleanly in bone-local pose space."""
+    R = pb.bone.matrix_local.to_3x3()
+    pb.location = R.inverted() @ Vector((wx, wy, wz))
+
+
 def bake_action_to_nla(arm_obj, clip_name, num_frames, pose_fn, loop=True):
     """
     Samples `pose_fn(pose_bones, phase_0_to_1)` across `num_frames`, inserts clean
@@ -1117,135 +1138,198 @@ def build_oni(mats):
 
     mesh_obj = mb.build_object(arm)
 
-    # --- 5 EXPRESSIVE SKELETAL ANIMATIONS FOR ONI ---
+    # --- 6 ANATOMICALLY GROUNDED, HEAVY SKELETAL ANIMATIONS FOR ONI & ONIJUTSU (WORLD-SPACE BIOMECHANICS) ---
+    # World coordinates: front = -Y, back = +Y, up = +Z, left = +X, right = -X
+    # +rx leans upright torso FORWARD (-Y); -rx raises hanging arm FORWARD & UP (-Y -> +Z)!
+    # +ry moves hanging right arm OUTWARD to the right (-X); -rz twists front toward RIGHT (-X)!
     def oni_idle(pb, t):
         w = t * math.pi * 2.0
-        breath = math.sin(w)
-        pb["Pelvis"].location = (0, 0, -0.03 + breath * 0.025)
-        pb["Spine1"].rotation_euler = (0.06 + breath * 0.04, 0, math.sin(w * 0.5) * 0.06)
-        pb["Spine2"].rotation_euler = (0.05 + breath * 0.05, 0, math.sin(w) * 0.05)
-        pb["Head"].rotation_euler = (-0.06 - breath * 0.05, 0, math.sin(w - 0.6) * 0.22)
-        pb["Jaw"].rotation_euler = (max(0.0, math.sin(w * 2.0)) * 0.24, 0, 0)
-        # Resting club with heavy menace, left fist clenching
-        pb["UpperArmR"].rotation_euler = (0.28 + breath * 0.08, -0.18, -0.12)
-        pb["ForearmR"].rotation_euler = (-0.42 - breath * 0.08, 0, 0.15)
-        pb["Weapon"].rotation_euler = (0.12 + math.sin(w - 0.5) * 0.10, 0, 0)
-        pb["UpperArmL"].rotation_euler = (-0.12 - breath * 0.06, 0.14, 0.18)
-        pb["ForearmL"].rotation_euler = (-0.36 + math.sin(w * 2.0) * 0.12, 0, -0.15)
-        pb["ThighL"].rotation_euler = (-0.08, 0, 0.10)
-        pb["ShinL"].rotation_euler = (0.14, 0, 0)
-        pb["ThighR"].rotation_euler = (0.06, 0, -0.10)
-        pb["ShinR"].rotation_euler = (0.10, 0, 0)
+        b = math.sin(w)
+        set_world_loc(pb["Pelvis"], 0.0, 0.0, -0.04 + b * 0.022)
+        set_world_rot(pb["Spine1"], 5 + b * 2.0, 0, -4 + math.sin(w * 0.5) * 2.5)
+        set_world_rot(pb["Spine2"], 5 + b * 2.5, 0, -4)
+        set_world_rot(pb["Head"], -6 - b * 2.5, 0, math.sin(w - 0.5) * 9)
+        set_world_rot(pb["Jaw"], max(0.0, math.sin(w * 2.0)) * 11, 0, 0)
+        # Combat-ready Kanabo stance: right arm cleanly outside torso, club held forward-up
+        set_world_rot(pb["UpperArmR"], -22 - b * 3, 18, -4)
+        set_world_rot(pb["ForearmR"], -22 - b * 3, 0, 4)
+        set_world_rot(pb["Weapon"], 10 + math.sin(w - 0.4) * 5, 0, 0)
+        set_world_rot(pb["UpperArmL"], -18 + b * 3, -22, 4)
+        set_world_rot(pb["ForearmL"], -26 + math.sin(w * 2.0) * 5, 0, -4)
+        set_world_rot(pb["ThighL"], -10, -4, 5)
+        set_world_rot(pb["ShinL"], 18, 0, 0)
+        set_world_rot(pb["ThighR"], 8, 4, -5)
+        set_world_rot(pb["ShinR"], 14, 0, 0)
 
     def oni_walk(pb, t):
         w = t * math.pi * 2.0
         s = math.sin(w)
         c = math.cos(w)
-        pb["Pelvis"].location = (s * 0.04, 0, abs(c) * 0.07 - 0.05)
-        pb["Pelvis"].rotation_euler = (0.06, s * 0.07, -s * 0.12)
-        pb["Spine1"].rotation_euler = (0.10, -s * 0.05, s * 0.15)
-        pb["Spine2"].rotation_euler = (0.08, -s * 0.06, s * 0.14)
-        pb["Head"].rotation_euler = (-0.08, 0, -s * 0.10)
-        pb["ThighL"].rotation_euler = (s * 0.52, 0, 0.06)
-        pb["ShinL"].rotation_euler = (max(0.0, -c) * 0.65 + 0.12, 0, 0)
-        pb["FootL"].rotation_euler = (-s * 0.25, 0, 0)
-        pb["ThighR"].rotation_euler = (-s * 0.52, 0, -0.06)
-        pb["ShinR"].rotation_euler = (max(0.0, c) * 0.65 + 0.12, 0, 0)
-        pb["FootR"].rotation_euler = (s * 0.25, 0, 0)
-        pb["UpperArmL"].rotation_euler = (-s * 0.48, 0.10, 0.14)
-        pb["ForearmL"].rotation_euler = (-0.42 - max(0.0, s) * 0.25, 0, 0)
-        pb["UpperArmR"].rotation_euler = (s * 0.35 + 0.25, -0.12, -0.10)
-        pb["ForearmR"].rotation_euler = (-0.48, 0, 0.12)
-        pb["Weapon"].rotation_euler = (0.18 + c * 0.12, 0, 0)
+        set_world_loc(pb["Pelvis"], s * 0.04, 0.0, abs(c) * 0.06 - 0.06)
+        set_world_rot(pb["Pelvis"], 5, s * 3, -s * 7)
+        set_world_rot(pb["Spine1"], 7, -s * 2, s * 8)
+        set_world_rot(pb["Spine2"], 6, -s * 2, s * 7)
+        set_world_rot(pb["Head"], -8, 0, -s * 5)
+        set_world_rot(pb["ThighL"], -s * 30, -3, 4)
+        set_world_rot(pb["ShinL"], max(0.0, c) * 38 + 10, 0, 0)
+        set_world_rot(pb["FootL"], s * 14, 0, 0)
+        set_world_rot(pb["ThighR"], s * 30, 3, -4)
+        set_world_rot(pb["ShinR"], max(0.0, -c) * 38 + 10, 0, 0)
+        set_world_rot(pb["FootR"], -s * 14, 0, 0)
+        set_world_rot(pb["UpperArmL"], s * 28 - 14, -22, 4)
+        set_world_rot(pb["ForearmL"], -24 - max(0.0, -s) * 14, 0, -4)
+        set_world_rot(pb["UpperArmR"], -s * 16 - 24, 20, -4)
+        set_world_rot(pb["ForearmR"], -24, 0, 4)
+        set_world_rot(pb["Weapon"], 12 + c * 6, 0, 0)
 
     def oni_run(pb, t):
         w = t * math.pi * 2.0
         s = math.sin(w)
         c = math.cos(w)
-        pb["Pelvis"].location = (s * 0.06, 0, abs(c) * 0.13 - 0.10)
-        pb["Pelvis"].rotation_euler = (0.24, s * 0.10, -s * 0.18)
-        pb["Spine1"].rotation_euler = (0.22, 0, s * 0.22)
-        pb["Spine2"].rotation_euler = (0.16, 0, s * 0.20)
-        pb["Head"].rotation_euler = (-0.28, 0, -s * 0.12)
-        pb["Jaw"].rotation_euler = (0.28, 0, 0)
-        pb["ThighL"].rotation_euler = (s * 0.82 - 0.12, 0, 0.08)
-        pb["ShinL"].rotation_euler = (max(0.0, -c) * 0.95 + 0.20, 0, 0)
-        pb["ThighR"].rotation_euler = (-s * 0.82 - 0.12, 0, -0.08)
-        pb["ShinR"].rotation_euler = (max(0.0, c) * 0.95 + 0.20, 0, 0)
-        pb["UpperArmL"].rotation_euler = (-s * 0.72 - 0.2, 0.15, 0.22)
-        pb["ForearmL"].rotation_euler = (-0.65, 0, 0)
-        # Club raised back ready to crush!
-        pb["UpperArmR"].rotation_euler = (0.75 + s * 0.25, -0.25, -0.25)
-        pb["ForearmR"].rotation_euler = (-0.65, 0, 0.20)
-        pb["Weapon"].rotation_euler = (-0.35 + c * 0.15, 0, 0)
+        set_world_loc(pb["Pelvis"], s * 0.06, -0.04, abs(c) * 0.11 - 0.10)
+        set_world_rot(pb["Pelvis"], 14, s * 4, -s * 10)
+        set_world_rot(pb["Spine1"], 14, 0, s * 11)
+        set_world_rot(pb["Spine2"], 10, 0, s * 9)
+        set_world_rot(pb["Head"], -18, 0, -s * 6)
+        set_world_rot(pb["Jaw"], 16, 0, 0)
+        set_world_rot(pb["ThighL"], -s * 44 - 8, -4, 5)
+        set_world_rot(pb["ShinL"], max(0.0, c) * 52 + 16, 0, 0)
+        set_world_rot(pb["ThighR"], s * 44 - 8, 4, -5)
+        set_world_rot(pb["ShinR"], max(0.0, -c) * 52 + 16, 0, 0)
+        set_world_rot(pb["UpperArmL"], s * 38 - 22, -24, 6)
+        set_world_rot(pb["ForearmL"], -36, 0, -6)
+        # Club raised cleanly forward-right ready to crush!
+        set_world_rot(pb["UpperArmR"], -42 - s * 12, 24, -6)
+        set_world_rot(pb["ForearmR"], -28, 0, 6)
+        set_world_rot(pb["Weapon"], 4 + c * 8, 0, 0)
 
     def oni_attack(pb, t):
-        # 0.0..0.42: massive overhead windup with roar; 0.42..0.60: brutal ground smash!; 0.60..1.0: recoil & lift
-        if t < 0.42:
-            k = math.sin((t / 0.42) * math.pi * 0.5)
-            pb["Pelvis"].location = (0, 0.06 * k, 0.08 * k)
-            pb["Spine1"].rotation_euler = (-0.34 * k, 0, -0.28 * k)
-            pb["Spine2"].rotation_euler = (-0.32 * k, 0, -0.30 * k)
-            pb["Head"].rotation_euler = (-0.28 * k, 0, 0.18 * k)
-            pb["Jaw"].rotation_euler = (0.48 * k, 0, 0)
-            pb["UpperArmR"].rotation_euler = (2.25 * k, -0.22 * k, -0.35 * k)
-            pb["ForearmR"].rotation_euler = (-0.55 * k, 0, 0.28 * k)
-            pb["Weapon"].rotation_euler = (-0.42 * k, 0, 0)
-            pb["UpperArmL"].rotation_euler = (1.15 * k, 0.25 * k, 0.35 * k)
-            pb["ForearmL"].rotation_euler = (-0.70 * k, 0, -0.20 * k)
-            pb["ThighL"].rotation_euler = (-0.28 * k, 0, 0.10)
-            pb["ShinL"].rotation_euler = (0.35 * k, 0, 0)
-        elif t < 0.62:
-            k = (t - 0.42) / 0.20
-            e = k * k * (3.0 - 2.0 * k)
-            pb["Pelvis"].location = (0, 0.06 - 0.22 * e, 0.08 - 0.28 * e)
-            pb["Spine1"].rotation_euler = (-0.34 + 0.88 * e, 0, -0.28 + 0.65 * e)
-            pb["Spine2"].rotation_euler = (-0.32 + 0.82 * e, 0, -0.30 + 0.68 * e)
-            pb["Head"].rotation_euler = (-0.28 + 0.50 * e, 0, 0.18 - 0.35 * e)
-            pb["Jaw"].rotation_euler = (0.48 - 0.18 * e, 0, 0)
-            pb["UpperArmR"].rotation_euler = (2.25 - 3.35 * e, -0.22 + 0.45 * e, -0.35 + 0.55 * e)
-            pb["ForearmR"].rotation_euler = (-0.55 + 0.32 * e, 0, 0.28 - 0.30 * e)
-            pb["Weapon"].rotation_euler = (-0.42 + 1.15 * e, 0, 0)
-            pb["UpperArmL"].rotation_euler = (1.15 - 1.75 * e, 0.25, 0.35)
-            pb["ForearmL"].rotation_euler = (-0.70 + 0.40 * e, 0, 0)
-            pb["ThighL"].rotation_euler = (-0.28 + 0.55 * e, 0, 0.10)
-            pb["ShinL"].rotation_euler = (0.35 + 0.25 * e, 0, 0)
-            pb["ThighR"].rotation_euler = (-0.30 * e, 0, -0.10)
-            pb["ShinR"].rotation_euler = (0.42 * e, 0, 0)
+        """
+        Heavy Overhead Kanabo Ground-Smash (100% anatomically grounded, clear silhouette!):
+          0.00..0.40: Coiled anticipation — torso arches back & twists right, right arm lifts
+                      Kanabo HIGH above right shoulder (clear of head/horns), left arm counter-balances.
+          0.40..0.56: Explosive forward-downward whip — torso slams forward straight along -Y,
+                      driving Kanabo straight down into the ground in front of Oni!
+          0.56..0.72: Impact hold — heavy mass absorbed in deep knee bend & low planted club.
+          0.72..1.00: Grounded heave recovery back to combat stance (matches t=0 seamlessly).
+        """
+        def lerp(a, b, k):
+            return a + (b - a) * k
+
+        # (pz, py, sp1x, sp1z, sp2x, sp2z, hx, jx,
+        #  uaRx, uaRy, uaRz, faRx, wx, wy, wz, uaLx, uaLy, faLx,
+        #  thLx, shLx, thRx, shRx)
+        p_ready  = (-0.04,  0.00,   5,  -4,   5,  -4,  -6,  0,  -22, 18,  -4, -22,  10,  0,  0, -18, -22, -26, -10, 18,   8, 14)
+        p_windup = (-0.08,  0.06,  -8, -16,  -8, -14,  12, 24, -124, 34, -10, -14,  58,  0,  0, -48, -28, -20, -20, 30,  14, 20)
+        p_impact = (-0.20, -0.15,  20,   6,  18,   6, -24, 14,  -54, 14,  -6,  -8,  72,  0,  0,  32, -26, -18, -36, 48,  26, 36)
+        p_hold   = (-0.22, -0.16,  22,   7,  20,   7, -26,  8,  -50, 12,  -5,  -6,  76,  0,  0,  36, -28, -16, -38, 50,  28, 38)
+
+        if t < 0.40:
+            k = math.sin((t / 0.40) * math.pi * 0.5)
+            cur = [lerp(a, b, k) for a, b in zip(p_ready, p_windup)]
+        elif t < 0.56:
+            u = (t - 0.40) / 0.16
+            k = u * u * (3.0 - 2.0 * u)
+            k = k * 0.35 + (u ** 2.4) * 0.65
+            cur = [lerp(a, b, k) for a, b in zip(p_windup, p_impact)]
+        elif t < 0.72:
+            u = (t - 0.56) / 0.16
+            cur = [lerp(a, b, u) for a, b in zip(p_impact, p_hold)]
         else:
-            k = (t - 0.62) / 0.38
-            e = 1.0 - (1.0 - k) ** 2
-            pb["Pelvis"].location = (0, -0.16 * (1.0 - e), -0.20 * (1.0 - e))
-            pb["Spine1"].rotation_euler = (0.54 * (1.0 - e), 0, 0.37 * (1.0 - e))
-            pb["Spine2"].rotation_euler = (0.50 * (1.0 - e), 0, 0.38 * (1.0 - e))
-            pb["Head"].rotation_euler = (0.22 * (1.0 - e), 0, -0.17 * (1.0 - e))
-            pb["Jaw"].rotation_euler = (0.30 * (1.0 - e), 0, 0)
-            pb["UpperArmR"].rotation_euler = (-1.10 * (1.0 - e) + 0.28 * e, 0.23 * (1.0 - e), 0.20 * (1.0 - e))
-            pb["ForearmR"].rotation_euler = (-0.23 * (1.0 - e) - 0.42 * e, 0, 0)
-            pb["Weapon"].rotation_euler = (0.73 * (1.0 - e) + 0.12 * e, 0, 0)
-            pb["UpperArmL"].rotation_euler = (-0.60 * (1.0 - e) - 0.12 * e, 0.15, 0.18)
-            pb["ThighL"].rotation_euler = (0.27 * (1.0 - e), 0, 0.10)
-            pb["ShinL"].rotation_euler = (0.60 * (1.0 - e), 0, 0)
+            u = (t - 0.72) / 0.28
+            k = u * u * (3.0 - 2.0 * u)
+            cur = [lerp(a, b, k) for a, b in zip(p_hold, p_ready)]
+
+        (pz, py, sp1x, sp1z, sp2x, sp2z, hx, jx,
+         uaRx, uaRy, uaRz, faRx, wx, wy, wz, uaLx, uaLy, faLx,
+         thLx, shLx, thRx, shRx) = cur
+
+        set_world_loc(pb["Pelvis"], 0.0, py, pz)
+        set_world_rot(pb["Spine1"], sp1x, 0, sp1z)
+        set_world_rot(pb["Spine2"], sp2x, 0, sp2z)
+        set_world_rot(pb["Head"], hx, 0, -(sp1z + sp2z) * 0.75)
+        set_world_rot(pb["Jaw"], jx, 0, 0)
+        set_world_rot(pb["UpperArmR"], uaRx, uaRy, uaRz)
+        set_world_rot(pb["ForearmR"], faRx, 0, 4)
+        set_world_rot(pb["Weapon"], wx, wy, wz)
+        set_world_rot(pb["UpperArmL"], uaLx, uaLy, 4)
+        set_world_rot(pb["ForearmL"], faLx, 0, -4)
+        set_world_rot(pb["ThighL"], thLx, -4, 5)
+        set_world_rot(pb["ShinL"], shLx, 0, 0)
+        set_world_rot(pb["ThighR"], thRx, 4, -5)
+        set_world_rot(pb["ShinR"], shRx, 0, 0)
+
+    def oni_attack2(pb, t):
+        """
+        Heavy Horizontal Kanabo Sweep Cleave (wide right-to-left crushing arc across the front!):
+          0.00..0.38: Windup wide to the right (-X) with twisted torso & cocked horizontal club.
+          0.38..0.58: Sweeping horizontal right-to-left smash across front (-Y -> +X)!
+          0.58..0.72: Follow-through settle.
+          0.72..1.00: Smooth return to combat stance.
+        """
+        def lerp(a, b, k):
+            return a + (b - a) * k
+
+        p_ready  = (-0.04,  0.00,  5,  -4,  5,  -4,  -6,  0, -22, 18,  -4, -22, 10,   0,   0, -18, -22, -26, -10, 18,  8, 14)
+        p_wind   = (-0.08,  0.04,  6, -24,  6, -22,  -4, 22, -46, 58, -24, -18, 44,  10, -26, -38, -26, -24, -18, 26, 12, 20)
+        p_sweep  = (-0.14, -0.10, 14,  22, 12,  20, -14, 14, -76, 12,  26, -16, 58, -10,  28,  38, -30, -20, -28, 38, 22, 30)
+        p_follow = (-0.12, -0.08, 12,  25, 10,  22, -12,  6, -70, 10,  30, -18, 62, -12,  32,  42, -30, -18, -26, 36, 20, 28)
+
+        if t < 0.38:
+            k = math.sin((t / 0.38) * math.pi * 0.5)
+            cur = [lerp(a, b, k) for a, b in zip(p_ready, p_wind)]
+        elif t < 0.58:
+            u = (t - 0.38) / 0.20
+            k = u * u * (3.0 - 2.0 * u)
+            k = k * 0.35 + (u ** 2.1) * 0.65
+            cur = [lerp(a, b, k) for a, b in zip(p_wind, p_sweep)]
+        elif t < 0.72:
+            u = (t - 0.58) / 0.14
+            cur = [lerp(a, b, u) for a, b in zip(p_sweep, p_follow)]
+        else:
+            u = (t - 0.72) / 0.28
+            k = u * u * (3.0 - 2.0 * u)
+            cur = [lerp(a, b, k) for a, b in zip(p_follow, p_ready)]
+
+        (pz, py, sp1x, sp1z, sp2x, sp2z, hx, jx,
+         uaRx, uaRy, uaRz, faRx, wx, wy, wz, uaLx, uaLy, faLx,
+         thLx, shLx, thRx, shRx) = cur
+
+        set_world_loc(pb["Pelvis"], 0.0, py, pz)
+        set_world_rot(pb["Spine1"], sp1x, 0, sp1z)
+        set_world_rot(pb["Spine2"], sp2x, 0, sp2z)
+        set_world_rot(pb["Head"], hx, 0, -(sp1z + sp2z) * 0.75)
+        set_world_rot(pb["Jaw"], jx, 0, 0)
+        set_world_rot(pb["UpperArmR"], uaRx, uaRy, uaRz)
+        set_world_rot(pb["ForearmR"], faRx, 0, 6)
+        set_world_rot(pb["Weapon"], wx, wy, wz)
+        set_world_rot(pb["UpperArmL"], uaLx, uaLy, 4)
+        set_world_rot(pb["ForearmL"], faLx, 0, -4)
+        set_world_rot(pb["ThighL"], thLx, -4, 5)
+        set_world_rot(pb["ShinL"], shLx, 0, 0)
+        set_world_rot(pb["ThighR"], thRx, 4, -5)
+        set_world_rot(pb["ShinR"], shRx, 0, 0)
 
     def oni_death(pb, t):
         e = min(1.0, t * 1.15)
         e2 = e * e * (3.0 - 2.0 * e)
-        pb["Pelvis"].location = (0, 0.45 * e2, -0.88 * e2)
-        pb["Pelvis"].rotation_euler = (-1.45 * e2, 0.18 * e2, 0.22 * e2)
-        pb["Spine1"].rotation_euler = (-0.25 * e2, 0, 0)
-        pb["Head"].rotation_euler = (-0.42 * e2, 0.25 * e2, 0.20 * e2)
-        pb["Jaw"].rotation_euler = (0.42 * e2, 0, 0)
-        pb["UpperArmL"].rotation_euler = (-0.35 * e2, 0.85 * e2, 0.60 * e2)
-        pb["UpperArmR"].rotation_euler = (0.25 * e2, -0.95 * e2, -0.55 * e2)
-        pb["Weapon"].rotation_euler = (0.65 * e2, 0.30 * e2, 0)
-        pb["ThighL"].rotation_euler = (0.35 * e2, 0, 0.22 * e2)
-        pb["ShinL"].rotation_euler = (0.60 * e2, 0, 0)
-        pb["ThighR"].rotation_euler = (0.18 * e2, 0, -0.18 * e2)
+        set_world_loc(pb["Pelvis"], 0.0, 0.42 * e2, -0.84 * e2)
+        set_world_rot(pb["Pelvis"], -82 * e2, 10 * e2, 12 * e2)
+        set_world_rot(pb["Spine1"], -14 * e2, 0, 0)
+        set_world_rot(pb["Head"], -24 * e2, 14 * e2, 12 * e2)
+        set_world_rot(pb["Jaw"], 24 * e2, 0, 0)
+        set_world_rot(pb["UpperArmL"], -20 * e2, -48 * e2, 34 * e2)
+        set_world_rot(pb["UpperArmR"], -14 * e2, 54 * e2, -32 * e2)
+        set_world_rot(pb["Weapon"], 36 * e2, 18 * e2, 0)
+        set_world_rot(pb["ThighL"], 20 * e2, 0, 12 * e2)
+        set_world_rot(pb["ShinL"], 34 * e2, 0, 0)
+        set_world_rot(pb["ThighR"], 10 * e2, 0, -10 * e2)
 
     bake_action_to_nla(arm, "Idle", 56, oni_idle, loop=True)
     bake_action_to_nla(arm, "Walk", 32, oni_walk, loop=True)
     bake_action_to_nla(arm, "Run", 22, oni_run, loop=True)
-    bake_action_to_nla(arm, "Attack", 34, oni_attack, loop=True)
+    bake_action_to_nla(arm, "Attack", 36, oni_attack, loop=True)
+    bake_action_to_nla(arm, "Attack2", 36, oni_attack2, loop=True)
     bake_action_to_nla(arm, "Death", 38, oni_death, loop=False)
     return arm, mesh_obj
 
@@ -2307,17 +2391,92 @@ def render_lineup_preview(exported_paths):
     print(f"[PREVIEW] Rendered 4-yokai rear lineup -> {back_out}")
 
 
+def render_oni_attack_storyboard(oni_glb):
+    """Render 5 key phases of reworked Oni Kanabo Attacks (Ready, Overhead Windup, Ground Smash, Sweep Windup, Sweep Cleave)."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.engine = 'BLENDER_EEVEE' if 'BLENDER_EEVEE' in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items else 'BLENDER_EEVEE_NEXT'
+    scene.render.resolution_x = 1600
+    scene.render.resolution_y = 620
+    world = bpy.data.worlds.new("W")
+    scene.world = world
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs[0].default_value = (0.76, 0.72, 0.65, 1.0)
+    world.node_tree.nodes["Background"].inputs[1].default_value = 0.85
+
+    bpy.ops.object.light_add(type='SUN', location=(5, -7, 9))
+    bpy.context.active_object.data.energy = 3.0
+    bpy.context.active_object.rotation_euler = (0.7, 0.1, 0.4)
+
+    # Clean reference ground plane so feet & club-ground distance are crystal clear
+    bpy.ops.mesh.primitive_plane_add(size=40, location=(0, 0, 0))
+    g_mat = bpy.data.materials.new("GroundRef")
+    g_mat.use_nodes = True
+    g_mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.55, 0.51, 0.44, 1.0)
+    g_mat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.92
+    bpy.context.active_object.data.materials.append(g_mat)
+
+    specs = [
+        (-7.2, "Attack", 0),    # 1. Combat Ready
+        (-3.6, "Attack", 14),   # 2. Overhead Windup Apex
+        ( 0.0, "Attack", 20),   # 3. Overhead Ground Smash
+        ( 3.6, "Attack2", 14),  # 4. Horizontal Sweep Windup
+        ( 7.2, "Attack2", 21),  # 5. Horizontal Sweep Cleave
+    ]
+    for xpos, clip_name, fr in specs:
+        before = set(bpy.data.objects)
+        bpy.ops.import_scene.gltf(filepath=oni_glb)
+        added = [o for o in bpy.data.objects if o not in before]
+        for o in added:
+            if o.parent is None:
+                o.location.x = xpos
+                o.rotation_euler.z = math.radians(38)
+            if o.type == 'ARMATURE' and o.animation_data:
+                for tr in o.animation_data.nla_tracks:
+                    for st in tr.strips:
+                        if st.action and (st.action.name == clip_name or st.action.name.startswith(clip_name + ".")):
+                            o.animation_data.action = st.action
+                for tr in list(o.animation_data.nla_tracks):
+                    o.animation_data.nla_tracks.remove(tr)
+                bpy.context.scene.frame_set(fr)
+                bpy.context.view_layer.update()
+                deps = bpy.context.evaluated_depsgraph_get()
+                for child in list(added):
+                    if child.type == 'MESH' and 'Yokai' in child.name:
+                        ev = child.evaluated_get(deps)
+                        m_copy = bpy.data.meshes.new_from_object(ev)
+                        o_copy = bpy.data.objects.new(f"Freeze_{clip_name}_{fr}", m_copy)
+                        o_copy.matrix_world = child.matrix_world.copy()
+                        scene.collection.objects.link(o_copy)
+        for o in added:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+    bpy.ops.object.camera_add(location=(0.0, -21.5, 4.4))
+    cam = bpy.context.active_object
+    cam.data.lens = 40
+    cam.rotation_euler = (math.radians(80), 0, 0)
+    scene.camera = cam
+
+    out_png = r"C:\Users\user\.gemini\antigravity\brain\cfd49e54-c8d1-47f6-9701-9a5e715ff77e\scratch\oni_attack_storyboard.png"
+    scene.render.filepath = out_png
+    bpy.ops.render.render(write_still=True)
+    print(f"[STORYBOARD] Rendered 5-phase Oni Kanabo Attack -> {out_png}")
+
+
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     os.makedirs(os.path.dirname(PREVIEW_OUT), exist_ok=True)
+    oni_only = "--oni-only" in sys.argv
     exported = []
 
-    for filename, builder in [
+    builders = [("yokai_oni.glb", build_oni)] if oni_only else [
         ("yokai_oni.glb", build_oni),
         ("yokai_tengu.glb", build_tengu),
         ("yokai_kitsune.glb", build_kitsune),
         ("yokai_kappa.glb", build_kappa),
-    ]:
+    ]
+
+    for filename, builder in builders:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bpy.context.scene.render.fps = FPS
         mats = generate_materials()
@@ -2325,8 +2484,10 @@ def main():
         p = export_yokai_glb(filename, arm, mesh)
         exported.append(p)
 
-    render_lineup_preview(exported)
-    print("ALL 4 YOKAI RIGGED GLBS EXPORTED SUCCESSFULLY!")
+    render_oni_attack_storyboard(exported[0])
+    if not oni_only and len(exported) == 4:
+        render_lineup_preview(exported)
+    print("YOKAI EXPORT COMPLETE!")
 
 
 if __name__ == "__main__":

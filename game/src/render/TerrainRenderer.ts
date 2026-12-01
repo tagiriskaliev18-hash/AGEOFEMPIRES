@@ -541,90 +541,105 @@ export class TerrainRenderer {
         vec2 tMapUv;
         computeTerrainWeights( twGrass, twMud, twRoad, twRock, twSand, tMapUv );
 
-        vec2 tUv = vTerrainWorldPos.xz * 0.145;
-        vec2 tUvMacro = vTerrainWorldPos.xz * 0.037 + vec2( 0.37, 0.71 );
-        float macroA = terrainMacroNoise( vTerrainWorldPos.xz * 0.048 );
-        float macroB = terrainMacroNoise( vTerrainWorldPos.xz * 0.115 + vec2( 11.4, 7.2 ) );
-        // Sweeping directional sumi-e / watercolor brush-stroke modulation across meadows & temple paths
+        vec2 tUv = vTerrainWorldPos.xz * 0.115;
+        vec2 tUvMacro = vTerrainWorldPos.xz * 0.034 + vec2( 0.37, 0.71 );
+        float macroA = terrainMacroNoise( vTerrainWorldPos.xz * 0.036 );
+        float macroB = terrainMacroNoise( vTerrainWorldPos.xz * 0.082 + vec2( 11.4, 7.2 ) );
+        // Expressive, sweeping Ōkami fude brush-stroke washes anchored in world space (zero high-freq shimmer!)
+        float flowWarp = ( macroA - 0.5 ) * 1.45 + ( macroB - 0.5 ) * 0.45;
         float brushSweep = terrainMacroNoise( vec2(
-          vTerrainWorldPos.x * 0.09 + vTerrainWorldPos.z * 0.06,
-          vTerrainWorldPos.z * 0.025 - macroA * 0.9
+          vTerrainWorldPos.x * 0.058 + vTerrainWorldPos.z * 0.038,
+          vTerrainWorldPos.z * 0.145 - vTerrainWorldPos.x * 0.095 + flowWarp
         ) );
         float brushBristle = terrainMacroNoise( vec2(
-          vTerrainWorldPos.x * 0.34 + vTerrainWorldPos.z * 0.24,
-          vTerrainWorldPos.z * 0.065 - vTerrainWorldPos.x * 0.045 + macroA * 0.8
+          vTerrainWorldPos.x * 0.16 + vTerrainWorldPos.z * 0.11,
+          vTerrainWorldPos.z * 0.042 - vTerrainWorldPos.x * 0.028 + flowWarp * 0.9
         ) );
-        float strokeMod = 0.88 + brushSweep * 0.16 + ( brushBristle - 0.5 ) * 0.16;
+        // Soft watercolor pigment pooling where broad wet brush washes meet
+        float washEdge = smoothstep( 0.34, 0.50, brushSweep ) * ( 1.0 - smoothstep( 0.52, 0.68, brushSweep ) );
+        float strokeMod = 0.90 + brushSweep * 0.16 + ( brushBristle - 0.5 ) * 0.12 - washEdge * 0.06;
 
         vec3 blendedAlbedo = vec3( 0.0 );
         if ( twGrass > 0.002 ) {
           vec3 gClose = texture( uAlbedoArray, vec3( tUv, 0.0 ) ).rgb;
           vec3 gMacro = texture( uAlbedoArray, vec3( tUvMacro, 0.0 ) ).rgb;
-          vec3 albGrass = mix( gClose, gMacro, 0.32 );
+          vec3 albGrass = mix( gClose, gMacro, 0.58 );
           float gLum = dot( albGrass, vec3( 0.299, 0.587, 0.114 ) );
-          // Rich Shinshu Field sunlit golden-green matcha vs deep jade moss with painted brush strokes
-          vec3 sunlitMatcha = vec3( 0.40, 0.68, 0.20 );
-          vec3 jadeEmerald = vec3( 0.16, 0.42, 0.18 );
-          float meadowMix = clamp( macroA * 0.44 + brushSweep * 0.36 + brushBristle * 0.20, 0.0, 1.0 );
-          vec3 shinshuGrass = mix( jadeEmerald, sunlitMatcha, smoothstep( 0.20, 0.78, meadowMix ) );
-          albGrass = mix( albGrass * vec3( 0.78, 0.92, 0.65 ), shinshuGrass * ( 0.58 + gLum * 0.68 ), 0.76 );
+          // Rich Shinshu Field sunlit golden-matcha vs deep jade watercolor brush washes
+          vec3 sunlitMatcha = vec3( 0.42, 0.69, 0.21 );
+          vec3 jadeEmerald = vec3( 0.16, 0.44, 0.19 );
+          float meadowMix = clamp( macroA * 0.38 + brushSweep * 0.44 + brushBristle * 0.18, 0.0, 1.0 );
+          vec3 shinshuGrass = mix( jadeEmerald, sunlitMatcha, smoothstep( 0.22, 0.78, meadowMix ) );
+          // Subtle pigment bloom along brush transitions
+          shinshuGrass = mix( shinshuGrass, vec3( 0.13, 0.36, 0.17 ), washEdge * 0.28 );
+          albGrass = mix( albGrass * vec3( 0.80, 0.92, 0.68 ), shinshuGrass * ( 0.70 + gLum * 0.48 ), 0.84 );
           albGrass *= strokeMod;
           blendedAlbedo += albGrass * twGrass;
         }
         if ( twMud > 0.002 ) {
           vec3 mClose = texture( uAlbedoArray, vec3( tUv, 1.0 ) ).rgb;
           vec3 mMacro = texture( uAlbedoArray, vec3( tUvMacro, 1.0 ) ).rgb;
-          vec3 albMud = mix( mClose, mMacro, 0.28 );
+          vec3 albMud = mix( mClose, mMacro, 0.55 );
           float mLum = dot( albMud, vec3( 0.299, 0.587, 0.114 ) );
-          vec3 groveJadeMoss = mix( vec3( 0.14, 0.34, 0.17 ), vec3( 0.28, 0.48, 0.19 ), macroB );
-          albMud = mix( albMud * vec3( 0.76, 0.88, 0.66 ), groveJadeMoss * ( 0.56 + mLum * 0.68 ), 0.72 );
+          vec3 groveJadeMoss = mix( vec3( 0.14, 0.35, 0.18 ), vec3( 0.30, 0.50, 0.20 ), smoothstep( 0.22, 0.78, brushSweep ) );
+          albMud = mix( albMud * vec3( 0.78, 0.89, 0.68 ), groveJadeMoss * ( 0.68 + mLum * 0.48 ), 0.82 );
           albMud *= strokeMod;
           blendedAlbedo += albMud * twMud;
         }
         if ( twRoad > 0.002 ) {
-          vec3 albRoad = texture( uAlbedoArray, vec3( tUv * 1.15, 2.0 ) ).rgb;
+          vec3 rClose = texture( uAlbedoArray, vec3( tUv * 1.05, 2.0 ) ).rgb;
+          vec3 rMacro = texture( uAlbedoArray, vec3( tUvMacro * 1.1, 2.0 ) ).rgb;
+          vec3 albRoad = mix( rClose, rMacro, 0.52 );
           float rLum = dot( albRoad, vec3( 0.299, 0.587, 0.114 ) );
-          // Clear warm-ochre temple stone paths with crisp hand-inked sumi border contours
-          vec3 templeOchre = vec3( 0.70, 0.56, 0.36 );
+          // Warm ochre painted temple path with bold, organic hand-brushed sumi-e ink borders
+          vec3 templeOchre = vec3( 0.73, 0.59, 0.39 );
           float shoulderMask = smoothstep( 0.06, 0.36, twRoad ) * ( 1.0 - smoothstep( 0.54, 0.88, twRoad ) );
-          float roadInkBorder = smoothstep( 0.14, 0.24, twRoad ) * ( 1.0 - smoothstep( 0.26, 0.38, twRoad ) );
-          albRoad = mix( albRoad, templeOchre * ( 0.68 + rLum * 0.56 ), 0.70 );
-          albRoad *= mix( vec3( 1.0 ), vec3( 0.66, 0.55, 0.39 ), shoulderMask * 0.64 );
-          albRoad = mix( albRoad, vec3( 0.04, 0.032, 0.045 ), roadInkBorder * ( 0.55 + brushBristle * 0.35 ) );
-          albRoad *= 0.90 + 0.18 * brushSweep;
+          float roadEdgeWobble = ( brushBristle - 0.5 ) * 0.06;
+          float roadInkBorder = smoothstep( 0.14 + roadEdgeWobble, 0.24 + roadEdgeWobble, twRoad )
+                              * ( 1.0 - smoothstep( 0.27 + roadEdgeWobble, 0.40 + roadEdgeWobble, twRoad ) );
+          albRoad = mix( albRoad, templeOchre * ( 0.76 + rLum * 0.42 ), 0.80 );
+          albRoad *= mix( vec3( 1.0 ), vec3( 0.68, 0.56, 0.40 ), shoulderMask * 0.58 );
+          albRoad = mix( albRoad, vec3( 0.032, 0.026, 0.038 ), roadInkBorder * ( 0.58 + brushSweep * 0.32 ) );
+          albRoad *= 0.92 + 0.15 * brushSweep;
           blendedAlbedo += albRoad * twRoad;
         }
         if ( twRock > 0.002 ) {
-          vec3 rClose = texture( uAlbedoArray, vec3( tUv * 0.9, 3.0 ) ).rgb;
+          vec3 rClose = texture( uAlbedoArray, vec3( tUv * 0.85, 3.0 ) ).rgb;
           vec3 rMacro = texture( uAlbedoArray, vec3( tUvMacro, 3.0 ) ).rgb;
-          vec3 albRock = mix( rClose, rMacro, 0.32 );
+          vec3 albRock = mix( rClose, rMacro, 0.54 );
           float rkLum = dot( albRock, vec3( 0.299, 0.587, 0.114 ) );
-          // Slate-indigo cliffs with bold hand-inked ridge contours
-          vec3 slateIndigo = vec3( 0.18, 0.22, 0.31 );
-          albRock = mix( albRock, slateIndigo * ( 0.60 + rkLum * 0.72 ), 0.76 );
-          float cliffEdgeInk = smoothstep( 0.68, 0.80, vTerrainWorldNormal.y ) * ( 1.0 - smoothstep( 0.82, 0.91, vTerrainWorldNormal.y ) );
-          albRock = mix( albRock, vec3( 0.015, 0.012, 0.022 ), cliffEdgeInk * 0.78 );
-          albRock *= 0.86 + 0.22 * macroA;
+          // Painted slate-indigo sumi-e cliffs with expressive ink ridge strokes
+          vec3 slateIndigo = mix( vec3( 0.16, 0.20, 0.29 ), vec3( 0.26, 0.30, 0.39 ), brushSweep );
+          albRock = mix( albRock, slateIndigo * ( 0.70 + rkLum * 0.50 ), 0.84 );
+          float cliffEdgeInk = smoothstep( 0.68, 0.80, vTerrainWorldNormal.y ) * ( 1.0 - smoothstep( 0.82, 0.92, vTerrainWorldNormal.y ) );
+          albRock = mix( albRock, vec3( 0.018, 0.014, 0.025 ), cliffEdgeInk * 0.72 );
+          albRock *= 0.88 + 0.20 * macroA;
           blendedAlbedo += albRock * twRock;
         }
         if ( twSand > 0.002 ) {
-          vec3 albSand = texture( uAlbedoArray, vec3( tUv * 1.1, 4.0 ) ).rgb;
+          vec3 sClose = texture( uAlbedoArray, vec3( tUv, 4.0 ) ).rgb;
+          vec3 sMacro = texture( uAlbedoArray, vec3( tUvMacro, 4.0 ) ).rgb;
+          vec3 albSand = mix( sClose, sMacro, 0.54 );
           float sLum = dot( albSand, vec3( 0.299, 0.587, 0.114 ) );
-          vec3 riverPebbleIvory = vec3( 0.58, 0.53, 0.41 );
-          albSand = mix( albSand, riverPebbleIvory * ( 0.66 + sLum * 0.58 ), 0.60 );
-          albSand *= 0.90 + 0.14 * macroB;
+          vec3 riverPebbleIvory = vec3( 0.62, 0.56, 0.44 );
+          albSand = mix( albSand, riverPebbleIvory * ( 0.74 + sLum * 0.44 ), 0.74 );
+          albSand *= 0.92 + 0.14 * brushSweep;
           blendedAlbedo += albSand * twSand;
         }
 
-        // Hand-inked topographic contour lines along slopes and cliff faces
+        // Anti-aliased hand-brushed topographic ink strokes on steep slopes & cliff ridges
         float tSlope = 1.0 - clamp( vTerrainWorldNormal.y, 0.0, 1.0 );
-        float topoWave = fract( vTerrainWorldPos.y * 1.4 + ( brushBristle - 0.5 ) * 0.12 );
+        float topoCoord = vTerrainWorldPos.y * 1.15 + ( brushBristle - 0.5 ) * 0.22;
+        float topoFw = clamp( fwidth( topoCoord ), 0.02, 0.45 );
+        float topoWave = fract( topoCoord );
         float topoDist = abs( topoWave - 0.5 ) * 2.0;
-        float topoInkLine = ( 1.0 - smoothstep( 0.04, 0.13, topoDist ) ) * smoothstep( 0.18, 0.28, tSlope );
-        blendedAlbedo = mix( blendedAlbedo, vec3( 0.016, 0.013, 0.024 ), topoInkLine * 0.74 );
+        float topoInkLine = ( 1.0 - smoothstep( 0.05, 0.16 + topoFw * 1.2, topoDist ) )
+                          * smoothstep( 0.20, 0.34, tSlope )
+                          * ( 1.0 - smoothstep( 0.24, 0.45, topoFw ) );
+        blendedAlbedo = mix( blendedAlbedo, vec3( 0.022, 0.018, 0.032 ), topoInkLine * 0.64 );
 
         float wetBank = 1.0 - smoothstep( uWaterLevel - 0.15, uWaterLevel + 0.35, vTerrainWorldPos.y );
-        vec3 wetTint = mix( vec3( 1.0 ), vec3( 0.54, 0.58, 0.64 ), wetBank * 0.78 );
+        vec3 wetTint = mix( vec3( 1.0 ), vec3( 0.56, 0.60, 0.66 ), wetBank * 0.72 );
         diffuseColor.rgb *= blendedAlbedo * wetTint;`,
       );
 
@@ -634,11 +649,11 @@ export class TerrainRenderer {
         float blendedRough = 0.0;
         if ( twGrass > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv, 0.0 ) ).g * twGrass;
         if ( twMud > 0.002 )  blendedRough += texture( uRoughArray, vec3( tUv, 1.0 ) ).g * twMud;
-        if ( twRoad > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv * 1.15, 2.0 ) ).g * twRoad;
-        if ( twRock > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv * 0.9, 3.0 ) ).g * twRock;
-        if ( twSand > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv * 1.1, 4.0 ) ).g * twSand;
+        if ( twRoad > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv * 1.05, 2.0 ) ).g * twRoad;
+        if ( twRock > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv * 0.85, 3.0 ) ).g * twRock;
+        if ( twSand > 0.002 ) blendedRough += texture( uRoughArray, vec3( tUv, 4.0 ) ).g * twSand;
         float wetRoughMask = 1.0 - smoothstep( uWaterLevel - 0.15, uWaterLevel + 0.35, vTerrainWorldPos.y );
-        roughnessFactor = clamp( mix( roughness * blendedRough, 0.24, wetRoughMask * 0.64 ), 0.24, 0.98 );`,
+        roughnessFactor = clamp( mix( max( 0.84, roughness * blendedRough ), 0.34, wetRoughMask * 0.58 ), 0.34, 0.98 );`,
       );
 
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -647,11 +662,12 @@ export class TerrainRenderer {
         vec3 blendedN = vec3( 0.0, 0.0, 0.001 );
         if ( twGrass > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv, 0.0 ) ).xyz * 2.0 - 1.0 ) * twGrass;
         if ( twMud > 0.002 )  blendedN += ( texture( uNormalArray, vec3( tUv, 1.0 ) ).xyz * 2.0 - 1.0 ) * twMud;
-        if ( twRoad > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv * 1.15, 2.0 ) ).xyz * 2.0 - 1.0 ) * twRoad;
-        if ( twRock > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv * 0.9, 3.0 ) ).xyz * 2.0 - 1.0 ) * twRock;
-        if ( twSand > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv * 1.1, 4.0 ) ).xyz * 2.0 - 1.0 ) * twSand;
+        if ( twRoad > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv * 1.05, 2.0 ) ).xyz * 2.0 - 1.0 ) * twRoad;
+        if ( twRock > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv * 0.85, 3.0 ) ).xyz * 2.0 - 1.0 ) * twRock;
+        if ( twSand > 0.002 ) blendedN += ( texture( uNormalArray, vec3( tUv, 4.0 ) ).xyz * 2.0 - 1.0 ) * twSand;
         blendedN = normalize( blendedN );
-        blendedN.xy *= 1.15;
+        // Soft painterly normal strength — eliminates high-frequency micro-bump shimmer across meadows!
+        blendedN.xy *= 0.36;
         vec3 tT = normalize( vTerrainViewTangent - normal * dot( normal, vTerrainViewTangent ) );
         vec3 tB = normalize( vTerrainViewBitangent - normal * dot( normal, vTerrainViewBitangent ) );
         normal = normalize( mat3( tT, tB, normal ) * blendedN );`,
@@ -660,47 +676,37 @@ export class TerrainRenderer {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // 3-band Ōkami manga cel grading + luminous indigo shadow lift on terrain
+        // 3-band Ōkami painterly watercolor grading + luminous indigo-sumi shadow lift on terrain
         float tAlbedoLum = max( 0.04, dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) );
         float tDirectLum = dot( reflectedLight.directDiffuse, vec3( 0.299, 0.587, 0.114 ) );
         float tLightLvl = clamp( tDirectLum / tAlbedoLum, 0.0, 1.6 );
-        float tBandMid = smoothstep( 0.14, 0.32, tLightLvl );
-        float tBandHi = smoothstep( 0.62, 0.86, tLightLvl );
-        reflectedLight.directDiffuse *= mix( 0.58, mix( 1.08, 1.18, tBandHi ), tBandMid );
-        vec3 tIndigoShadow = vec3( 0.22, 0.28, 0.46 ) * diffuseColor.rgb * 0.48;
+        float tBrushLight = tLightLvl + ( brushSweep - 0.5 ) * 0.14;
+        float tBandMid = smoothstep( 0.14, 0.34, tBrushLight );
+        float tBandHi = smoothstep( 0.60, 0.86, tBrushLight );
+        reflectedLight.directDiffuse *= mix( 0.62, mix( 1.08, 1.18, tBandHi ), tBandMid );
+        vec3 tIndigoShadow = vec3( 0.20, 0.26, 0.44 ) * diffuseColor.rgb * 0.46;
         reflectedLight.indirectDiffuse = mix( max( reflectedLight.indirectDiffuse * vec3( 0.82, 0.88, 1.10 ), tIndigoShadow ), reflectedLight.indirectDiffuse * 1.08, tBandMid );`,
       );
 
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
-        `// Diagonal sumi-e brush hatching (////) + manga screentone halftone dots (網点) inside cast shadows
-        float tShadowFactor = 1.0 - clamp( tLightLvl / 0.56, 0.0, 1.0 );
-        vec2 thUv = vec2(
-          gl_FragCoord.x * 0.78801 - gl_FragCoord.y * 0.61566,
-          gl_FragCoord.x * 0.61566 + gl_FragCoord.y * 0.78801
+        `// Painterly world-space sumi-e ink wash inside cast shadows (zero screen-space halftone or line shimmer!)
+        float tShadowFactor = 1.0 - clamp( tBrushLight / 0.58, 0.0, 1.0 );
+        float tShadowBrush = smoothstep( 0.32, 0.78, tShadowFactor ) * ( 0.35 + 0.65 * ( 1.0 - brushBristle ) );
+        outgoingLight = mix(
+          outgoingLight,
+          outgoingLight * vec3( 0.64, 0.68, 0.82 ) + vec3( 0.010, 0.012, 0.022 ),
+          tShadowBrush * 0.42
         );
-        float tStrokeGrain = terrainMacroNoise( vec2( floor( thUv.x / 6.0 ), thUv.y * 0.04 ) );
-        float tLine = abs( fract( thUv.x / 6.0 ) - 0.5 ) * 2.0;
-        float tHatch = ( 1.0 - smoothstep( 0.18 * tStrokeGrain, 0.36 * tStrokeGrain + 0.05, tLine ) )
-                     * smoothstep( 0.36, 0.66, tShadowFactor );
-
-        vec2 tstUv = vec2( gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y ) * ( 0.70710678 / 5.0 );
-        float tDotDist = length( fract( tstUv ) - 0.5 );
-        float tToneMask = smoothstep( 0.22, 0.38, tShadowFactor ) * ( 1.0 - smoothstep( 0.72, 0.90, tShadowFactor ) );
-        float tDotRad = mix( 0.12, 0.28, clamp( ( tShadowFactor - 0.22 ) / 0.5, 0.0, 1.0 ) );
-        float tAmiten = ( 1.0 - smoothstep( tDotRad - 0.08, tDotRad + 0.08, tDotDist ) ) * tToneMask;
-
-        outgoingLight = mix( outgoingLight, vec3( 0.015, 0.014, 0.025 ), tAmiten * 0.36 );
-        outgoingLight = mix( outgoingLight, vec3( 0.010, 0.009, 0.018 ), tHatch * 0.44 );
         #include <opaque_fragment>`,
       );
 
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <fog_fragment>',
         `#include <fog_fragment>
-        // Subtle washi paper cross-weave across visible ground
-        float tWashi = ( terrainHash( floor( gl_FragCoord.xy * 0.5 ) ) - 0.5 ) * 0.045;
-        gl_FragColor.rgb *= ( 1.0 + tWashi );
+        // Silky, large-scale world-anchored washi paper warmth (zero screen-space 2px pixel grain!)
+        float tPaperWarmth = ( brushSweep - 0.5 ) * 0.035;
+        gl_FragColor.rgb *= ( 1.0 + tPaperWarmth );
 
         float fogRaw = texture2D( uFogMap, tMapUv ).r * 255.0;
         float exploredT = smoothstep( 0.15, 0.85, fogRaw );
@@ -708,30 +714,27 @@ export class TerrainRenderer {
 
         float luma = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) );
         // Explored (fog == 1): soft sepia-indigo watercolor memory wash
-        vec3 memoryWash = mix( vec3( luma ) * vec3( 0.72, 0.68, 0.64 ), gl_FragColor.rgb * vec3( 0.62, 0.66, 0.78 ), 0.52 );
+        vec3 memoryWash = mix( vec3( luma ) * vec3( 0.74, 0.70, 0.65 ), gl_FragColor.rgb * vec3( 0.64, 0.68, 0.80 ), 0.52 );
 
-        // Unexplored (fog == 0): hand-inked manga ink-wash scroll with swirling cloud outlines + halftone mist
-        vec2 scrollCoord = vTerrainWorldPos.xz * 0.045;
+        // Unexplored (fog == 0): silky hand-brushed sumi-e ink-wash scroll with flowing cloud strokes (no halftone dots!)
+        vec2 scrollCoord = vTerrainWorldPos.xz * 0.042;
         float warpN = terrainMacroNoise( scrollCoord + vec2( 3.1, 7.4 ) );
-        float cloudN = terrainMacroNoise( scrollCoord * 1.8 + vec2( warpN * 1.8, -warpN * 1.4 ) );
-        float cloudPattern = smoothstep( 0.34, 0.74, cloudN );
-        float cloudInkEdgeA = smoothstep( 0.35, 0.42, cloudN ) * ( 1.0 - smoothstep( 0.43, 0.50, cloudN ) );
-        float cloudInkEdgeB = smoothstep( 0.63, 0.68, cloudN ) * ( 1.0 - smoothstep( 0.69, 0.75, cloudN ) );
-        float cloudInkLine = clamp( cloudInkEdgeA + cloudInkEdgeB * 0.75, 0.0, 1.0 );
+        float cloudN = terrainMacroNoise( scrollCoord * 1.7 + vec2( warpN * 1.9, -warpN * 1.5 ) );
+        float cloudPattern = smoothstep( 0.32, 0.76, cloudN );
+        float cloudInkEdgeA = smoothstep( 0.35, 0.42, cloudN ) * ( 1.0 - smoothstep( 0.43, 0.51, cloudN ) );
+        float cloudInkEdgeB = smoothstep( 0.62, 0.68, cloudN ) * ( 1.0 - smoothstep( 0.69, 0.76, cloudN ) );
+        float cloudInkLine = clamp( cloudInkEdgeA + cloudInkEdgeB * 0.65, 0.0, 1.0 );
 
-        vec2 fStUv = vec2( gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y ) * ( 0.70710678 / 5.5 );
-        float fDot = 1.0 - smoothstep( 0.16, 0.26, length( fract( fStUv ) - 0.5 ) );
-        vec3 parchment = vec3( 0.855, 0.788, 0.655 ) * ( 1.0 + tWashi * 1.4 );
-        vec3 sumiCloud = vec3( 0.48, 0.41, 0.34 );
-        vec3 shroudScroll = mix( parchment, sumiCloud, cloudPattern * 0.56 );
-        shroudScroll = mix( shroudScroll, vec3( 0.34, 0.28, 0.23 ), fDot * cloudPattern * 0.38 );
-        shroudScroll = mix( shroudScroll, vec3( 0.12, 0.095, 0.085 ), cloudInkLine * 0.72 );
+        vec3 parchment = vec3( 0.865, 0.802, 0.675 ) * ( 1.0 + ( warpN - 0.5 ) * 0.08 );
+        vec3 sumiCloud = vec3( 0.50, 0.43, 0.36 );
+        vec3 shroudScroll = mix( parchment, sumiCloud, cloudPattern * 0.54 );
+        shroudScroll = mix( shroudScroll, vec3( 0.16, 0.125, 0.110 ), cloudInkLine * 0.62 );
 
         vec3 litOrMemory = mix( memoryWash, gl_FragColor.rgb, visibleT );
         gl_FragColor.rgb = mix( shroudScroll, litOrMemory, exploredT );`,
       );
     };
-    mat.customProgramCacheKey = () => 'okami-shinshu-terrain-manga-v4';
+    mat.customProgramCacheKey = () => 'okami-shinshu-terrain-brush-v5';
     return mat;
   }
 

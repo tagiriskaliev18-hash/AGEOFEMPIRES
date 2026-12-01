@@ -167,48 +167,38 @@ export class WaterRenderer {
           float depthBand = mix(absorb, floor(absorb * 3.0 + 0.5) / 3.0, 0.42);
           vec3 waterBody = mix(shallowCol, deepCol, clamp(depthBand, 0.0, 1.0));
 
-          // Stylized Ukiyo-e / Manga curving ink-wave foam ribbons & scrolling spiral crests (波)
+          // Broad, calm Hokusai ukiyo-e calligraphic wave ribbons (smooth painted strokes, zero high-freq shimmer!)
           vec2 flowDir = vec2(0.70710678, 0.70710678);
           vec2 perpDir = vec2(-0.70710678, 0.70710678);
           float uAlong = dot(vWorldPos.xz, flowDir);
           float vAcross = dot(vWorldPos.xz, perpDir);
 
-          float spiralCurl = sin(vAcross * 0.78 + sin(uAlong * 0.32 - uTime * 0.95) * 1.6);
-          float wavePhase = uAlong * 0.72 - uTime * 1.55 + spiralCurl * 1.35;
+          float spiralCurl = sin(vAcross * 0.52 + sin(uAlong * 0.22 - uTime * 0.70) * 1.45);
+          float wavePhase = uAlong * 0.48 - uTime * 1.15 + spiralCurl * 1.15;
           float waveSin = sin(wavePhase);
-          float crestNoise = fbmRipples(vec2(uAlong * 0.24 - uTime * 0.55, vAcross * 0.72));
-          float waveVal = waveSin + (crestNoise - 0.5) * 0.42;
+          float crestNoise = fbmRipples(vec2(uAlong * 0.16 - uTime * 0.38, vAcross * 0.46));
+          float waveVal = waveSin + (crestNoise - 0.5) * 0.36;
 
-          float depthMask = smoothstep(0.14, 0.55, depth);
-          float ribbonMask = smoothstep(0.78, 0.92, waveVal) * depthMask;
-          // Crisp black sumi-e ink outline tightly hugging the Hokusai foam wave crests
-          float crestInkOutline = smoothstep(0.65, 0.76, waveVal) * (1.0 - smoothstep(0.79, 0.87, waveVal)) * depthMask;
-          float inkShadowMask = smoothstep(0.48, 0.70, waveVal) * (1.0 - ribbonMask) * depthMask;
+          float depthMask = smoothstep(0.16, 0.58, depth);
+          float ribbonMask = smoothstep(0.76, 0.92, waveVal) * depthMask;
+          // Expressive sumi-e fude ink outline hugging the broad Hokusai foam wave crests
+          float crestInkOutline = smoothstep(0.62, 0.75, waveVal) * (1.0 - smoothstep(0.78, 0.88, waveVal)) * depthMask;
+          float inkShadowMask = smoothstep(0.42, 0.68, waveVal) * (1.0 - ribbonMask) * depthMask;
 
-          // Comic horizontal white-and-ink sparkle dashes gliding down the river
-          float laneId = floor(vAcross * 2.2);
-          float laneHash = hash21(vec2(laneId, 3.7));
-          float laneBand = 1.0 - smoothstep(0.05, 0.16, abs(fract(vAcross * 2.2) - 0.5) * 2.0);
-          float dashPhase = fract(uAlong * 0.28 - uTime * (0.95 + laneHash * 0.45) + laneHash * 7.0);
-          float dashLen = smoothstep(0.04, 0.14, dashPhase) * (1.0 - smoothstep(0.32, 0.48, dashPhase));
-          float dashMask = laneBand * dashLen * step(0.42, laneHash) * smoothstep(0.16, 0.58, depth);
-          float isWhiteDash = step(0.66, laneHash);
+          // Broad, tranquil brushed current strokes (replaces noisy thin dashes)
+          float currentWash = smoothstep(0.56, 0.82, valueNoise(vec2(uAlong * 0.14 - uTime * 0.35, vAcross * 0.62)));
 
-          waterBody = mix(waterBody, vec3(0.015, 0.058, 0.12), inkShadowMask * 0.58);
-          vec3 col = mix(waterBody, mix(uSkyColor * 0.68, vec3(0.22, 0.68, 0.74), 0.45), clamp(fresnel * 0.65, 0.0, 0.75));
-          col = mix(col, vec3(0.012, 0.012, 0.022), dashMask * (1.0 - isWhiteDash) * 0.78);
-          col = mix(col, vec3(0.95, 0.97, 0.94), dashMask * isWhiteDash * 0.86);
-          col = mix(col, vec3(0.012, 0.012, 0.022), crestInkOutline * 0.90);
-          col = mix(col, vec3(0.96, 0.98, 0.95), ribbonMask * 0.92);
+          waterBody = mix(waterBody, vec3(0.016, 0.062, 0.13), inkShadowMask * 0.52);
+          waterBody = mix(waterBody, vec3(0.13, 0.50, 0.58), currentWash * 0.24 * depthMask);
+          vec3 col = mix(waterBody, mix(uSkyColor * 0.66, vec3(0.24, 0.68, 0.75), 0.48), clamp(fresnel * 0.58, 0.0, 0.70));
+          col = mix(col, vec3(0.018, 0.018, 0.032), crestInkOutline * 0.84);
+          col = mix(col, vec3(0.95, 0.97, 0.94), ribbonMask * 0.90);
 
-          // Crisp sunlit ivory specular glints + shallow ford riffle sparkle
+          // Soft silky woodblock sun sheen (zero harsh specular sparkle aliasing)
           vec3 H = normalize(L + V);
           float ndoth = max(dot(N, H), 0.0);
-          float specCore = pow(ndoth, 160.0);
-          float specGlint = pow(ndoth, 42.0) * 0.28;
-          float shallowMask = (1.0 - smoothstep(0.02, 0.24, depth)) * smoothstep(0.005, 0.03, depth);
-          float fordSparkle = shallowMask * pow(ndoth, 34.0) * 1.1;
-          col += uSunColor * (specCore * 2.1 + specGlint + fordSparkle);
+          float specSilky = pow(ndoth, 24.0) * 0.26;
+          col += uSunColor * specSilky;
 
           float edgeAlpha = smoothstep(0.0, 0.12, depth);
           float shallowTrans = smoothstep(0.02, 0.24, depth);
@@ -248,20 +238,17 @@ export class WaterRenderer {
           float luma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
           vec3 memoryWash = mix(vec3(luma) * vec3(0.72, 0.68, 0.64), gl_FragColor.rgb * vec3(0.62, 0.66, 0.78), 0.52);
 
-          vec2 scrollCoord = vWorldPos.xz * 0.045;
+          vec2 scrollCoord = vWorldPos.xz * 0.042;
           float warpN = valueNoise(scrollCoord + vec2(3.1, 7.4));
-          float cloudN = valueNoise(scrollCoord * 1.8 + vec2(warpN * 1.8, -warpN * 1.4));
-          float cloudPattern = smoothstep(0.34, 0.74, cloudN);
-          float cloudInkEdgeA = smoothstep(0.35, 0.42, cloudN) * (1.0 - smoothstep(0.43, 0.50, cloudN));
-          float cloudInkEdgeB = smoothstep(0.63, 0.68, cloudN) * (1.0 - smoothstep(0.69, 0.75, cloudN));
-          float cloudInkLine = clamp(cloudInkEdgeA + cloudInkEdgeB * 0.75, 0.0, 1.0);
-          vec2 fStUv = vec2(gl_FragCoord.x - gl_FragCoord.y, gl_FragCoord.x + gl_FragCoord.y) * (0.70710678 / 5.5);
-          float fDot = 1.0 - smoothstep(0.16, 0.26, length(fract(fStUv) - 0.5));
-          vec3 parchment = vec3(0.855, 0.788, 0.655);
-          vec3 sumiCloud = vec3(0.48, 0.41, 0.34);
-          vec3 shroudScroll = mix(parchment, sumiCloud, cloudPattern * 0.56);
-          shroudScroll = mix(shroudScroll, vec3(0.34, 0.28, 0.23), fDot * cloudPattern * 0.38);
-          shroudScroll = mix(shroudScroll, vec3(0.12, 0.095, 0.085), cloudInkLine * 0.72);
+          float cloudN = valueNoise(scrollCoord * 1.7 + vec2(warpN * 1.9, -warpN * 1.5));
+          float cloudPattern = smoothstep(0.32, 0.76, cloudN);
+          float cloudInkEdgeA = smoothstep(0.35, 0.42, cloudN) * (1.0 - smoothstep(0.43, 0.51, cloudN));
+          float cloudInkEdgeB = smoothstep(0.62, 0.68, cloudN) * (1.0 - smoothstep(0.69, 0.76, cloudN));
+          float cloudInkLine = clamp(cloudInkEdgeA + cloudInkEdgeB * 0.65, 0.0, 1.0);
+          vec3 parchment = vec3(0.865, 0.802, 0.675) * (1.0 + (warpN - 0.5) * 0.08);
+          vec3 sumiCloud = vec3(0.50, 0.43, 0.36);
+          vec3 shroudScroll = mix(parchment, sumiCloud, cloudPattern * 0.54);
+          shroudScroll = mix(shroudScroll, vec3(0.16, 0.125, 0.110), cloudInkLine * 0.62);
 
           gl_FragColor.rgb = mix(shroudScroll, mix(memoryWash, gl_FragColor.rgb, visibleT), exploredT);
         }

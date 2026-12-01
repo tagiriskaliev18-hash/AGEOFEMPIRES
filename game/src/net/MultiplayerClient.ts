@@ -99,13 +99,27 @@ interface RawServerLobby {
 
 function normalizeWsUrl(rawAddress: string): string {
   const trimmed = rawAddress.trim();
-  if (trimmed.startsWith('ws://') || trimmed.startsWith('wss://')) {
+  if (/^wss?:\/\//i.test(trimmed)) {
     return trimmed.endsWith('/ws') ? trimmed : `${trimmed.replace(/\/+$/, '')}/ws`;
   }
-  const noProto = trimmed.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-  const hostPort = noProto.includes(':') ? noProto : `${noProto}:7777`;
+  if (/^https:\/\//i.test(trimmed)) {
+    const host = trimmed.slice('https://'.length).replace(/\/.*$/, '');
+    return `wss://${host}/ws`;
+  }
+  if (/^http:\/\//i.test(trimmed)) {
+    const host = trimmed.slice('http://'.length).replace(/\/.*$/, '');
+    return `ws://${host}/ws`;
+  }
+  const noPath = trimmed.replace(/\/.*$/, '');
+  const hasPort = noPath.includes(':');
+  if (!hasPort && /[a-z]/i.test(noPath) && !/^localhost$/i.test(noPath)) {
+    return `wss://${noPath}/ws`;
+  }
+  const hostPort = hasPort ? noPath : `${noPath}:7777`;
   return `ws://${hostPort}/ws`;
 }
+
+const DEFAULT_LOBBY_CIVS: CivId[] = ['oda', 'takeda', 'tokugawa', 'iga', 'uesugi'];
 
 export class MultiplayerSession {
   private ws: WebSocket | null = null;
@@ -118,8 +132,8 @@ export class MultiplayerSession {
     startingAge: 1,
     started: false,
     slots: [
-      { team: 0, name: 'Сёгун-Хост', civ: 'oda', isHuman: true, isHost: true, connected: false },
-      { team: 1, name: 'ИИ Клан 2', civ: 'takeda', isHuman: false, isHost: false, connected: false },
+      { team: 0, name: 'Сёгун-Хост', civ: 'oda', isHuman: true, isHost: true, connected: false, aiEnabled: true },
+      { team: 1, name: 'ИИ Клан 2', civ: 'takeda', isHuman: false, isHost: false, connected: false, aiEnabled: true },
     ],
   };
   private callbacks: MpSessionCallbacks;
@@ -190,6 +204,10 @@ export class MultiplayerSession {
     this.hostAddress = `${displayIp}:${serverPort}`;
     this.browserUrl = `http://${displayIp}:${serverPort}/`;
 
+    const disabledAiTeams = this.lastLobby.slots
+      .slice(0, playerCount)
+      .filter((s) => !s.isHost && !s.isHuman && s.aiEnabled === false)
+      .map((s) => s.team);
     const wsUrl = `ws://127.0.0.1:${serverPort}/ws`;
     this.openSocket(wsUrl, () => {
       this.role = 'host';
@@ -197,9 +215,10 @@ export class MultiplayerSession {
       this.sendRaw({
         type: 'host_open',
         name: hostName,
-        civ: 'oda',
+        civ: this.lastLobby.slots[0]?.civ ?? 'oda',
         playerCount,
         startingAge,
+        disabledAiTeams,
       });
       this.callbacks.onStatus(
         `Сервер запущен на ПК! Друзья могут подключиться по ${this.hostAddress}`,
@@ -255,10 +274,77 @@ export class MultiplayerSession {
   }
 
   public setSlotCiv(team: PlayableTeamId, civ: CivId): void {
+    if (this.role === 'idle') {
+      const slot = this.lastLobby.slots[team];
+      if (slot) {
+        slot.civ = civ;
+        this.callbacks.onLobbyUpdated(this.getLobbyView());
+      }
+      return;
+    }
     this.sendRaw({ type: 'set_civ', team, civ });
   }
 
+  public setSlotAi(team: PlayableTeamId, enabled: boolean): void {
+    if (this.role === 'host' && this.ws?.readyState === WebSocket.OPEN) {
+      this.sendRaw({ type: 'set_slot_ai', team, enabled });
+      return;
+    }
+    if (this.role === 'idle') {
+      const slot = this.lastLobby.slots[team];
+      if (slot && !slot.isHost && !slot.isHuman) {
+        slot.aiEnabled = enabled;
+        slot.name = enabled ? `ИИ Клан ${team + 1}` : 'Пустой слот (без ИИ)';
+        this.callbacks.onLobbyUpdated(this.getLobbyView());
+      }
+    }
+  }
+
+  public setAllBotsEnabled(enabled: boolean): void {
+    if (this.role === 'host' && this.ws?.readyState === WebSocket.OPEN) {
+      this.sendRaw({ type: 'remove_all_ai', enabled });
+      return;
+    }
+    if (this.role === 'idle') {
+      for (const slot of this.lastLobby.slots) {
+        if (!slot.isHost && !slot.isHuman) {
+          slot.aiEnabled = enabled;
+          slot.name = enabled ? `ИИ Клан ${slot.team + 1}` : 'Пустой слот (без ИИ)';
+        }
+      }
+      this.callbacks.onLobbyUpdated(this.getLobbyView());
+    }
+  }
+
   public updateHostConfig(playerCount: PlayerCount, startingAge: Age): void {
+    if (this.role === 'idle') {
+      this.lastLobby.playerCount = playerCount;
+      this.lastLobby.startingAge = startingAge;
+      const nextSlots: MpLobbySlot[] = [];
+      for (let t = 0; t < playerCount; t++) {
+        const prev = this.lastLobby.slots[t];
+        const aiEnabled = prev ? prev.aiEnabled !== false : true;
+        const isHuman = prev ? prev.isHuman : t === 0;
+        nextSlots.push({
+          team: t as PlayableTeamId,
+          name: prev
+            ? prev.name
+            : t === 0
+              ? 'Сёгун-Хост'
+              : aiEnabled
+                ? `ИИ Клан ${t + 1}`
+                : 'Пустой слот (без ИИ)',
+          civ: prev ? prev.civ : (DEFAULT_LOBBY_CIVS[t % DEFAULT_LOBBY_CIVS.length] ?? 'oda'),
+          isHuman,
+          isHost: prev ? prev.isHost : t === 0,
+          connected: false,
+          aiEnabled: isHuman ? true : aiEnabled,
+        });
+      }
+      this.lastLobby.slots = nextSlots;
+      this.callbacks.onLobbyUpdated(this.getLobbyView());
+      return;
+    }
     if (this.role !== 'host') return;
     this.sendRaw({ type: 'set_config', playerCount, startingAge });
   }
@@ -270,10 +356,12 @@ export class MultiplayerSession {
   public launchMatch(): void {
     if (this.role !== 'host') return;
     const pCount = this.lastLobby.playerCount;
-    const slotCivs = this.lastLobby.slots.slice(0, pCount).map((s) => s.civ);
-    const humanTeams = this.lastLobby.slots
-      .slice(0, pCount)
-      .filter((s) => s.isHuman)
+    const visibleSlots = this.lastLobby.slots.slice(0, pCount);
+    const slotCivs = visibleSlots.map((s) => s.civ);
+    const activeSlots = visibleSlots.filter((s) => s.isHost || s.isHuman || s.aiEnabled !== false);
+    const activeTeams = activeSlots.map((s) => s.team);
+    const humanTeams = activeSlots
+      .filter((s) => s.isHost || s.isHuman)
       .map((s) => s.team);
 
     const config: GameConfig = {
@@ -283,6 +371,7 @@ export class MultiplayerSession {
       playerCount: pCount,
       slotCivs,
       humanTeams,
+      activeTeams,
       mapSize: 'medium',
       difficulty: 'normal',
       startingAge: this.lastLobby.startingAge,

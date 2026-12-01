@@ -6,12 +6,20 @@ using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+
+[assembly: AssemblyTitle("OKAMI: Эпоха Сёгуната")]
+[assembly: AssemblyProduct("OKAMI: Эпоха Сёгуната")]
+[assembly: AssemblyCompany("OKAMI Studio")]
+[assembly: AssemblyDescription("Лаунчер и локальный сервер для 3D стратегии OKAMI: Эпоха Сёгуната")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
 
 namespace OkamiLauncher
 {
@@ -349,6 +357,15 @@ namespace OkamiLauncher
             }
             return fallback;
         }
+
+        public static bool GetBool(Dictionary<string, string> fields, string key, bool fallback)
+        {
+            string raw;
+            if (!fields.TryGetValue(key, out raw) || string.IsNullOrEmpty(raw)) return fallback;
+            if (string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase)) return false;
+            return fallback;
+        }
     }
 
     internal sealed class MpSlot
@@ -359,6 +376,7 @@ namespace OkamiLauncher
         public bool IsHuman;
         public bool IsHost;
         public bool Connected;
+        public bool AiEnabled = true;
 
         public MpSlot Clone()
         {
@@ -369,6 +387,7 @@ namespace OkamiLauncher
             s.IsHuman = IsHuman;
             s.IsHost = IsHost;
             s.Connected = Connected;
+            s.AiEnabled = AiEnabled;
             return s;
         }
     }
@@ -566,6 +585,7 @@ namespace OkamiLauncher
                     s.IsHuman = false;
                     s.IsHost = false;
                     s.Connected = false;
+                    s.AiEnabled = true;
                     list.Add(s);
                 }
             }
@@ -598,6 +618,8 @@ namespace OkamiLauncher
                 sb.Append(sl.IsHost ? "true" : "false");
                 sb.Append(",\"connected\":");
                 sb.Append(sl.Connected ? "true" : "false");
+                sb.Append(",\"aiEnabled\":");
+                sb.Append(sl.AiEnabled ? "true" : "false");
                 sb.Append('}');
             }
             sb.Append("]}");
@@ -680,6 +702,7 @@ namespace OkamiLauncher
                         s0.IsHuman = true;
                         s0.IsHost = true;
                         s0.Connected = true;
+                        s0.AiEnabled = false;
 
                         peer.IsHost = true;
                         peer.Team = 0;
@@ -770,6 +793,38 @@ namespace OkamiLauncher
                         break;
                     }
 
+                    case "set_slot_ai":
+                    {
+                        if (_hostId != peerId) return;
+                        int t = JsonMini.GetInt(fields, "team", -1);
+                        if (t <= 0 || t >= _slots.Count) return;
+                        MpSlot sl = _slots[t];
+                        if (sl.IsHuman) return;
+                        bool enabled = fields.ContainsKey("enabled")
+                            ? JsonMini.GetBool(fields, "enabled", sl.AiEnabled)
+                            : JsonMini.GetBool(fields, "aiEnabled", !sl.AiEnabled);
+                        sl.AiEnabled = enabled;
+                        sl.Name = enabled ? ("ИИ Клан " + (t + 1)) : ("Пустой слот " + (t + 1));
+                        BroadcastLobbyLocked();
+                        break;
+                    }
+
+                    case "remove_all_ai":
+                    {
+                        if (_hostId != peerId) return;
+                        for (int i = 1; i < _slots.Count; i++)
+                        {
+                            MpSlot sl = _slots[i];
+                            if (!sl.IsHuman)
+                            {
+                                sl.AiEnabled = false;
+                                sl.Name = "Пустой слот " + (i + 1);
+                            }
+                        }
+                        BroadcastLobbyLocked();
+                        break;
+                    }
+
                     case "chat":
                     {
                         string text = JsonMini.GetString(fields, "text", "").Trim();
@@ -850,14 +905,15 @@ namespace OkamiLauncher
                 {
                     int idx = removed.Team;
                     MpSlot slot = _slots[idx];
-                    slot.Name = "ИИ Клан " + (idx + 1);
+                    slot.Name = slot.AiEnabled ? ("ИИ Клан " + (idx + 1)) : ("Пустой слот " + (idx + 1));
                     slot.IsHuman = false;
                     slot.IsHost = false;
                     slot.Connected = false;
                     BroadcastLobbyLocked();
                     string chat = string.Format(
-                        "{{\"type\":\"chat\",\"sender\":\"Система\",\"text\":\"{0} покинул лобби (слот передан ИИ).\"}}",
-                        JsonMini.Escape(removed.Name));
+                        "{{\"type\":\"chat\",\"sender\":\"Система\",\"text\":\"{0} покинул лобби ({1}).\"}}",
+                        JsonMini.Escape(removed.Name),
+                        slot.AiEnabled ? "слот передан ИИ" : "слот освобождён");
                     BroadcastLocked(chat, -1);
                 }
             }
@@ -1719,11 +1775,26 @@ namespace OkamiLauncher
             {
                 Path.Combine(progX86, @"Microsoft\Edge\Application\msedge.exe"),
                 Path.Combine(progFiles, @"Microsoft\Edge\Application\msedge.exe"),
+                Path.Combine(localApp, @"Microsoft\Edge\Application\msedge.exe"),
                 Path.Combine(progFiles, @"Google\Chrome\Application\chrome.exe"),
                 Path.Combine(progX86, @"Google\Chrome\Application\chrome.exe"),
                 Path.Combine(localApp, @"Google\Chrome\Application\chrome.exe"),
                 Path.Combine(progFiles, @"BraveSoftware\Brave-Browser\Application\brave.exe"),
-                Path.Combine(localApp, @"BraveSoftware\Brave-Browser\Application\brave.exe")
+                Path.Combine(localApp, @"BraveSoftware\Brave-Browser\Application\brave.exe"),
+                Path.Combine(localApp, @"Yandex\YandexBrowser\Application\browser.exe"),
+                Path.Combine(progX86, @"Yandex\YandexBrowser\Application\browser.exe"),
+                Path.Combine(progFiles, @"Yandex\YandexBrowser\Application\browser.exe"),
+                Path.Combine(localApp, @"Programs\Opera GX\launcher.exe"),
+                Path.Combine(localApp, @"Programs\Opera GX\opera.exe"),
+                Path.Combine(progFiles, @"Opera GX\launcher.exe"),
+                Path.Combine(progX86, @"Opera GX\launcher.exe"),
+                Path.Combine(localApp, @"Programs\Opera\launcher.exe"),
+                Path.Combine(localApp, @"Programs\Opera\opera.exe"),
+                Path.Combine(progFiles, @"Opera\launcher.exe"),
+                Path.Combine(progX86, @"Opera\launcher.exe"),
+                Path.Combine(localApp, @"Vivaldi\Application\vivaldi.exe"),
+                Path.Combine(progFiles, @"Vivaldi\Application\vivaldi.exe"),
+                Path.Combine(progX86, @"Vivaldi\Application\vivaldi.exe")
             };
 
             for (int i = 0; i < candidates.Length; i++)
@@ -1736,6 +1807,37 @@ namespace OkamiLauncher
 
     internal static class Program
     {
+        private static void WriteErrorLog(Exception ex)
+        {
+            try
+            {
+                string logPath = Path.Combine(Path.GetTempPath(), "Okami_Launcher_Error.log");
+                string entry = string.Format(
+                    "[{0:yyyy-MM-dd HH:mm:ss}] {1}{2}{2}",
+                    DateTime.Now,
+                    ex != null ? ex.ToString() : "Unknown error",
+                    Environment.NewLine);
+                File.AppendAllText(logPath, entry, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private static void ReportFatal(Exception ex)
+        {
+            WriteErrorLog(ex);
+            try
+            {
+                string msg = ex != null ? ex.Message : "Неизвестная ошибка";
+                string logPath = Path.Combine(Path.GetTempPath(), "Okami_Launcher_Error.log");
+                MessageBox.Show(
+                    "Ошибка запуска OKAMI: Эпоха Сёгуната:\n\n" + msg + "\n\nПодробности записаны в:\n" + logPath,
+                    "OKAMI: Эпоха Сёгуната",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+            catch { }
+        }
+
         private static string FindDistDir()
         {
             string exeDir = Path.GetDirectoryName(Application.ExecutablePath);
@@ -1814,75 +1916,93 @@ namespace OkamiLauncher
         [STAThread]
         public static void Main(string[] args)
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-
-            string distDir = FindDistDir();
-            if (distDir == null)
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e)
             {
-                MessageBox.Show(
-                    "Не найдена папка с файлами игры (dist\\index.html).\nПереустановите игру через Okami_AgeOfShoguns_Setup.exe.",
-                    "ŌKAMI: Эпоха Сёгуната",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
-                Environment.Exit(1);
-                return;
-            }
-
-            string appDataDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Okami_AgeOfShoguns");
-            Directory.CreateDirectory(appDataDir);
-            string portFile = Path.Combine(appDataDir, "running_port.txt");
-            string profileDir = Path.Combine(appDataDir, "browser_profile");
-            Directory.CreateDirectory(profileDir);
-
-            if (File.Exists(portFile))
+                ReportFatal(e.Exception);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
             {
-                try
+                ReportFatal(e.ExceptionObject as Exception);
+            };
+
+            try
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+
+                string distDir = FindDistDir();
+                if (distDir == null)
                 {
-                    int existingPort;
-                    if (int.TryParse(File.ReadAllText(portFile).Trim(), out existingPort) && CheckExistingServer(existingPort))
-                    {
-                        string url = string.Format("http://127.0.0.1:{0}/", existingPort);
-                        string browser = LauncherContext.FindChromiumBrowser();
-                        if (browser != null)
-                        {
-                            NativePerf.EnsureOwnHighPerfGpuPreference();
-                            ProcessStartInfo psi = LauncherContext.BuildBrowserStartInfo(browser, url, profileDir);
-                            Process p = Process.Start(psi);
-                            if (p != null)
-                            {
-                                NativePerf.BoostProcessPerf(p);
-                            }
-                        }
-                        else
-                        {
-                            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-                        }
-                        return;
-                    }
+                    MessageBox.Show(
+                        "Не найдена папка с файлами игры (dist\\index.html).\nПереустановите игру через Okami_AgeOfShoguns_Setup.exe.",
+                        "OKAMI: Эпоха Сёгуната",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                    Environment.Exit(1);
+                    return;
                 }
-                catch { }
-            }
 
-            int port;
-            TcpListener listener = BindLocalServer(out port);
-            if (listener == null)
+                string appDataDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Okami_AgeOfShoguns");
+                Directory.CreateDirectory(appDataDir);
+                string portFile = Path.Combine(appDataDir, "running_port.txt");
+                string profileDir = Path.Combine(appDataDir, "browser_profile");
+                Directory.CreateDirectory(profileDir);
+
+                if (File.Exists(portFile))
+                {
+                    try
+                    {
+                        int existingPort;
+                        if (int.TryParse(File.ReadAllText(portFile).Trim(), out existingPort) && CheckExistingServer(existingPort))
+                        {
+                            string url = string.Format("http://127.0.0.1:{0}/", existingPort);
+                            string browser = LauncherContext.FindChromiumBrowser();
+                            if (browser != null)
+                            {
+                                NativePerf.EnsureOwnHighPerfGpuPreference();
+                                ProcessStartInfo psi = LauncherContext.BuildBrowserStartInfo(browser, url, profileDir);
+                                Process p = Process.Start(psi);
+                                if (p != null)
+                                {
+                                    NativePerf.BoostProcessPerf(p);
+                                }
+                            }
+                            else
+                            {
+                                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                            }
+                            return;
+                        }
+                    }
+                    catch { }
+                }
+
+                int port;
+                TcpListener listener = BindLocalServer(out port);
+                if (listener == null)
+                {
+                    MessageBox.Show(
+                        "Не удалось открыть локальный порт (4173–4199) для запуска игры.",
+                        "OKAMI: Эпоха Сёгуната",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                    Environment.Exit(2);
+                    return;
+                }
+
+                try { File.WriteAllText(portFile, port.ToString()); } catch { }
+
+                LauncherContext ctx = new LauncherContext(distDir, listener, port, portFile, profileDir);
+                Application.Run(ctx);
+            }
+            catch (Exception ex)
             {
-                MessageBox.Show(
-                    "Не удалось открыть локальный порт (4173–4199) для запуска игры.",
-                    "ŌKAMI: Эпоха Сёгуната",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
-                Environment.Exit(2);
-                return;
+                ReportFatal(ex);
+                Environment.Exit(1);
             }
-
-            try { File.WriteAllText(portFile, port.ToString()); } catch { }
-
-            LauncherContext ctx = new LauncherContext(distDir, listener, port, portFile, profileDir);
-            Application.Run(ctx);
         }
     }
 }

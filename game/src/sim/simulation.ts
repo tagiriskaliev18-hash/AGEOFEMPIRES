@@ -338,7 +338,17 @@ export class GameSimulation implements SimCommandHost {
 
     const rawCount = partialConfig.playerCount ?? 2;
     this.playerCount = (rawCount === 3 || rawCount === 4 || rawCount === 5 ? rawCount : 2) as PlayerCount;
-    this.activeTeams = Array.from({ length: this.playerCount }, (_, i) => i as PlayableTeamId);
+    const resolvedActive =
+      partialConfig.activeTeams && partialConfig.activeTeams.length > 0
+        ? Array.from(
+            new Set(
+              partialConfig.activeTeams.filter(
+                (t): t is PlayableTeamId => Number.isInteger(t) && t >= 0 && t < this.playerCount
+              )
+            )
+          )
+        : Array.from({ length: this.playerCount }, (_, i) => i as PlayableTeamId);
+    this.activeTeams = resolvedActive.length > 0 ? resolvedActive : [0];
 
     const resolvedStartingAge = Math.max(1, Math.min(4, partialConfig.startingAge ?? 1)) as Age;
     const resolvedResources = partialConfig.startingResources
@@ -384,7 +394,7 @@ export class GameSimulation implements SimCommandHost {
     const customNames = this.config.playerNames ?? {};
     const playerRecord = {} as Record<TeamId, PlayerState>;
     for (let t = 0 as TeamId; t <= 4; t = (t + 1) as TeamId) {
-      const isActive = t < this.playerCount;
+      const isActive = this.activeTeams.includes(t as PlayableTeamId);
       const defaultName = humanSet.has(t)
         ? t === 0
           ? 'Игрок'
@@ -512,8 +522,11 @@ export class GameSimulation implements SimCommandHost {
       });
     }
 
+    const activeTeamSet = new Set<TeamId>(this.activeTeams);
+
     // Initial Buildings
     for (const b of this.map.initialBuildings) {
+      if (!activeTeamSet.has(b.team)) continue;
       const civ = this.players[b.team].civ;
       const maxHp = this.computeBuildingMaxHp(b.team, b.kind);
       const stats = BUILDINGS[b.kind];
@@ -550,6 +563,7 @@ export class GameSimulation implements SimCommandHost {
 
     // Initial Units
     for (const u of this.map.initialUnits) {
+      if (!activeTeamSet.has(u.team)) continue;
       this.spawnUnitEntity(u.team, u.kind, u.x, u.z, u.rotation);
     }
 
@@ -1030,8 +1044,10 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private autoStartVillageLife(): void {
-    for (let i = 0; i < this.map.initialUnits.length && i < this.units.length; i++) {
-      const spawn = this.map.initialUnits[i]!;
+    const activeTeamSet = new Set<TeamId>(this.activeTeams);
+    const activeInitialUnits = this.map.initialUnits.filter((u) => activeTeamSet.has(u.team));
+    for (let i = 0; i < activeInitialUnits.length && i < this.units.length; i++) {
+      const spawn = activeInitialUnits[i]!;
       const unit = this.units[i]!;
       if (spawn.autoRole === 'chop') {
         const tree = this.findNearestResourceNode(unit.x, unit.z, (r) => r.resourceKind === 'wood');
@@ -3863,8 +3879,9 @@ export class GameSimulation implements SimCommandHost {
     this.updateResourcesAndCleanup(dt);
 
     // 8. Recompute Population & Check Victory/Defeat
-    this.recomputePopulation(0);
-    this.recomputePopulation(1);
+    for (const team of this.activeTeams) {
+      this.recomputePopulation(team);
+    }
     this.checkVictoryConditions();
 
     // 9. Update Fog of War (0.25s cadence internally)
@@ -9071,7 +9088,7 @@ export class GameSimulation implements SimCommandHost {
   }
 
   private checkVictoryConditions(): void {
-    if (this.mode === 'training' || this.tick < 20 || this.winner !== null) return;
+    if (this.mode === 'training' || this.tick < 20 || this.winner !== null || this.activeTeams.length < 2) return;
     let aliveTeams: PlayableTeamId[] = [];
     for (const team of this.activeTeams) {
       if (this.players[team].defeated) continue;

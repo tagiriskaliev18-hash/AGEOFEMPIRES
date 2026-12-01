@@ -53,6 +53,7 @@ export interface MpLobbySlot {
   isHuman: boolean;
   isHost: boolean;
   connected: boolean;
+  aiEnabled?: boolean;
 }
 
 export interface MpLobbyView {
@@ -81,6 +82,8 @@ export interface HudCallbacks {
   onMpJoin?: (name: string, address: string) => void;
   onMpLeave?: () => void;
   onMpSelectCiv?: (team: PlayableTeamId, civ: CivId) => void;
+  onMpToggleSlotAi?: (team: PlayableTeamId, enabled: boolean) => void;
+  onMpSetAllBots?: (enabled: boolean) => void;
   onMpChangeConfig?: (playerCount: PlayerCount, startAge: Age) => void;
   onMpSendChat?: (text: string) => void;
   onMpLaunchMatch?: () => void;
@@ -873,7 +876,21 @@ export class HudController {
     this.hideTimeBanner();
     document.body.classList.add('is-menu-open');
     this.hideTooltip();
+    this.prefillJoinAddressIfRemote();
     if (this.mpOverlay) this.mpOverlay.hidden = false;
+  }
+
+  private prefillJoinAddressIfRemote(): void {
+    const joinAddrInput = document.getElementById('mp-join-addr') as HTMLInputElement | null;
+    if (!joinAddrInput) return;
+    if (
+      window.location.hostname &&
+      window.location.hostname !== '127.0.0.1' &&
+      window.location.hostname !== 'localhost' &&
+      (!joinAddrInput.value || joinAddrInput.value === '127.0.0.1:7777')
+    ) {
+      joinAddrInput.value = window.location.origin;
+    }
   }
 
   public hideTitleScreen(mode: GameMode = 'skirmish'): void {
@@ -4319,6 +4336,7 @@ export class HudController {
     const mpStartAgeSel = document.getElementById('mp-start-age') as HTMLSelectElement | null;
     const joinNameInput = document.getElementById('mp-join-name') as HTMLInputElement | null;
     const joinAddrInput = document.getElementById('mp-join-addr') as HTMLInputElement | null;
+    this.prefillJoinAddressIfRemote();
 
     document.getElementById('btn-mp-start-host')?.addEventListener('click', () => {
       this.sound?.unlock();
@@ -4441,12 +4459,42 @@ export class HudController {
 
     if (!slotsEl) return;
     slotsEl.innerHTML = '';
+    const canManageBots = isHost || view.role === 'idle';
+    const visibleSlots = view.slots.slice(0, view.playerCount);
+    const botSlots = visibleSlots.filter((s) => !s.isHost && !s.isHuman);
+    const hasActiveBot = botSlots.some((s) => s.aiEnabled !== false);
+    const hasDisabledBot = botSlots.some((s) => s.aiEnabled === false);
+    if (canManageBots && botSlots.length > 0) {
+      const toolbar = document.createElement('div');
+      toolbar.className = 'mp-bots-toolbar';
+      const toggleAllBtn = document.createElement('button');
+      toggleAllBtn.type = 'button';
+      toggleAllBtn.className = 'mp-bots-toggle-btn';
+      if (hasActiveBot) {
+        toggleAllBtn.textContent = '✕ Убрать всех ИИ-ботов';
+        toggleAllBtn.addEventListener('click', () => {
+          this.sound?.playUiClick();
+          this.callbacks.onMpSetAllBots?.(false);
+        });
+      } else if (hasDisabledBot) {
+        toggleAllBtn.textContent = '+ Вернуть ИИ-ботов';
+        toggleAllBtn.classList.add('is-add');
+        toggleAllBtn.addEventListener('click', () => {
+          this.sound?.playUiClick();
+          this.callbacks.onMpSetAllBots?.(true);
+        });
+      }
+      toolbar.appendChild(toggleAllBtn);
+      slotsEl.appendChild(toolbar);
+    }
+
     for (let i = 0; i < view.playerCount; i++) {
       const slot = view.slots[i];
       if (!slot) continue;
+      const isNoAi = !slot.isHost && !slot.isHuman && slot.aiEnabled === false;
       const col = TEAM_COLORS[slot.team] ?? TEAM_COLORS[0];
       const row = document.createElement('div');
-      row.className = `mp-slot-row${slot.team === view.myTeam && view.role !== 'idle' ? ' is-me' : ''}`;
+      row.className = `mp-slot-row${slot.team === view.myTeam && view.role !== 'idle' ? ' is-me' : ''}${isNoAi ? ' is-no-ai' : ''}`;
 
       const swatch = document.createElement('div');
       swatch.className = 'mp-slot-swatch';
@@ -4454,8 +4502,17 @@ export class HudController {
       swatch.textContent = `${slot.team + 1}`;
 
       const info = document.createElement('div');
-      const roleLabel = slot.isHost ? 'Хост (ПК)' : slot.isHuman ? 'Игрок (сеть)' : 'ИИ Сёгуната';
+      const roleLabel = slot.isHost
+        ? 'Хост (ПК)'
+        : slot.isHuman
+          ? 'Игрок (сеть)'
+          : isNoAi
+            ? 'Ожидание игрока (без ИИ)'
+            : 'ИИ Сёгуната';
       info.innerHTML = `<div class="mp-slot-name">${slot.name.replace(/</g, '&lt;')}</div><div class="mp-slot-role">${roleLabel} · ${col.label}</div>`;
+
+      const actions = document.createElement('div');
+      actions.className = 'mp-slot-actions';
 
       const civSel = document.createElement('select');
       civSel.className = 'mp-slot-civ';
@@ -4468,13 +4525,28 @@ export class HudController {
       }
       const canEdit =
         (isHost && (slot.team === view.myTeam || !slot.isHuman)) ||
+        (view.role === 'idle' && (slot.isHost || !slot.isHuman)) ||
         (isClient && slot.team === view.myTeam);
-      civSel.disabled = !canEdit;
+      civSel.disabled = !canEdit || isNoAi;
+      civSel.hidden = isNoAi;
       civSel.addEventListener('change', () => {
         this.callbacks.onMpSelectCiv?.(slot.team, civSel.value as CivId);
       });
+      actions.appendChild(civSel);
 
-      row.append(swatch, info, civSel);
+      if (canManageBots && !slot.isHost && !slot.isHuman) {
+        const aiBtn = document.createElement('button');
+        aiBtn.type = 'button';
+        aiBtn.className = `mp-slot-ai-btn ${isNoAi ? 'is-add' : 'is-remove'}`;
+        aiBtn.textContent = isNoAi ? '+ ИИ' : '✕ Убрать ИИ';
+        aiBtn.addEventListener('click', () => {
+          this.sound?.playUiClick();
+          this.callbacks.onMpToggleSlotAi?.(slot.team, isNoAi);
+        });
+        actions.appendChild(aiBtn);
+      }
+
+      row.append(swatch, info, actions);
       slotsEl.appendChild(row);
     }
   }

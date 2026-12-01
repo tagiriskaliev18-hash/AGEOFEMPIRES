@@ -198,13 +198,22 @@ function buildDefaultSlots(count, prevSlots = []) {
   const slots = [];
   for (let t = 0; t < count; t++) {
     const prev = prevSlots[t];
+    const aiEnabled = prev ? prev.aiEnabled !== false : true;
+    const isHuman = prev ? prev.isHuman : false;
     slots.push({
       team: t,
-      name: prev ? prev.name : t === 0 ? 'Сёгун-Хост' : `ИИ Клан ${t + 1}`,
+      name: prev
+        ? prev.name
+        : t === 0
+          ? 'Сёгун-Хост'
+          : aiEnabled
+            ? `ИИ Клан ${t + 1}`
+            : 'Пустой слот (без ИИ)',
       civ: prev ? prev.civ : DEFAULT_CIVS[t % DEFAULT_CIVS.length],
-      isHuman: prev ? prev.isHuman : false,
+      isHuman,
       isHost: prev ? prev.isHost : false,
       connected: prev ? prev.connected : false,
+      aiEnabled: isHuman ? true : aiEnabled,
     });
   }
   return slots;
@@ -232,10 +241,19 @@ function handlePeerMessage(peer, msg) {
       peer.name = String(msg.name || 'Сёгун-Хост').slice(0, 20);
       const pCount = Math.max(2, Math.min(5, Number(msg.playerCount) || 2));
       const startAge = Math.max(1, Math.min(4, Number(msg.startingAge) || 1));
+      const disabledAiSet = new Set(
+        Array.isArray(msg.disabledAiTeams) ? msg.disabledAiTeams.map((t) => Number(t)) : []
+      );
       lobby.playerCount = pCount;
       lobby.startingAge = startAge;
       lobby.started = false;
       lobby.slots = buildDefaultSlots(pCount);
+      for (const s of lobby.slots) {
+        if (s.team > 0 && disabledAiSet.has(s.team)) {
+          s.aiEnabled = false;
+          s.name = 'Пустой слот (без ИИ)';
+        }
+      }
       lobby.slots[0] = {
         team: 0,
         name: peer.name,
@@ -243,6 +261,7 @@ function handlePeerMessage(peer, msg) {
         isHuman: true,
         isHost: true,
         connected: true,
+        aiEnabled: true,
       };
       peer.send({ type: 'welcome', team: 0, isHost: true, lobby });
       broadcastLobby();
@@ -270,6 +289,7 @@ function handlePeerMessage(peer, msg) {
       freeSlot.isHuman = true;
       freeSlot.isHost = false;
       freeSlot.connected = true;
+      freeSlot.aiEnabled = true;
 
       peer.send({ type: 'welcome', team: peer.team, isHost: false, lobby });
       broadcastLobby();
@@ -285,6 +305,31 @@ function handlePeerMessage(peer, msg) {
         slot.civ = String(msg.civ || slot.civ);
         broadcastLobby();
       }
+      break;
+    }
+
+    case 'set_slot_ai': {
+      if (!peer.isHost || lobby.started) return;
+      const team = Number(msg.team);
+      if (!Number.isInteger(team) || team < 1 || team >= lobby.slots.length) return;
+      const slot = lobby.slots[team];
+      if (!slot || slot.isHuman) return;
+      slot.aiEnabled = Boolean(msg.enabled);
+      slot.name = slot.aiEnabled ? `ИИ Клан ${team + 1}` : 'Пустой слот (без ИИ)';
+      broadcastLobby();
+      break;
+    }
+
+    case 'remove_all_ai': {
+      if (!peer.isHost || lobby.started) return;
+      const enabled = Boolean(msg.enabled);
+      for (let i = 0; i < lobby.slots.length; i++) {
+        const slot = lobby.slots[i];
+        if (!slot || slot.isHuman || slot.isHost) continue;
+        slot.aiEnabled = enabled;
+        slot.name = enabled ? `ИИ Клан ${slot.team + 1}` : 'Пустой слот (без ИИ)';
+      }
+      broadcastLobby();
       break;
     }
 
@@ -340,16 +385,23 @@ function handlePeerClose(peer) {
   }
   if (peer.team >= 0 && lobby.slots[peer.team]) {
     const t = peer.team;
+    const prevSlot = lobby.slots[t];
+    const aiEnabled = prevSlot.aiEnabled !== false;
     lobby.slots[t] = {
       team: t,
-      name: `ИИ Клан ${t + 1}`,
-      civ: lobby.slots[t].civ,
+      name: aiEnabled ? `ИИ Клан ${t + 1}` : 'Пустой слот (без ИИ)',
+      civ: prevSlot.civ,
       isHuman: false,
       isHost: false,
       connected: false,
+      aiEnabled,
     };
     broadcastLobby();
-    broadcast({ type: 'chat', sender: 'Система', text: `${peer.name} покинул лобби (слот передан ИИ).` });
+    broadcast({
+      type: 'chat',
+      sender: 'Система',
+      text: `${peer.name} покинул лобби (${aiEnabled ? 'слот передан ИИ' : 'слот освобождён'}).`,
+    });
   }
 }
 

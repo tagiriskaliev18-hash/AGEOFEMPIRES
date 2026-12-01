@@ -679,6 +679,12 @@ async function bootstrap(): Promise<void> {
     onMpSelectCiv: (team, civ) => {
       mp.setSlotCiv(team, civ);
     },
+    onMpToggleSlotAi: (team, enabled) => {
+      mp.setSlotAi(team, enabled);
+    },
+    onMpSetAllBots: (enabled) => {
+      mp.setAllBotsEnabled(enabled);
+    },
     onMpChangeConfig: (playerCount, startAge) => {
       mp.updateHostConfig(playerCount, startAge);
     },

@@ -746,6 +746,8 @@ export interface GameConfig {
   slotCivs?: CivId[];
   /** Optional human-controlled teams (multiplayer); default [0] */
   humanTeams?: PlayableTeamId[];
+  /** Optional active teams spawned on the map (multiplayer with disabled AI slots); defaults to 0..playerCount-1 */
+  activeTeams?: PlayableTeamId[];
   /** Optional local player's team perspective; default 0 */
   localTeam?: PlayableTeamId;
   /** Optional display names per team */

@@ -19,8 +19,8 @@ void fragment() {
 	float base_edge = smoothstep(0.0, 0.18, v_local_pos.y);
 
 	vec3 col = mix(shield_color, gold_color, sacred_rings * 0.55 + fresnel * 0.35);
-	float energy = (0.14 + fresnel * 0.82 + sacred_rings * 0.25 + pulse_boost * 0.75) * base_edge;
+	float energy = (0.20 + fresnel * 0.92 + sacred_rings * 0.32 + pulse_boost * 0.85) * base_edge;
 
-	ALBEDO = col * (1.2 + pulse_boost * 0.9);
-	ALPHA = clamp(energy * 0.52, 0.0, 0.88);
+	ALBEDO = col * (1.75 + pulse_boost * 1.15);
+	ALPHA = clamp(energy * 0.68, 0.0, 0.92);
 }

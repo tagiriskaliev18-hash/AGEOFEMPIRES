@@ -100,7 +100,7 @@ func _on_start_match(cfg: Dictionary) -> void:
 	world_view.bind_sim(sim)
 	var sp: Vector2 = sim.map_gen.spawn_points[sim.local_team]
 	cam_rig.snap_to(sp, 32.0)
-	hud.show_game(bool(cfg.get("sandbox", false)))
+	hud.show_game(bool(cfg.get("sandbox", false)), cam_rig)
 
 func _on_local_command(cmd: Dictionary) -> void:
 	if not cmd.has("team"):

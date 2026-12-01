@@ -2,6 +2,7 @@ class_name CameraRig
 extends Node3D
 
 var camera: Camera3D
+var okami_post_quad: MeshInstance3D
 var focus_pos: Vector3 = Vector3(-76.0, 0.5, 74.0)
 var zoom_dist: float = 34.0
 var yaw_rad: float = 0.0
@@ -15,6 +16,21 @@ func _ready() -> void:
 	camera.near = 0.5
 	camera.far = 360.0
 	add_child(camera)
+
+	# Authentic Ōkami Fullscreen Sumi-e Ink Outline + Washi Rice-Paper Canvas Post-Process!
+	var qm := QuadMesh.new()
+	qm.flip_faces = true
+	qm.size = Vector2(2.0, 2.0)
+	var pmat := ShaderMaterial.new()
+	pmat.shader = load("res://shaders/okami_sumie_post.gdshader")
+	pmat.render_priority = -10
+	okami_post_quad = MeshInstance3D.new()
+	okami_post_quad.mesh = qm
+	okami_post_quad.material_override = pmat
+	okami_post_quad.extra_cull_margin = 16384.0
+	okami_post_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	camera.add_child(okami_post_quad)
+
 	_update_transform()
 
 func snap_to(world_xz: Vector2, dist: float = -1.0) -> void:

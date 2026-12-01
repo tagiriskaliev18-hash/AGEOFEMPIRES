@@ -57,16 +57,10 @@ var quest_box: VBoxContainer
 var brush_btns: Dictionary = {}
 var sunmo_btn: Button
 
-# Minimap (pre-baked 96x96 matching FogOfWar.GRID for ultra-high FPS!)
-var minimap_tex_rect: TextureRect
-var _mm_img: Image
-var _mm_tex: ImageTexture
-var _mm_base_water: PackedByteArray = PackedByteArray()
-var _mm_rgba: PackedByteArray = PackedByteArray()
-var _mm_accum: float = 0.0
-const MM_SIZE: int = 96
+# Ornate Diamond Japanese Scroll Minimap
+var minimap: OkamiMinimap
 
-# Kitsune & Oni Bottom Medallions
+# Kitsune & Oni Bottom Medallions (with Museum Art + Mini Vertical Column Gauges!)
 var kitsune_btn: Button
 var kitsune_val_lbl: Label
 var kitsune_bar: ProgressBar
@@ -83,14 +77,13 @@ var hero_skills_box: HBoxContainer
 var cmd_grid: GridContainer
 var _last_sel_sig: String = ""
 
-# Modals
+# Visual Dual-Column Kitsune vs Oni Art Modal
 var karma_modal: PanelContainer
 var karma_tab: String = "kitsune"
 var karma_title_lbl: Label
 var karma_desc_lbl: RichTextLabel
-var karma_tiers_box: VBoxContainer
-var karma_bar_k: ProgressBar
-var karma_bar_o: ProgressBar
+var karma_col_kitsune: KarmaColumnWidget
+var karma_col_oni: KarmaColumnWidget
 
 var quest_modal: PanelContainer
 var qm_title: Label
@@ -624,96 +617,96 @@ func _build_ingame_hud() -> void:
 	hud_root.add_child(toast_lbl)
 
 	# ==================== BOTTOM HUD DECK ====================
-	# 1. Bottom-Left Interactive Minimap
-	var mm_panel := PanelContainer.new()
-	mm_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.06, 0.05, 0.94), Color("#d4af57"), 8, 2))
-	mm_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	mm_panel.offset_left = 12
-	mm_panel.offset_top = -200
-	mm_panel.offset_right = 200
-	mm_panel.offset_bottom = -12
-	hud_root.add_child(mm_panel)
+	# 1. Bottom-Left Ornate Isometric Diamond Japanese Scroll Minimap!
+	minimap = OkamiMinimap.new()
+	minimap.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	minimap.offset_left = 10
+	minimap.offset_top = -188
+	minimap.offset_right = 264
+	minimap.offset_bottom = -8
+	minimap.world_clicked.connect(func(wp): minimap_clicked.emit(wp))
+	hud_root.add_child(minimap)
 
-	_mm_img = Image.create(MM_SIZE, MM_SIZE, false, Image.FORMAT_RGBA8)
-	_mm_img.fill(Color(0.08, 0.08, 0.09, 1.0))
-	_mm_tex = ImageTexture.create_from_image(_mm_img)
-	minimap_tex_rect = TextureRect.new()
-	minimap_tex_rect.texture = _mm_tex
-	minimap_tex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	minimap_tex_rect.stretch_mode = TextureRect.STRETCH_SCALE
-	minimap_tex_rect.gui_input.connect(_on_minimap_input)
-	mm_panel.add_child(minimap_tex_rect)
-
-	# 2. BOTTOM KITSUNE (LEFT) & ONI (RIGHT) KARMA MEDALLIONS!
+	# 2. BOTTOM KITSUNE (LEFT) & ONI (RIGHT) ART MEDALLIONS WITH MINI VERTICAL BARS!
 	var karma_dock := PanelContainer.new()
-	karma_dock.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.066, 0.056, 0.92), Color("#c9a24c"), 8, 2))
+	karma_dock.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.066, 0.056, 0.93), Color("#d4af57"), 8, 2))
 	karma_dock.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	karma_dock.offset_left = 210
-	karma_dock.offset_top = -152
-	karma_dock.offset_right = 434
-	karma_dock.offset_bottom = -12
+	karma_dock.offset_left = 272
+	karma_dock.offset_top = -168
+	karma_dock.offset_right = 512
+	karma_dock.offset_bottom = -10
 	hud_root.add_child(karma_dock)
 
 	var kd_hb := HBoxContainer.new()
 	kd_hb.add_theme_constant_override("separation", 8)
 	karma_dock.add_child(kd_hb)
 
-	# Kitsune Card (Left)
+	# Kitsune Art Medallion (Left) + Vertical Mini-Bar
+	var k_hb := HBoxContainer.new()
+	k_hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	kd_hb.add_child(k_hb)
 	var k_vb := VBoxContainer.new()
 	k_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	kd_hb.add_child(k_vb)
+	k_hb.add_child(k_vb)
 	kitsune_btn = Button.new()
-	kitsune_btn.custom_minimum_size = Vector2(92, 76)
-	kitsune_btn.icon = _load_tex("res://assets/icons/yokai_kitsune.png")
+	kitsune_btn.custom_minimum_size = Vector2(82, 104)
+	kitsune_btn.icon = _load_tex("res://assets/branding/art_kitsune.png")
 	kitsune_btn.expand_icon = true
-	kitsune_btn.tooltip_text = "Открыть ветку Духа Богини Кицунэ (0–500)"
-	_style_btn(kitsune_btn, Color("#241f14"), Color("#f5cf64"))
+	kitsune_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	kitsune_btn.tooltip_text = "Нажмите — открыть столбчатую шкалу и арт Богини Кицунэ (0–500)"
+	_style_btn(kitsune_btn, Color("#241e12"), Color("#f5cf64"))
 	kitsune_btn.pressed.connect(func(): open_karma_modal("kitsune"))
 	k_vb.add_child(kitsune_btn)
 	kitsune_val_lbl = Label.new()
 	kitsune_val_lbl.text = "Кицунэ 0"
 	kitsune_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	kitsune_val_lbl.add_theme_font_size_override("font_size", 12)
+	kitsune_val_lbl.add_theme_font_size_override("font_size", 11)
 	kitsune_val_lbl.add_theme_color_override("font_color", Color("#ffe082"))
 	k_vb.add_child(kitsune_val_lbl)
 	kitsune_bar = ProgressBar.new()
 	kitsune_bar.max_value = 500.0
+	kitsune_bar.fill_mode = ProgressBar.FILL_BOTTOM_TO_TOP
 	kitsune_bar.show_percentage = false
-	kitsune_bar.custom_minimum_size = Vector2(0, 10)
-	k_vb.add_child(kitsune_bar)
+	kitsune_bar.custom_minimum_size = Vector2(14, 118)
+	k_hb.add_child(kitsune_bar)
 
-	# Oni Card (Right of Kitsune!)
+	# Oni Art Medallion (Right of Kitsune!) + Vertical Mini-Bar
+	var o_hb := HBoxContainer.new()
+	o_hb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	kd_hb.add_child(o_hb)
 	var o_vb := VBoxContainer.new()
 	o_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	kd_hb.add_child(o_vb)
+	o_hb.add_child(o_vb)
 	oni_btn = Button.new()
-	oni_btn.custom_minimum_size = Vector2(92, 76)
-	oni_btn.icon = _load_tex("res://assets/icons/yokai_oni.png")
+	oni_btn.custom_minimum_size = Vector2(82, 104)
+	oni_btn.icon = _load_tex("res://assets/branding/art_oni.png")
 	oni_btn.expand_icon = true
-	oni_btn.tooltip_text = "Открыть ветку Власти Демона Они (0–500 · Казарма Демонов на 200!)"
+	oni_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	oni_btn.tooltip_text = "Нажмите — открыть столбчатую шкалу и арт Демона Они (Казарма Демонов на 200!)"
 	_style_btn(oni_btn, Color("#291214"), Color("#e84b3c"))
 	oni_btn.pressed.connect(func(): open_karma_modal("oni"))
 	o_vb.add_child(oni_btn)
 	oni_val_lbl = Label.new()
 	oni_val_lbl.text = "Они 0"
 	oni_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	oni_val_lbl.add_theme_font_size_override("font_size", 12)
+	oni_val_lbl.add_theme_font_size_override("font_size", 11)
 	oni_val_lbl.add_theme_color_override("font_color", Color("#ff8a7a"))
 	o_vb.add_child(oni_val_lbl)
 	oni_bar = ProgressBar.new()
 	oni_bar.max_value = 500.0
+	oni_bar.fill_mode = ProgressBar.FILL_BOTTOM_TO_TOP
 	oni_bar.show_percentage = false
-	oni_bar.custom_minimum_size = Vector2(0, 10)
-	o_vb.add_child(oni_bar)
+	oni_bar.custom_minimum_size = Vector2(14, 118)
+	o_hb.add_child(oni_bar)
 
 	# 3. Bottom-Center Selection & Hero Skills Panel
 	var sel_panel := PanelContainer.new()
 	sel_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.08, 0.068, 0.056, 0.92), Color("#c9a24c"), 8, 2))
 	sel_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	sel_panel.offset_left = -180
-	sel_panel.offset_right = 270
-	sel_panel.offset_top = -172
-	sel_panel.offset_bottom = -12
+	sel_panel.offset_left = -165
+	sel_panel.offset_right = 275
+	sel_panel.offset_top = -168
+	sel_panel.offset_bottom = -10
 	hud_root.add_child(sel_panel)
 
 	var sel_hb := HBoxContainer.new()
@@ -806,16 +799,16 @@ func _build_ingame_hud() -> void:
 		b.pressed.connect(sa[1])
 		sb_grid.add_child(b)
 
-# ==================== DETAILED KITSUNE vs ONI KARMA MODAL ====================
+# ==================== VISUAL VERTICAL-COLUMN KITSUNE vs ONI ART MODAL ====================
 
 func _build_karma_modal() -> void:
 	karma_modal = PanelContainer.new()
-	karma_modal.add_theme_stylebox_override("panel", _make_panel_style(Color(0.07, 0.06, 0.055, 0.97), Color("#e6be60"), 12, 2))
+	karma_modal.add_theme_stylebox_override("panel", _make_panel_style(Color(0.065, 0.055, 0.048, 0.97), Color("#ecc362"), 12, 2))
 	karma_modal.set_anchors_preset(Control.PRESET_CENTER)
-	karma_modal.offset_left = -430
-	karma_modal.offset_right = 430
-	karma_modal.offset_top = -310
-	karma_modal.offset_bottom = 310
+	karma_modal.offset_left = -560
+	karma_modal.offset_right = 560
+	karma_modal.offset_top = -355
+	karma_modal.offset_bottom = 355
 	karma_modal.visible = false
 	add_child(karma_modal)
 
@@ -826,11 +819,23 @@ func _build_karma_modal() -> void:
 	var hdr := HBoxContainer.new()
 	vb.add_child(hdr)
 	karma_title_lbl = Label.new()
-	karma_title_lbl.text = "ДУХ БОГИНИ КИЦУНЭ ↔ ВЛАСТЬ ДЕМОНА ОНИ"
-	karma_title_lbl.add_theme_font_size_override("font_size", 20)
+	karma_title_lbl.text = "ДУХ БОГИНИ КИЦУНЭ  ↔  ВЛАСТЬ ДЕМОНА ОНИ"
+	karma_title_lbl.add_theme_font_size_override("font_size", 21)
 	karma_title_lbl.add_theme_color_override("font_color", Color("#ffe082"))
 	karma_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(karma_title_lbl)
+
+	var tk_btn := Button.new()
+	tk_btn.text = "Правила: Кицунэ"
+	_style_btn(tk_btn, Color("#362b14"), Color("#f5cf64"))
+	tk_btn.pressed.connect(func(): open_karma_modal("kitsune"))
+	hdr.add_child(tk_btn)
+
+	var to_btn := Button.new()
+	to_btn.text = "Правила: Демон Они"
+	_style_btn(to_btn, Color("#381515"), Color("#ef5343"))
+	to_btn.pressed.connect(func(): open_karma_modal("oni"))
+	hdr.add_child(to_btn)
 
 	var close_b := Button.new()
 	close_b.text = "Закрыть [X]"
@@ -838,48 +843,51 @@ func _build_karma_modal() -> void:
 	close_b.pressed.connect(func(): karma_modal.visible = false)
 	hdr.add_child(close_b)
 
-	var tab_hb := HBoxContainer.new()
-	tab_hb.add_theme_constant_override("separation", 8)
-	vb.add_child(tab_hb)
-	var tk_btn := Button.new()
-	tk_btn.text = "Ветка Богини Кицунэ (Свет)"
-	tk_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_style_btn(tk_btn, Color("#362b14"), Color("#f5cf64"))
-	tk_btn.pressed.connect(func(): open_karma_modal("kitsune"))
-	tab_hb.add_child(tk_btn)
+	# CENTER VISUAL TRIPTYCH: [Kitsune Art] [Kitsune Vertical Column Bar] | [Oni Vertical Column Bar] [Oni Art]!
+	var mid_hb := HBoxContainer.new()
+	mid_hb.add_theme_constant_override("separation", 10)
+	mid_hb.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(mid_hb)
 
-	var to_btn := Button.new()
-	to_btn.text = "Ветка Демона Они (Тьма · Казарма Демонов)"
-	to_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_style_btn(to_btn, Color("#381515"), Color("#ef5343"))
-	to_btn.pressed.connect(func(): open_karma_modal("oni"))
-	tab_hb.add_child(to_btn)
+	var k_art_frame := PanelContainer.new()
+	k_art_frame.add_theme_stylebox_override("panel", _make_panel_style(Color(0.12, 0.095, 0.05, 0.95), Color("#f5cf64"), 8, 2))
+	mid_hb.add_child(k_art_frame)
+	var k_art := TextureRect.new()
+	k_art.texture = _load_tex("res://assets/branding/art_kitsune.png")
+	k_art.custom_minimum_size = Vector2(215, 385)
+	k_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	k_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	k_art_frame.add_child(k_art)
 
-	var bars_hb := HBoxContainer.new()
-	bars_hb.add_theme_constant_override("separation", 12)
-	vb.add_child(bars_hb)
-	karma_bar_k = ProgressBar.new()
-	karma_bar_k.max_value = 500.0
-	karma_bar_k.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bars_hb.add_child(karma_bar_k)
-	karma_bar_o = ProgressBar.new()
-	karma_bar_o.max_value = 500.0
-	karma_bar_o.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bars_hb.add_child(karma_bar_o)
+	karma_col_kitsune = KarmaColumnWidget.new()
+	karma_col_kitsune.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	karma_col_kitsune.configure(true, GameData.KITSUNE_TIERS)
+	mid_hb.add_child(karma_col_kitsune)
 
+	karma_col_oni = KarmaColumnWidget.new()
+	karma_col_oni.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	karma_col_oni.configure(false, GameData.ONI_TIERS)
+	mid_hb.add_child(karma_col_oni)
+
+	var o_art_frame := PanelContainer.new()
+	o_art_frame.add_theme_stylebox_override("panel", _make_panel_style(Color(0.15, 0.04, 0.04, 0.95), Color("#ef5343"), 8, 2))
+	mid_hb.add_child(o_art_frame)
+	var o_art := TextureRect.new()
+	o_art.texture = _load_tex("res://assets/branding/art_oni.png")
+	o_art.custom_minimum_size = Vector2(215, 385)
+	o_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	o_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	o_art_frame.add_child(o_art)
+
+	# Detailed Russian Rules Scroll Panel (Clawback debt, dead-unit defection, Demon Barracks!)
+	var desc_panel := PanelContainer.new()
+	desc_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.09, 0.075, 0.062, 0.95), Color("#b58f43"), 6, 1))
+	vb.add_child(desc_panel)
 	karma_desc_lbl = RichTextLabel.new()
-	karma_desc_lbl.custom_minimum_size = Vector2(0, 178)
-	karma_desc_lbl.add_theme_font_size_override("normal_font_size", 13)
-	karma_desc_lbl.add_theme_color_override("default_color", Color("#f2e4c9"))
-	vb.add_child(karma_desc_lbl)
-
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vb.add_child(scroll)
-	karma_tiers_box = VBoxContainer.new()
-	karma_tiers_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	karma_tiers_box.add_theme_constant_override("separation", 6)
-	scroll.add_child(karma_tiers_box)
+	karma_desc_lbl.custom_minimum_size = Vector2(0, 175)
+	karma_desc_lbl.add_theme_font_size_override("normal_font_size", 12)
+	karma_desc_lbl.add_theme_color_override("default_color", Color("#f5e8cc"))
+	desc_panel.add_child(karma_desc_lbl)
 
 func open_karma_modal(branch: String) -> void:
 	karma_tab = branch
@@ -892,39 +900,10 @@ func _refresh_karma_modal() -> void:
 	var k_val: float = sim.get_kitsune_score(sim.local_team)
 	var o_val: float = sim.get_oni_score(sim.local_team)
 	var p: Dictionary = sim.players[sim.local_team]
-	karma_bar_k.value = k_val
-	karma_bar_o.value = o_val
-	karma_title_lbl.text = "БОГИНЯ КИЦУНЭ (%d / 500)" % int(k_val) if karma_tab == "kitsune" else "ДЕМОН ОНИ (%d / 500)" % int(o_val)
+	karma_title_lbl.text = "БОГИНЯ КИЦУНЭ (%d / 500)   ↔   ДЕМОН ОНИ (%d / 500)" % [int(k_val), int(o_val)]
 	karma_desc_lbl.text = GameData.KITSUNE_DESC if karma_tab == "kitsune" else GameData.ONI_DESC
-
-	for c in karma_tiers_box.get_children():
-		c.queue_free()
-
-	var tiers: Array = GameData.KITSUNE_TIERS if karma_tab == "kitsune" else GameData.ONI_TIERS
-	var cur_val: float = k_val if karma_tab == "kitsune" else o_val
-	var claimed: Dictionary = p["kitsune_claimed"] if karma_tab == "kitsune" else p["oni_claimed"]
-
-	for tier in tiers:
-		var th: int = int(tier["threshold"])
-		var unlocked: bool = cur_val >= float(th) and claimed.has(th)
-		var card := PanelContainer.new()
-		var col_bg: Color = Color(0.16, 0.24, 0.14, 0.92) if unlocked else Color(0.11, 0.095, 0.088, 0.90)
-		var col_bd: Color = Color("#6be892") if unlocked else (Color("#d4af57") if karma_tab == "kitsune" else Color("#c94c40"))
-		card.add_theme_stylebox_override("panel", _make_panel_style(col_bg, col_bd, 6, 1))
-		var tvb := VBoxContainer.new()
-		card.add_child(tvb)
-		var hl := Label.new()
-		hl.text = "%s   [%s]" % [tier["title"], "АКТИВЕН ✓" if unlocked else "НУЖНО %d" % th]
-		hl.add_theme_font_size_override("font_size", 14)
-		hl.add_theme_color_override("font_color", Color("#98ffad") if unlocked else Color("#f7d88b"))
-		tvb.add_child(hl)
-		var dl := Label.new()
-		dl.text = tier["desc"]
-		dl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		dl.add_theme_font_size_override("font_size", 12)
-		dl.add_theme_color_override("font_color", Color("#e5d7be"))
-		tvb.add_child(dl)
-		karma_tiers_box.add_child(card)
+	karma_col_kitsune.update_state(k_val, p["kitsune_claimed"])
+	karma_col_oni.update_state(o_val, p["oni_claimed"])
 
 # ==================== QUEST & LONE HOMESTEAD DIALOG MODAL ====================
 
@@ -1017,25 +996,13 @@ func show_menu() -> void:
 	karma_modal.visible = false
 	quest_modal.visible = false
 
-func show_game(is_sandbox: bool) -> void:
+func show_game(is_sandbox: bool, cam_rig: CameraRig = null) -> void:
 	menu_root.visible = false
 	hud_root.visible = true
 	sandbox_panel.visible = is_sandbox
 	_last_sel_sig = ""
-	_bake_minimap_terrain()
-
-func _bake_minimap_terrain() -> void:
-	_mm_base_water.resize(MM_SIZE * MM_SIZE)
-	_mm_rgba.resize(MM_SIZE * MM_SIZE * 4)
-	if not sim:
-		return
-	for py in range(MM_SIZE):
-		var wz: float = (float(py) / float(MM_SIZE) - 0.5) * GameData.WORLD_SIZE
-		var row: int = py * MM_SIZE
-		for px in range(MM_SIZE):
-			var wx: float = (float(px) / float(MM_SIZE) - 0.5) * GameData.WORLD_SIZE
-			_mm_base_water[row + px] = 1 if sim.map_gen.is_water(wx, wz) else 0
-	_mm_accum = 99.0
+	if minimap:
+		minimap.bind(sim, cam_rig)
 
 func show_toast(msg: String, kind: String = "info") -> void:
 	toast_lbl.text = msg
@@ -1081,8 +1048,9 @@ func step(dt: float) -> void:
 	if not hud_root.visible or not sim or not sim.active:
 		return
 
+	if minimap:
+		minimap.step(dt)
 	_ui_accum += dt
-	_mm_accum += dt
 	if _ui_accum < 0.16:
 		return
 	_ui_accum = 0.0
@@ -1091,9 +1059,6 @@ func step(dt: float) -> void:
 	_refresh_quests()
 	_refresh_karma_dock()
 	_refresh_selection_and_commands()
-	if _mm_accum >= 0.28:
-		_mm_accum = 0.0
-		_refresh_minimap()
 	if karma_modal.visible:
 		_refresh_karma_modal()
 
@@ -1361,86 +1326,3 @@ func _cost_str(cost: Dictionary) -> String:
 		parts.append("%d%s" % [int(cost[k]), map_n.get(k, k)])
 	return " ".join(parts)
 
-# ==================== ULTRA-FAST PRE-BAKED INTERACTIVE MINIMAP ====================
-
-func _refresh_minimap() -> void:
-	if _mm_base_water.size() != MM_SIZE * MM_SIZE:
-		_bake_minimap_terrain()
-	var vt: int = sim.local_team
-	var fog_en: bool = sim.fog.fog_enabled
-	var ex_arr: PackedByteArray = sim.fog.explored[vt]
-	var vi_arr: PackedByteArray = sim.fog.visible[vt]
-
-	for i in range(MM_SIZE * MM_SIZE):
-		var o: int = i * 4
-		if fog_en and ex_arr[i] <= 28:
-			_mm_rgba[o] = 18
-			_mm_rgba[o + 1] = 18
-			_mm_rgba[o + 2] = 22
-			_mm_rgba[o + 3] = 255
-		else:
-			var is_w: bool = _mm_base_water[i] == 1
-			var r: int = 34 if is_w else 68
-			var g: int = 96 if is_w else 108
-			var b: int = 128 if is_w else 54
-			if fog_en and vi_arr[i] <= 28:
-				r = r >> 1
-				g = g >> 1
-				b = b >> 1
-			_mm_rgba[o] = r
-			_mm_rgba[o + 1] = g
-			_mm_rgba[o + 2] = b
-			_mm_rgba[o + 3] = 255
-
-	for b in sim.buildings.values():
-		if b["team"] != vt and not sim.fog.is_explored(vt, b["pos"].x, b["pos"].y):
-			continue
-		_mm_dot_buf(b["pos"], GameData.team_accent(b["team"]), 2)
-
-	for u in sim.units.values():
-		if u["team"] != vt and not sim.fog.is_visible(vt, u["pos"].x, u["pos"].y):
-			continue
-		_mm_dot_buf(u["pos"], GameData.team_accent(u["team"]), 1)
-
-	# Show Quest & Homestead Beacons only once explored OR quest accepted (pure Fog of War!)
-	if sim.samurai_quest["phase"] in ["accepted", "wife_freed"] or sim.fog.is_explored(vt, sim.samurai_quest["house_pos"].x, sim.samurai_quest["house_pos"].y):
-		if sim.samurai_quest["phase"] in ["unmet", "accepted", "wife_freed"]:
-			_mm_dot_buf(sim.samurai_quest["house_pos"], Color(1.0, 0.88, 0.25), 2)
-	if sim.edoia_quest["phase"] == "accepted" or sim.fog.is_explored(vt, sim.edoia_quest["edoia_pos"].x, sim.edoia_quest["edoia_pos"].y):
-		if sim.edoia_quest["phase"] in ["unmet", "accepted"]:
-			_mm_dot_buf(sim.edoia_quest["edoia_pos"], Color(0.25, 1.0, 0.92), 2)
-	for h in sim.homesteads:
-		if h["state"] == "open" and sim.fog.is_explored(vt, h["pos"].x, h["pos"].y):
-			_mm_dot_buf(h["pos"], Color(1.0, 0.72, 0.28), 1)
-
-	_mm_img.set_data(MM_SIZE, MM_SIZE, false, Image.FORMAT_RGBA8, _mm_rgba)
-	_mm_tex.update(_mm_img)
-
-func _mm_dot_buf(world_pos: Vector2, col: Color, rad: int) -> void:
-	var px: int = clampi(int(((world_pos.x + GameData.HALF_WORLD) / GameData.WORLD_SIZE) * float(MM_SIZE)), 0, MM_SIZE - 1)
-	var py: int = clampi(int(((world_pos.y + GameData.HALF_WORLD) / GameData.WORLD_SIZE) * float(MM_SIZE)), 0, MM_SIZE - 1)
-	var r: int = int(col.r * 255.0)
-	var g: int = int(col.g * 255.0)
-	var b: int = int(col.b * 255.0)
-	for dy in range(-rad, rad + 1):
-		var ny: int = py + dy
-		if ny < 0 or ny >= MM_SIZE:
-			continue
-		var row: int = ny * MM_SIZE
-		for dx in range(-rad, rad + 1):
-			var nx: int = px + dx
-			if nx >= 0 and nx < MM_SIZE:
-				var o: int = (row + nx) * 4
-				_mm_rgba[o] = r
-				_mm_rgba[o + 1] = g
-				_mm_rgba[o + 2] = b
-				_mm_rgba[o + 3] = 255
-
-func _on_minimap_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		var mb: InputEventMouseButton = event
-		var sz: Vector2 = minimap_tex_rect.size
-		if sz.x > 1.0 and sz.y > 1.0:
-			var u: float = clampf(mb.position.x / sz.x, 0.0, 1.0)
-			var v: float = clampf(mb.position.y / sz.y, 0.0, 1.0)
-			minimap_clicked.emit(Vector2((u - 0.5) * GameData.WORLD_SIZE, (v - 0.5) * GameData.WORLD_SIZE))

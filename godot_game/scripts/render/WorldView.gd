@@ -22,6 +22,9 @@ var _sunmo_pulse: float = 0.0
 var _sakura_mm: MultiMeshInstance3D
 var _sakura_pos: Array[Vector3] = []
 var _sakura_vel: Array[Vector3] = []
+var _grass_mm: MultiMeshInstance3D
+var _flower_mm: MultiMeshInstance3D
+var _decor_nodes: Array[Node3D] = []
 
 var _ghost_root: Node3D
 var _ghost_kind: String = ""
@@ -61,9 +64,9 @@ func _setup_environment() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.46
+	env.ambient_light_energy = 0.64
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.96
+	env.tonemap_exposure = 1.04
 	env.tonemap_white = 6.0
 	env.glow_enabled = true
 	env.glow_intensity = 0.40
@@ -173,6 +176,7 @@ func bind_sim(p_sim: GameSim) -> void:
 	terrain.set_fog_enabled(sim.fog.fog_enabled)
 	_build_sunmo_dome()
 	_build_sakura_petals()
+	_build_japanese_meadow_and_decor()
 	if not sim.vfx_emitted.is_connected(_on_vfx):
 		sim.vfx_emitted.connect(_on_vfx)
 	sync_all(0.016)
@@ -205,6 +209,15 @@ func _clear_dynamic_nodes() -> void:
 	if _sakura_mm:
 		_sakura_mm.queue_free()
 		_sakura_mm = null
+	if _grass_mm:
+		_grass_mm.queue_free()
+		_grass_mm = null
+	if _flower_mm:
+		_flower_mm.queue_free()
+		_flower_mm = null
+	for dn2 in _decor_nodes:
+		dn2.queue_free()
+	_decor_nodes.clear()
 	hide_build_ghost()
 
 func _build_sunmo_dome() -> void:
@@ -218,6 +231,7 @@ func _build_sunmo_dome() -> void:
 	sm.rings = 16
 	_sunmo_mat = ShaderMaterial.new()
 	_sunmo_mat.shader = load("res://shaders/sunmo_dome.gdshader")
+	_sunmo_mat.render_priority = 4
 	_sunmo_dome = MeshInstance3D.new()
 	_sunmo_dome.mesh = sm
 	_sunmo_dome.material_override = _sunmo_mat
@@ -226,17 +240,17 @@ func _build_sunmo_dome() -> void:
 	add_child(_sunmo_dome)
 
 func _build_sakura_petals() -> void:
-	# 160 drifting Japanese cherry blossoms rendered in a SINGLE MultiMesh draw call!
-	var count: int = 160
+	# 340 drifting Japanese cherry blossoms rendered in a SINGLE MultiMesh draw call!
+	var count: int = 340
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	var qm := QuadMesh.new()
-	qm.size = Vector2(0.24, 0.16)
+	qm.size = Vector2(0.28, 0.19)
 	var pmat := StandardMaterial3D.new()
-	pmat.albedo_color = Color(1.0, 0.78, 0.86)
+	pmat.albedo_color = Color(1.0, 0.76, 0.85)
 	pmat.emission_enabled = true
-	pmat.emission = Color(1.0, 0.72, 0.82)
-	pmat.emission_energy_multiplier = 0.35
+	pmat.emission = Color(1.0, 0.70, 0.82)
+	pmat.emission_energy_multiplier = 0.42
 	pmat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	qm.material = pmat
 	mm.mesh = qm
@@ -250,8 +264,119 @@ func _build_sakura_petals() -> void:
 	_sakura_pos.clear()
 	_sakura_vel.clear()
 	for i in range(count):
-		_sakura_pos.append(Vector3(randf_range(-105.0, 105.0), randf_range(2.0, 16.0), randf_range(-105.0, 105.0)))
-		_sakura_vel.append(Vector3(randf_range(0.6, 1.8), randf_range(-0.9, -0.45), randf_range(-0.6, 0.8)))
+		_sakura_pos.append(Vector3(randf_range(-108.0, 108.0), randf_range(2.0, 18.0), randf_range(-108.0, 108.0)))
+		_sakura_vel.append(Vector3(randf_range(0.7, 2.0), randf_range(-0.9, -0.42), randf_range(-0.6, 0.8)))
+
+func _build_japanese_meadow_and_decor() -> void:
+	# 1) Delicate painted meadow wildflowers & soft grass blades (100% clean, ZERO blocky prisms!)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9001
+
+	var g_mesh := QuadMesh.new()
+	g_mesh.size = Vector2(0.44, 0.34)
+	var g_mat := StandardMaterial3D.new()
+	g_mat.albedo_color = Color(0.32, 0.52, 0.22, 0.78)
+	g_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	g_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	g_mat.roughness = 0.92
+	g_mesh.material = g_mat
+
+	var g_mm := MultiMesh.new()
+	g_mm.transform_format = MultiMesh.TRANSFORM_3D
+	g_mm.use_colors = true
+	g_mm.mesh = g_mesh
+	g_mm.instance_count = 1600
+	var placed_g: int = 0
+	for _i in range(2400):
+		if placed_g >= 1600:
+			break
+		var wx: float = rng.randf_range(-112.0, 112.0)
+		var wz: float = rng.randf_range(-112.0, 112.0)
+		var h: float = sim.map_gen.sample_height(wx, wz)
+		if h < 0.14 or h > 2.4:
+			continue
+		var s: float = rng.randf_range(0.65, 1.25)
+		var b := Basis.from_euler(Vector3(-0.35, rng.randf_range(0.0, TAU), 0.0)).scaled(Vector3(s, s, s))
+		g_mm.set_instance_transform(placed_g, Transform3D(b, Vector3(wx, h + 0.14 * s, wz)))
+		var tint: float = rng.randf_range(0.84, 1.18)
+		g_mm.set_instance_color(placed_g, Color(0.76 * tint, 0.96 * tint, 0.62 * tint))
+		placed_g += 1
+	g_mm.visible_instance_count = placed_g
+	_grass_mm = MultiMeshInstance3D.new()
+	_grass_mm.multimesh = g_mm
+	_grass_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_grass_mm)
+
+	var f_mesh := QuadMesh.new()
+	f_mesh.size = Vector2(0.26, 0.26)
+	var f_mat := StandardMaterial3D.new()
+	f_mat.albedo_color = Color.WHITE
+	f_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	f_mat.roughness = 0.80
+	f_mesh.material = f_mat
+
+	var f_mm := MultiMesh.new()
+	f_mm.transform_format = MultiMesh.TRANSFORM_3D
+	f_mm.use_colors = true
+	f_mm.mesh = f_mesh
+	f_mm.instance_count = 480
+	var f_palette: Array[Color] = [
+		Color(1.0, 0.72, 0.82), # Sakura pink
+		Color(1.0, 0.86, 0.34), # Golden chrysanthemum
+		Color(0.98, 0.94, 0.82), # Warm cream cosmos
+		Color(0.95, 0.38, 0.28), # Spider lily vermilion
+	]
+	var placed_f: int = 0
+	for _i in range(850):
+		if placed_f >= 480:
+			break
+		var wx: float = rng.randf_range(-108.0, 108.0)
+		var wz: float = rng.randf_range(-108.0, 108.0)
+		var h: float = sim.map_gen.sample_height(wx, wz)
+		if h < 0.16 or h > 2.2:
+			continue
+		var s: float = rng.randf_range(0.70, 1.25)
+		var fb := Basis.from_euler(Vector3(-PI * 0.42, rng.randf_range(0.0, TAU), 0.0)).scaled(Vector3(s, s, s))
+		f_mm.set_instance_transform(placed_f, Transform3D(fb, Vector3(wx, h + 0.06, wz)))
+		f_mm.set_instance_color(placed_f, f_palette[placed_f % f_palette.size()])
+		placed_f += 1
+	f_mm.visible_instance_count = placed_f
+	_flower_mm = MultiMeshInstance3D.new()
+	_flower_mm.multimesh = f_mm
+	_flower_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_flower_mm)
+
+	# 2) Authentic Japanese architectural props: Drum Bridges on river fords, Torii Gates, Stone Lanterns & Jizo Shrines!
+	for fpos in sim.map_gen.fords:
+		_add_decor("res://assets/models/prop_drum_bridge.glb", fpos, PI * 0.25, 1.55)
+
+	for sp in sim.map_gen.spawn_points:
+		var dir_in: Vector2 = (-sp).normalized()
+		var perp := Vector2(-dir_in.y, dir_in.x)
+		_add_decor("res://assets/models/prop_torii_gate.glb", sp + dir_in * 11.5, atan2(dir_in.x, dir_in.y), 1.35)
+		_add_decor("res://assets/models/prop_stone_lantern.glb", sp + dir_in * 9.0 + perp * 4.5, 0.0, 1.2)
+		_add_decor("res://assets/models/prop_stone_lantern.glb", sp + dir_in * 9.0 - perp * 4.5, 0.0, 1.2)
+		_add_decor("res://assets/models/prop_chochin_stand.glb", sp + perp * 7.2, 0.4, 1.15)
+
+	# Sacred Torii & Jizo shrines framing Samurai Yashiki & Edoia City!
+	_add_decor("res://assets/models/prop_torii_gate.glb", sim.map_gen.samurai_house_pos + Vector2(0.0, 10.2), 0.0, 1.4)
+	_add_decor("res://assets/models/prop_stone_lantern.glb", sim.map_gen.samurai_house_pos + Vector2(-4.8, 9.2), 0.0, 1.25)
+	_add_decor("res://assets/models/prop_stone_lantern.glb", sim.map_gen.samurai_house_pos + Vector2(4.8, 9.2), 0.0, 1.25)
+	_add_decor("res://assets/models/prop_torii_gate.glb", sim.map_gen.edoia_city_pos + Vector2(0.0, 12.2), 0.0, 1.5)
+	_add_decor("res://assets/models/prop_jizo_shrine.glb", sim.map_gen.edoia_city_pos + Vector2(7.0, 8.0), -0.6, 1.3)
+	for hp in sim.map_gen.homestead_positions:
+		_add_decor("res://assets/models/prop_stone_lantern.glb", hp + Vector2(3.4, 4.2), 0.2, 1.1)
+
+func _add_decor(model_path: String, wp: Vector2, rot_y: float, sc: float) -> void:
+	var n: Node3D = _load_model_instance(model_path)
+	var gy: float = sim.map_gen.sample_height(wp.x, wp.y)
+	n.position = Vector3(wp.x, gy, wp.y)
+	n.rotation.y = rot_y
+	n.scale = Vector3(sc, sc, sc)
+	n.set_meta("wx", wp.x)
+	n.set_meta("wz", wp.y)
+	add_child(n)
+	_decor_nodes.append(n)
 
 func _load_model_instance(path: String) -> Node3D:
 	if not _packed_cache.has(path):
@@ -308,6 +433,8 @@ func sync_all(dt: float) -> void:
 			else:
 				n = _res_nodes[rid]
 			n.visible = sim.fog.is_explored(vt, r["pos"].x, r["pos"].y)
+		for dn2 in _decor_nodes:
+			dn2.visible = sim.fog.is_explored(vt, float(dn2.get_meta("wx")), float(dn2.get_meta("wz")))
 
 	# 2. Sync Buildings (hidden when unexplored!)
 	var dead_b: Array[int] = []

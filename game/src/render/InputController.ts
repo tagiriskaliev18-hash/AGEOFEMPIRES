@@ -2000,10 +2000,11 @@ export class InputController {
             tone: 'ally',
           });
         } else if (b.kind === 'farm') {
+          const farmRice = Math.ceil(b.foodRemaining ?? 0);
           this.sink.onHoverTargetChanged({
             icon: '米',
-            title: 'Рисовое поле (∞)',
-            hint: hasVill ? 'ПКМ — работать на поле (∞)' : 'ЛКМ — выбрать постройку',
+            title: `Рисовое поле (${farmRice} риса)`,
+            hint: hasVill ? `ПКМ — работать на поле (${farmRice} риса)` : 'ЛКМ — выбрать постройку',
             tone: 'ally',
           });
         } else if (b.hp < b.maxHp && hasVill) {

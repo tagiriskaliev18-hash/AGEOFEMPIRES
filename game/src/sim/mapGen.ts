@@ -1402,6 +1402,7 @@ export function generateMap(
     // Dedicated starting Sakura & Bamboo woodlines at randomized angles behind/beside every base
     const g1Ang = toCenterAngle + ecoGrove1Rel;
     const g2Ang = toCenterAngle + ecoGrove2Rel;
+    const g3Ang = toCenterAngle + Math.PI + (rng() - 0.5) * 0.55;
     const baseGroveW1: [number, number, number, number] =
       biomeFlavor === 1 ? [0.25, 0.25, 0.4, 0.1] : [0.45, 0.45, 0.1, 0.0];
     const baseGroveW2: [number, number, number, number] =
@@ -1410,16 +1411,23 @@ export function generateMap(
       {
         x: bp.x + Math.sin(g1Ang) * 20,
         z: bp.z + Math.cos(g1Ang) * 20,
-        radius: 10,
-        count: 16,
+        radius: 12,
+        count: 26,
         weights: baseGroveW1,
       },
       {
         x: bp.x + Math.sin(g2Ang) * 20,
         z: bp.z + Math.cos(g2Ang) * 20,
-        radius: 10,
-        count: 14,
+        radius: 12,
+        count: 24,
         weights: baseGroveW2,
+      },
+      {
+        x: bp.x + Math.sin(g3Ang) * 26,
+        z: bp.z + Math.cos(g3Ang) * 26,
+        radius: 11.5,
+        count: 18,
+        weights: baseGroveW1,
       },
     );
 
@@ -1659,20 +1667,20 @@ export function generateMap(
           ];
 
   let outerGrovesPlaced = 0;
-  for (let attempt = 0; attempt < 90 && outerGrovesPlaced < 10; attempt++) {
+  for (let attempt = 0; attempt < 180 && outerGrovesPlaced < 18; attempt++) {
     const gAng = rng() * Math.PI * 2;
     const gDist = 34 + rng() * 94;
     const gx = Math.cos(gAng) * gDist;
     const gz = Math.sin(gAng) * gDist;
     if (Math.abs(gx) > MAP_HALF - 18 || Math.abs(gz) > MAP_HALF - 18) continue;
     if (topo.riverDist(gx, gz) < 11.5) continue;
-    if (isTooCloseToSettlement(gx, gz, 24, 18)) continue;
+    if (isTooCloseToSettlement(gx, gz, 22, 16)) continue;
     if (isOnRoadOrFord(gx, gz, 6.0)) continue;
     if (!isTerrainValidForSpawn(gx, gz, 0.32, 0.82)) continue;
 
     let tooCloseGrove = false;
     for (const prev of groveCenters) {
-      if (dist2D(gx, gz, prev.x, prev.z) < 24) {
+      if (dist2D(gx, gz, prev.x, prev.z) < 20) {
         tooCloseGrove = true;
         break;
       }
@@ -1682,8 +1690,8 @@ export function generateMap(
     groveCenters.push({
       x: gx,
       z: gz,
-      radius: 12 + rng() * 5,
-      count: 18 + Math.floor(rng() * 8),
+      radius: 13 + rng() * 6,
+      count: 24 + Math.floor(rng() * 12),
       weights: flavorWeights[outerGrovesPlaced % flavorWeights.length]!,
     });
     outerGrovesPlaced++;
@@ -1707,7 +1715,7 @@ export function generateMap(
         z: tz,
         rotation: rng() * Math.PI * 2,
         scale: 0.9 + rng() * 0.25,
-        amount: 100,
+        amount: 125,
       });
     }
   }
@@ -1727,7 +1735,7 @@ export function generateMap(
       if (isOnRoadOrFord(tx, tz, 4.4)) continue;
       if (!isTerrainValidForSpawn(tx, tz, 0.3, 0.85)) continue;
       if (topo.riverDist(tx, tz) < 10.5) continue;
-      if (isNearExisting(tx, tz, 2.5)) continue;
+      if (isNearExisting(tx, tz, 2.2)) continue;
 
       initialResources.push({
         kind: pickTreeKind(rng, grove.weights),
@@ -1735,16 +1743,16 @@ export function generateMap(
         z: tz,
         rotation: rng() * Math.PI * 2,
         scale: 0.85 + rng() * 0.35,
-        amount: 100,
+        amount: 125,
       });
       placed++;
       treeCount++;
     }
   }
 
-  // Fallback fill to ~360 trees proportional to enlarged 300x300m valley
+  // Fallback fill to ~680 trees proportional to enlarged 300x300m valley
   let fallbackAttempts = 0;
-  while (treeCount < 360 && fallbackAttempts < 1400) {
+  while (treeCount < 680 && fallbackAttempts < 2800) {
     fallbackAttempts++;
     const tx = (rng() * 2 - 1) * (MAP_HALF - 10);
     const tz = (rng() * 2 - 1) * (MAP_HALF - 10);
@@ -1752,7 +1760,7 @@ export function generateMap(
     if (isOnRoadOrFord(tx, tz, 5.2)) continue;
     if (!isTerrainValidForSpawn(tx, tz, 0.4, 0.85)) continue;
     if (topo.riverDist(tx, tz) < 10.5) continue;
-    if (isNearExisting(tx, tz, 3.0)) continue;
+    if (isNearExisting(tx, tz, 2.6)) continue;
 
     const h = sampleHeight(tx, tz);
     const kind: TreeKind =
@@ -1763,7 +1771,7 @@ export function generateMap(
       z: tz,
       rotation: rng() * Math.PI * 2,
       scale: 0.85 + rng() * 0.35,
-      amount: 100,
+      amount: 125,
     });
     treeCount++;
   }

@@ -1049,7 +1049,7 @@ export class MultiplayerSession {
         `${b.hp.toFixed(0)}|${Math.floor(b.buildProgress * 10)}|${b.isConstructed ? 1 : 0}|` +
         `${(b.gateOpenProgress ?? 0).toFixed(2)}|${b.gateLocked ? 1 : 0}|${b.team}|` +
         `${b.queue.length}|${q0 ? Math.floor(q0.progress * 5) : ''}|${b.demonBurning ? 1 : 0}|` +
-        `${b.garrisonedUnitIds.length}|${b.foodRemaining !== undefined ? Math.round(b.foodRemaining) : ''}|` +
+        `${b.garrisonedUnitIds.length}|${b.foodRemaining !== undefined ? (b.foodRemaining <= 0 ? 0 : Math.ceil(b.foodRemaining / 5)) : ''}|` +
         `${b.rallyPoint ? `${Math.round(b.rallyPoint.x)},${Math.round(b.rallyPoint.z)}` : ''}`;
       if (isKeyframe || this.lastBldgSig.get(b.id) !== sig) {
         this.lastBldgSig.set(b.id, sig);

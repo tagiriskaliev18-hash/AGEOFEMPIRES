@@ -1197,10 +1197,12 @@ export class GameSimulation implements SimCommandHost {
   }
 
   public sandboxSetAiEnabled(enabled: boolean): void {
+    if (this.mode !== 'training') return;
     this.aiEnabled = enabled;
   }
 
   public sandboxSetAge(age: Age): void {
+    if (this.mode !== 'training') return;
     age = Math.max(1, Math.min(4, age)) as Age;
     const player = this.players[0];
     player.age = age;
@@ -1246,6 +1248,7 @@ export class GameSimulation implements SimCommandHost {
     team: TeamId = 0,
     rotation = 0,
   ): number | null {
+    if (this.mode !== 'training') return null;
     const check = this.canPlaceBuilding(team, kind, x, z, true);
     if (!check.valid) return null;
 
@@ -1308,6 +1311,7 @@ export class GameSimulation implements SimCommandHost {
     segments: ReadonlyArray<{ x: number; z: number; rotation: number }>,
     team: TeamId = 0,
   ): number[] {
+    if (this.mode !== 'training') return [];
     const placedIds: number[] = [];
     const player = this.players[team];
     const stats = BUILDINGS.wall;
@@ -1361,6 +1365,7 @@ export class GameSimulation implements SimCommandHost {
   }
 
   public sandboxSpawnUnit(kind: UnitKind, x: number, z: number, team: TeamId = 0): number | null {
+    if (this.mode !== 'training') return null;
     // In Sandbox/Training mode allow spawning 1 of each distinct Altar Hero so players can test Onijutsu & Dzumamoto side-by-side!
     if (
       UNITS[kind].isAltarHero &&
@@ -1403,6 +1408,7 @@ export class GameSimulation implements SimCommandHost {
   }
 
   public sandboxAddResources(amount = 5000): void {
+    if (this.mode !== 'training') return;
     const res = this.players[0].resources;
     res.wood += amount;
     res.food += amount;
@@ -1411,21 +1417,25 @@ export class GameSimulation implements SimCommandHost {
   }
 
   public sandboxSetRevealMap(reveal: boolean): void {
+    if (this.mode !== 'training') return;
     this.fog.setRevealMap(reveal);
     this.fog.update(0, this.units, this.buildings, true);
   }
 
   public sandboxSetCiv(civ: CivId): void {
+    if (this.mode !== 'training') return;
     this.players[0].civ = civ;
   }
 
   public sandboxRefillSpirit(team: TeamId = 0): void {
+    if (this.mode !== 'training') return;
     const player = this.players[team];
     player.spirit = player.maxSpirit;
     player.brushCooldowns = { bloom: 0, thunder: 0, gale: 0 };
   }
 
   public sandboxAdjustKarma(team: TeamId, delta: number): void {
+    if (this.mode !== 'training') return;
     this.adjustAlignment(team, delta, delta > 0 ? `Дар Кицунэ (+${delta})` : `Гнев Они (+${Math.abs(delta)})`);
   }
 
@@ -3492,6 +3502,7 @@ export class GameSimulation implements SimCommandHost {
         b.kind !== 'farm' ||
         b.hp <= 0 ||
         !b.isConstructed ||
+        (b.foodRemaining ?? 0) <= 0 ||
         excludeIds.has(b.id)
       ) {
         continue;
@@ -3508,7 +3519,7 @@ export class GameSimulation implements SimCommandHost {
 
   public issueGatherFarm(unitIds: number[], farmId: number, queued = false): void {
     const farm = this.buildings.find(
-      (b) => b.id === farmId && b.kind === 'farm' && b.hp > 0
+      (b) => b.id === farmId && b.kind === 'farm' && b.hp > 0 && (b.foodRemaining ?? 0) > 0
     );
     if (!farm) return;
     const units = this.getAliveUnitsByIds(unitIds).filter((u) => UNITS[u.kind].canGather);
@@ -5343,13 +5354,6 @@ export class GameSimulation implements SimCommandHost {
             b.maxHp = newMax;
             b.hp = Math.min(newMax, Math.max(1, Math.round(newMax * ratio)));
           }
-        }
-      }
-    }
-    if (effects.farmFoodBonus) {
-      for (const b of this.buildings) {
-        if (b.team === bldg.team && b.kind === 'farm' && b.hp > 0) {
-          b.foodRemaining = Math.max(999999, b.foodRemaining ?? 999999);
         }
       }
     }
@@ -7296,13 +7300,18 @@ export class GameSimulation implements SimCommandHost {
     // Rice Paddy (Farm) — STRICTLY 1 villager per farm!
     const farm = this.buildings.find((b) => b.id === targetId && b.kind === 'farm');
     if (farm) {
-      if (farm.hp <= 0) {
+      if (farm.hp <= 0 || (farm.foodRemaining ?? 0) <= 0) {
         if (u.carryAmount > 0) {
           this.switchToReturnResource(u);
-        } else if (!this.popNextQueuedOrder(u)) {
-          u.gatherTool = null;
-          u.order = { kind: 'idle' };
-          u.animState = 'Idle';
+        } else {
+          const nextFarm = this.findFreeOwnFarm(u.team, farm.x, farm.z, new Set([farm.id]));
+          if (nextFarm) {
+            this.issueGatherFarm([u.id], nextFarm.id);
+          } else if (!this.popNextQueuedOrder(u)) {
+            u.gatherTool = null;
+            u.order = { kind: 'idle' };
+            u.animState = 'Idle';
+          }
         }
         return;
       }
@@ -7348,10 +7357,33 @@ export class GameSimulation implements SimCommandHost {
       }
 
       const rate = this.computeGatherRate(u, 'food', 'farm');
-      const harvested = Math.min(rate * dt, cap - u.carryAmount);
+      const avail = Math.max(0, farm.foodRemaining ?? 0);
+      const harvested = Math.min(rate * dt, cap - u.carryAmount, avail);
       u.carryAmount += harvested;
-      if ((farm.foodRemaining ?? 0) < 999999) {
-        farm.foodRemaining = 999999;
+      farm.foodRemaining = Math.max(0, avail - harvested);
+
+      if (farm.foodRemaining <= 1e-4) {
+        farm.foodRemaining = 0;
+        farm.hp = 0;
+        farm.selected = false;
+        const bIdx = this.buildings.indexOf(farm);
+        if (bIdx !== -1) {
+          this.buildings.splice(bIdx, 1);
+          this.navDirty = true;
+        }
+        if (u.carryAmount > 0) {
+          this.switchToReturnResource(u);
+        } else {
+          const nextFarm = this.findFreeOwnFarm(u.team, farm.x, farm.z, new Set([farm.id]));
+          if (nextFarm) {
+            this.issueGatherFarm([u.id], nextFarm.id);
+          } else if (!this.popNextQueuedOrder(u)) {
+            u.gatherTool = null;
+            u.order = { kind: 'idle' };
+            u.animState = 'Idle';
+          }
+        }
+        return;
       }
 
       if (u.carryAmount >= cap - 1e-4) {
@@ -7597,7 +7629,7 @@ export class GameSimulation implements SimCommandHost {
 
     if (u.lastGatherNodeId !== null) {
       const farm = this.buildings.find(
-        (b) => b.id === u.lastGatherNodeId && b.kind === 'farm' && b.hp > 0
+        (b) => b.id === u.lastGatherNodeId && b.kind === 'farm' && b.hp > 0 && (b.foodRemaining ?? 0) > 0
       );
       if (farm) {
         this.issueGatherFarm([u.id], farm.id);
@@ -7616,6 +7648,13 @@ export class GameSimulation implements SimCommandHost {
     }
 
     const desiredKind = u.targetGatherKind ?? u.carryKind ?? 'wood';
+    if (desiredKind === 'food') {
+      const freeFarm = this.findFreeOwnFarm(u.team, u.x, u.z, new Set());
+      if (freeFarm) {
+        this.issueGatherFarm([u.id], freeFarm.id);
+        return;
+      }
+    }
     const fallbackNode = this.findNearestResourceNode(
       u.x,
       u.z,
@@ -10298,8 +10337,16 @@ export class GameSimulation implements SimCommandHost {
     return Math.round(base * ageMult * techMult);
   }
 
-  private computeFarmFoodAmount(_team: TeamId): number {
-    return 999999;
+  private computeFarmFoodAmount(team: TeamId): number {
+    let amount = BUILDINGS.farm.farmFoodAmount ?? 300;
+    const player = this.players[team];
+    if (player) {
+      for (const tid of player.researchedTechs) {
+        const bonus = TECHS[tid]?.effects?.farmFoodBonus;
+        if (bonus) amount += bonus;
+      }
+    }
+    return amount;
   }
 
   private getEffectiveUnitSpeed(u: UnitEntity): number {
@@ -11700,7 +11747,7 @@ export class GameSimulation implements SimCommandHost {
           targetEntityId: null,
           selected: false,
           controlGroup: null,
-          foodRemaining: bSpec.kind === 'farm' ? 999999 : undefined,
+          foodRemaining: bSpec.kind === 'farm' ? 500 : undefined,
         };
         this.buildings.push(b);
         buildingIds.push(b.id);
@@ -12880,7 +12927,8 @@ export class GameSimulation implements SimCommandHost {
     }
   }
 
-  public sandboxSpawnYokai(kind: MythGuardianKind, x: number, z: number): AnimalEntity {
+  public sandboxSpawnYokai(kind: MythGuardianKind, x: number, z: number): AnimalEntity | null {
+    if (this.mode !== 'training') return null;
     const stats: Record<MythGuardianKind, { hp: number; radius: number; dmg: number; range: number }> = {
       oni: { hp: 230, radius: 0.9, dmg: 24, range: 2.1 },
       tengu: { hp: 155, radius: 0.72, dmg: 16, range: 8.5 },

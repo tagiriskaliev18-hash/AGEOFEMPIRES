@@ -47,56 +47,6 @@ const FIXED_DT = 0.05;
 const MAX_STEPS_PER_FRAME = 2;
 const SPEED_STEPS = [1, 1.5, 2] as const;
 
-export interface AoeDebugApi {
-  getStats: () => {
-    fps: number;
-    avgFrameMs: number;
-    maxFrameMs: number;
-    render: {
-      calls: number;
-      triangles: number;
-      points: number;
-      lines: number;
-      frame: number;
-    };
-    memory: {
-      geometries: number;
-      textures: number;
-    };
-    unitCount: number;
-    buildingCount: number;
-    resourceCount: number;
-    animalCount: number;
-    projectileCount: number;
-    animation: ReturnType<WorldRenderer['getAnimationDebugStats']>;
-    player: {
-      civ: CivId;
-      age: number;
-      spirit: number;
-      maxSpirit: number;
-      resources: GameConfig['startingResources'];
-      population: number;
-      popCap: number;
-    };
-    camera: ReturnType<WorldRenderer['cameraController']['getState']>;
-    tick: number;
-    elapsedSeconds: number;
-  };
-  focusOn: (x: number, z: number, dist?: number, pitch?: number, yaw?: number) => void;
-  startMatch: (overrides?: Partial<GameConfig>) => Promise<void>;
-  triggerShowcaseBattle: () => { battleCenter: { x: number; z: number }; constructionBuildingId: number | null };
-  setTimeOfDay: (phase: TimeOfDayPhase) => void;
-  getSnapshot: () => SimSnapshot;
-  getLocalTeam: () => PlayableTeamId;
-  sim: () => GameSimulation;
-}
-
-declare global {
-  interface Window {
-    __AOE_DEBUG__?: AoeDebugApi;
-  }
-}
-
 interface ExtendedWorldRenderer {
   render: (
     dt: number,
@@ -337,6 +287,7 @@ async function bootstrap(): Promise<void> {
   let hud: HudController;
 
   const isRemoteClient = (): boolean => mp.getRole() === 'client';
+  const isOfflineTraining = (): boolean => sim.getMode() === 'training' && mp.getRole() === 'idle';
 
   const getActiveSnapshot = (): SimSnapshot => {
     if (isRemoteClient() && remoteSnapshot) {
@@ -1209,10 +1160,12 @@ async function bootstrap(): Promise<void> {
       mp.launchMatch();
     },
     onSandboxSetAge: (age: Age) => {
+      if (!isOfflineTraining()) return;
       sim.sandboxSetAge(age);
       hud.markDirty();
     },
     onSandboxSetCiv: (civ: CivId) => {
+      if (!isOfflineTraining()) return;
       sim.sandboxSetCiv(civ);
       const snap = sim.getSnapshot();
       input.syncSnapshot(snap, snap.players[0].civ);
@@ -1224,7 +1177,7 @@ async function bootstrap(): Promise<void> {
       hud.markDirty();
     },
     onSandboxBuildSelect: (kind: BuildingKind) => {
-      if (sim.getMode() !== 'training') return;
+      if (!isOfflineTraining()) return;
       setActiveBrushPower(null);
       if (sandboxBuildKind === kind) {
         sandboxBuildKind = null;
@@ -1236,7 +1189,7 @@ async function bootstrap(): Promise<void> {
       hud.markDirty();
     },
     onSandboxSpawnUnit: (kind: UnitKind, team: TeamId) => {
-      if (sim.getMode() !== 'training') return;
+      if (!isOfflineTraining()) return;
       const target = camera.getTarget();
       const unitId = sim.sandboxSpawnUnit(kind, target.x, target.z, team);
       if (unitId === null) {
@@ -1250,11 +1203,12 @@ async function bootstrap(): Promise<void> {
       hud.markDirty();
     },
     onSandboxSpawnYokai: (kind: MythGuardianKind) => {
-      if (sim.getMode() !== 'training') return;
+      if (!isOfflineTraining()) return;
       const target = camera.getTarget();
       const ox = (Math.random() - 0.5) * 4.5;
       const oz = (Math.random() - 0.5) * 4.5;
       const animal = sim.sandboxSpawnYokai(kind, target.x + ox, target.z + oz);
+      if (!animal) return;
       vfx.spawnSakuraSparkle(animal.x, animal.y + 0.6, animal.z);
       selectedAnimalId = animal.id;
       sim.setSelection([], []);
@@ -1262,16 +1216,19 @@ async function bootstrap(): Promise<void> {
       hud.markDirty();
     },
     onSandboxAddResources: () => {
+      if (!isOfflineTraining()) return;
       sim.sandboxAddResources(5000);
       hud.showToast('+5000 ресурсов', 'Добавлено по 5000 дерева, риса, золота и камня', 'gold');
       hud.markDirty();
     },
     onSandboxAddSpirit: () => {
+      if (!isOfflineTraining()) return;
       sim.sandboxRefillSpirit(0);
       hud.showToast('Дух Ками полон (霊力)', 'Силы Небесной Кисти готовы к начертанию', 'spirit');
       hud.markDirty();
     },
     onSandboxToggleAi: () => {
+      if (!isOfflineTraining()) return;
       const next = !sim.isAiEnabled();
       sim.sandboxSetAiEnabled(next);
       hud.showToast(
@@ -1282,11 +1239,13 @@ async function bootstrap(): Promise<void> {
       hud.markDirty();
     },
     onSandboxToggleReveal: () => {
+      if (!isOfflineTraining()) return;
       const next = !sim.isRevealMap();
       sim.sandboxSetRevealMap(next);
       hud.markDirty();
     },
     onSandboxAdjustKarma: (delta: number) => {
+      if (!isOfflineTraining()) return;
       sim.sandboxAdjustKarma(localTeam, delta);
       hud.markDirty();
     },
@@ -1912,11 +1871,11 @@ async function bootstrap(): Promise<void> {
         }
         return true;
       }
-      const ignoreAge = sandboxBuildKind !== null && sim.getMode() === 'training';
+      const ignoreAge = sandboxBuildKind !== null && isOfflineTraining();
       return sim.canPlaceBuilding(localTeam, kind, x, z, ignoreAge).valid;
     },
     onPlaceBuilding: (kind, x, z, rotation = 0) => {
-      if (!isRemoteClient() && sandboxBuildKind !== null && sim.getMode() === 'training') {
+      if (sandboxBuildKind !== null && isOfflineTraining()) {
         const placedId = sim.sandboxPlaceBuilding(kind, x, z, localTeam, rotation);
         if (placedId === null) {
           sound.playError();
@@ -1957,7 +1916,7 @@ async function bootstrap(): Promise<void> {
     },
     onPlaceWallLine: (segments) => {
       if (segments.length === 0) return false;
-      if (!isRemoteClient() && sandboxBuildKind !== null && sim.getMode() === 'training') {
+      if (sandboxBuildKind !== null && isOfflineTraining()) {
         const ids = sim.sandboxPlaceWallLine(segments, localTeam);
         if (ids.length === 0) {
           sound.playError();
@@ -2082,7 +2041,12 @@ async function bootstrap(): Promise<void> {
   ): Promise<void> {
     remoteSnapshot = null;
     lastClientFogMs = 0;
-    const nextSim = new GameSimulation({ ...config, localTeam: myTeam });
+    const nextSim = new GameSimulation({
+      ...config,
+      mode: 'skirmish',
+      revealMap: false,
+      localTeam: myTeam,
+    });
     if (!isHost) {
       nextSim.setPaused(true);
     }
@@ -2481,120 +2445,35 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  const triggerAndFocusShowcaseBattle = (): {
-    battleCenter: { x: number; z: number };
-    constructionBuildingId: number | null;
-  } => {
-    const res = sim.spawnShowcaseBattle();
-    const snap = sim.getSnapshot();
-    input.syncSnapshot(snap, snap.players[0].civ);
-    camera.focusOn(res.battleCenter.x, res.battleCenter.z, true);
-    camera.setView(26, undefined, undefined, true);
-    return res;
-  };
-
-  const focusPlayerCloseup = (): void => {
-    const snap = sim.getSnapshot();
-    const playerUnits = snap.units.filter(
-      (u) => u.team === 0 && u.hp > 0 && u.garrisonedInId === null
-    );
-    const anchor =
-      playerUnits.find((u) => u.kind === 'daimyo' || u.kind === 'ozutsu') ??
-      playerUnits.find((u) => u.kind === 'cavalry' || u.kind === 'samurai') ??
-      playerUnits.find((u) => u.kind === 'teppo' || u.kind === 'shinobi' || u.kind === 'sohei') ??
-      playerUnits.find((u) => u.kind === 'ashigaru' || u.kind === 'yumi') ??
-      playerUnits[0];
-    if (anchor) {
-      const cluster = playerUnits.filter(
-        (u) => Math.hypot(u.x - anchor.x, u.z - anchor.z) <= 10.5
-      );
-      const count = Math.max(1, cluster.length);
-      const avgX = cluster.reduce((sum, u) => sum + u.x, 0) / count;
-      const avgZ = cluster.reduce((sum, u) => sum + u.z, 0) / count;
-      camera.focusOn(avgX, avgZ, true);
-    } else {
-      const base = sim.getMap().playerBase;
-      camera.focusOn(base.x, base.z, true);
-    }
-    camera.setView(15, 0.52, undefined, true);
-  };
-
-  // Expose debug helper for automated GPU QA
-  window.__AOE_DEBUG__ = {
-    getStats: () => {
-      const snap = sim.getSnapshot();
-      const player = snap.players[0];
-      return {
-        fps: Math.round(currentFps),
-        avgFrameMs: Number(avgFrameMs.toFixed(2)),
-        maxFrameMs: Number(maxFrameMs.toFixed(2)),
-        render: { ...worldRenderer.renderer.info.render },
-        memory: {
-          geometries: worldRenderer.renderer.info.memory.geometries,
-          textures: worldRenderer.renderer.info.memory.textures,
-        },
-        unitCount: snap.units.filter((u) => u.hp > 0).length,
-        buildingCount: snap.buildings.filter((b) => b.hp > 0).length,
-        resourceCount: snap.resources.filter((r) => !r.depleted).length,
-        animalCount: snap.animals.filter((a) => !a.dead).length,
-        projectileCount: snap.projectiles.filter((p) => !p.hit).length,
-        animation: worldRenderer.getAnimationDebugStats(),
-        player: {
-          civ: player.civ,
-          age: player.age,
-          spirit: Math.floor(player.spirit ?? 0),
-          maxSpirit: Math.floor(player.maxSpirit ?? 120),
-          resources: { ...player.resources },
-          population: player.population,
-          popCap: player.popCap,
-        },
-        camera: camera.getState(),
-        tick: snap.tick,
-        elapsedSeconds: snap.elapsedSeconds,
-      };
-    },
-    focusOn: (x: number, z: number, dist?: number, pitch?: number, yaw?: number) => {
-      camera.focusOn(x, z, true);
-      camera.setView(dist, pitch, yaw, true);
-    },
-    startMatch: async (overrides?: Partial<GameConfig>) => {
-      await startMatch(overrides);
-    },
-    triggerShowcaseBattle: () => {
-      const res = sim.spawnShowcaseBattle();
-      const snap = sim.getSnapshot();
-      input.syncSnapshot(snap, snap.players[0].civ);
-      return res;
-    },
-    setTimeOfDay: (phase: TimeOfDayPhase) => {
-      worldRenderer.setTimeOfDayPhase(phase);
-      syncTimeOfDayHud(true);
-    },
-    getSnapshot: () => getActiveSnapshot(),
-    getLocalTeam: () => localTeam,
-    sim: () => sim,
-  };
-
-  window.addEventListener('keydown', (e: KeyboardEvent) => {
-    const active = document.activeElement;
-    if (
-      active &&
-      (active.tagName === 'INPUT' || active.tagName === 'SELECT' || active.tagName === 'TEXTAREA')
-    ) {
-      return;
-    }
-    if (e.code === 'F9') {
-      e.preventDefault();
-      triggerAndFocusShowcaseBattle();
-    } else if (e.code === 'F8') {
-      e.preventDefault();
-      focusPlayerCloseup();
-    } else if (e.code === 'Backspace' && isMatchActive) {
-      if (hud.jumpToLatestAlert()) {
+  window.addEventListener(
+    'keydown',
+    (e: KeyboardEvent) => {
+      if (
+        e.code === 'F12' ||
+        ((e.ctrlKey || e.metaKey) &&
+          e.shiftKey &&
+          (e.code === 'KeyI' || e.code === 'KeyJ' || e.code === 'KeyC')) ||
+        ((e.ctrlKey || e.metaKey) && e.code === 'KeyU')
+      ) {
         e.preventDefault();
+        e.stopPropagation();
+        return;
       }
-    }
-  });
+      const active = document.activeElement;
+      if (
+        active &&
+        (active.tagName === 'INPUT' || active.tagName === 'SELECT' || active.tagName === 'TEXTAREA')
+      ) {
+        return;
+      }
+      if (e.code === 'Backspace' && isMatchActive) {
+        if (hud.jumpToLatestAlert()) {
+          e.preventDefault();
+        }
+      }
+    },
+    true
+  );
 
   window.addEventListener('resize', () => {
     worldRenderer.resize(window.innerWidth, window.innerHeight);
@@ -2611,15 +2490,12 @@ async function bootstrap(): Promise<void> {
   const params = new URLSearchParams(window.location.search);
   const autostart = params.get('autostart') === '1';
   const trainingParam = params.get('training') === '1';
-  const showcaseParam = params.get('showcase') === '1';
-  const closeupParam = params.get('closeup') === '1';
   const qaParam = params.get('qa') === '1';
   const introParam = params.get('intro') === '1';
   const inviteRoomParam = params.get('room')?.trim();
   const civParam = parseCivParam(params.get('civ'));
   const difficultyParam = parseDifficultyParam(params.get('difficulty'));
   const ageParam = parseAgeParam(params.get('age'));
-  const revealParam = params.get('reveal') === '1';
   const timeParam = parseTimeParam(params.get('time'));
   const timeLockParam = params.get('timelock') === '1';
 
@@ -2657,7 +2533,7 @@ async function bootstrap(): Promise<void> {
       startingAge: ageParam,
       revealMap: params.get('reveal') === '0' ? false : true,
     });
-  } else if (autostart || showcaseParam || closeupParam) {
+  } else if (autostart) {
     const pCiv = civParam ?? 'oda';
     hud.setLoadingProgress(98, 'Подготовка поля боя...');
     await startMatch({
@@ -2666,20 +2542,14 @@ async function bootstrap(): Promise<void> {
       playerCount: playerCountParam,
       difficulty: difficultyParam ?? 'normal',
       startingAge: ageParam,
-      revealMap: revealParam,
+      revealMap: false,
     });
-    if (showcaseParam) {
-      triggerAndFocusShowcaseBattle();
-    } else if (closeupParam) {
-      focusPlayerCloseup();
-    }
   } else {
     const pCiv = civParam ?? 'oda';
     hud.setLoadingProgress(98, 'Раскрытие свитков Сёгуната...');
     hud.setInitialSetupValues({
       playerCiv: civParam,
       difficulty: difficultyParam,
-      revealMap: revealParam,
       startingAge: ageParam,
     });
     const previewSim = new GameSimulation({

@@ -4514,8 +4514,7 @@ export class HudController {
         : `${CIVS[b.civ].name} ${CIVS[b.civ].kanji}`
       : `Строится (${Math.floor(b.buildProgress * 100)}%)`;
 
-    const foodCeil =
-      b.kind === 'farm' ? 'inf' : b.foodRemaining !== undefined ? Math.ceil(b.foodRemaining) : '';
+    const foodCeil = b.foodRemaining !== undefined ? Math.ceil(b.foodRemaining) : '';
     const statsSig = `sb:${b.id}:${b.kind}:${b.team}:${b.garrisonedUnitIds.length}:${foodCeil}:${techSig}`;
     if (statsSig !== this.lastSelStatsSig) {
       this.lastSelStatsSig = statsSig;
@@ -4546,11 +4545,7 @@ export class HudController {
           `<span class="stat-badge">Гарнизон: <strong>${b.garrisonedUnitIds.length}/${stats.garrisonCap}</strong></span>`
         );
       }
-      if (b.kind === 'farm') {
-        badges.push(
-          `<span class="stat-badge">Запас риса: <strong>∞ Бесконечно</strong></span>`
-        );
-      } else if (b.foodRemaining !== undefined) {
+      if (b.foodRemaining !== undefined) {
         badges.push(
           `<span class="stat-badge">Запас риса: <strong>${Math.ceil(b.foodRemaining)}</strong></span>`
         );

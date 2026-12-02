@@ -195,7 +195,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingStats> = {
     kind: 'farm',
     name: 'Рисовое поле',
     nameEn: 'Rice Paddy',
-    description: 'Плодородная рисовая чека с бесконечным урожаем риса. Обрабатывается одним крестьянином.',
+    description: 'Плодородная рисовая чека (300 риса, запас растёт от технологий поля). Обрабатывается одним крестьянином и истощается после сбора урожая.',
     hp: 400,
     meleeArmor: 0,
     pierceArmor: 0,
@@ -219,7 +219,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingStats> = {
     decalRadius: 2.8,
     los: 6,
     isFarm: true,
-    farmFoodAmount: 260,
+    farmFoodAmount: 300,
   },
   dojo: {
     kind: 'dojo',

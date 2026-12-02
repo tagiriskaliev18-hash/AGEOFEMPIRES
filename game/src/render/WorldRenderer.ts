@@ -4534,14 +4534,14 @@ export class WorldRenderer {
       const remoteTickReset = isRemoteClient && snapshot.tick < this.lastRemoteTick;
 
       if (isRemoteClient) {
-        const interpDelay = Math.max(0.085, syncIntervalSec * 1.55);
+        const interpDelay = Math.min(0.115, Math.max(0.055, syncIntervalSec * 1.08));
         const targetClock = snapshot.elapsedSeconds - interpDelay;
-        if (!this.remoteClockInit || remoteTickReset || Math.abs(targetClock - this.remoteClock) > 0.65) {
+        if (!this.remoteClockInit || remoteTickReset || Math.abs(targetClock - this.remoteClock) > 0.28) {
           this.remoteClock = targetClock;
           this.remoteClockInit = true;
         } else if (!snapshot.paused) {
           const simRate = Math.max(0.25, snapshot.gameSpeed || 1);
-          const drift = clamp((targetClock - this.remoteClock) * 2.4, -0.14, 0.22);
+          const drift = clamp((targetClock - this.remoteClock) * 3.5, -0.22, 0.48);
           this.remoteClock += clampedDt * simRate * (1.0 + drift);
         }
       } else {
@@ -4857,10 +4857,10 @@ export class WorldRenderer {
           outZ = first.z;
           outRot = first.rot;
         } else if (renderT >= last.t) {
-          const extra = Math.min(0.11, renderT - last.t);
+          const extra = Math.min(0.09, renderT - last.t);
           const extX = last.x + entVx * extra;
           const extZ = last.z + entVz * extra;
-          const blend = 1 - Math.exp(-16 * dt);
+          const blend = 1 - Math.exp(-20 * dt);
           outX = vis.x + (extX - vis.x) * blend;
           outY = vis.y + (last.y - vis.y) * blend;
           outZ = vis.z + (extZ - vis.z) * blend;

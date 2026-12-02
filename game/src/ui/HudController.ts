@@ -903,7 +903,7 @@ export class HudController {
     this.hudFpsEl.classList.toggle('fps-low', rounded < 35);
   }
 
-  public setNetworkPing(rttMs: number | null, syncHz?: number): void {
+  public setNetworkPing(rttMs: number | null, syncHz?: number, serverRttMs?: number): void {
     if (!this.hudPingEl) return;
     if (rttMs === null || !Number.isFinite(rttMs)) {
       this.hudPingEl.hidden = true;
@@ -911,17 +911,23 @@ export class HudController {
     }
     const rounded = Math.max(1, Math.round(rttMs));
     this.hudPingEl.hidden = false;
-    const isGood = rounded <= 70;
-    const isMid = rounded > 70 && rounded <= 160;
-    const isHigh = rounded > 160;
+    const isGood = rounded <= 85;
+    const isMid = rounded > 85 && rounded <= 180;
+    const isHigh = rounded > 180;
     this.hudPingEl.classList.toggle('fps-high', isGood);
     this.hudPingEl.classList.toggle('fps-mid', isMid);
     this.hudPingEl.classList.toggle('fps-low', isHigh);
     const suffix = isHigh ? ' · Авто' : '';
     this.hudPingEl.textContent = `${rounded} мс${suffix}`;
-    this.hudPingEl.title = syncHz
-      ? `Пинг сети: ${rounded} мс · Синхронизация: ${syncHz} Гц`
-      : `Пинг сети: ${rounded} мс`;
+    if (serverRttMs && serverRttMs > 0) {
+      this.hudPingEl.title =
+        `Пинг до хоста: ${rounded} мс · До сервера: ${Math.round(serverRttMs)} мс` +
+        (syncHz ? ` · Синхр: ${syncHz} Гц` : '');
+    } else {
+      this.hudPingEl.title = syncHz
+        ? `Пинг сети: ${rounded} мс · Синхронизация: ${syncHz} Гц`
+        : `Пинг сети: ${rounded} мс`;
+    }
   }
 
   private initKarmaUi(): void {

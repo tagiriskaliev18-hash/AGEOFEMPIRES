@@ -71,6 +71,9 @@ export interface CompactStateSync {
   removedUnitIds?: number[];
   removedBuildingIds?: number[];
   removedAnimalIds?: number[];
+  unitTuples?: Array<[number, number, number, number, number, number, number, number, number, number]>;
+  animalTuples?: Array<[number, number, number, number, number, number, number, number, number, number]>;
+  playerPatch?: Partial<SimSnapshot['players']>;
   tick: number;
   elapsedSeconds: number;
   paused: boolean;
@@ -103,7 +106,7 @@ export interface MpSessionCallbacks {
   onRemoteCommand: (team: PlayableTeamId, cmd: NetCommand) => void;
   onStateSync: (state: CompactStateSync) => void;
   onHostClosed: (reason: string) => void;
-  onPingUpdated?: (rttMs: number, syncHz: number) => void;
+  onPingUpdated?: (rttMs: number, syncHz: number, serverRttMs?: number) => void;
   onCommandFeedback?: (msg: { ok: boolean; reason?: string }) => void;
 }
 
@@ -225,8 +228,36 @@ function normalizeWsUrl(rawAddress: string): string {
 }
 
 const DEFAULT_LOBBY_CIVS: CivId[] = ['oda', 'takeda', 'tokugawa', 'iga', 'uesugi'];
-const SYNC_TIERS_MS = [50, 70, 95, 130] as const;
+const SYNC_TIERS_MS = [65, 80, 105, 135] as const;
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000] as const;
+
+const ANIM_STATES: readonly UnitEntity['animState'][] = [
+  'Idle',
+  'Walk',
+  'Run',
+  'Fly',
+  'Attack',
+  'Attack2',
+  'Chop',
+  'Mine',
+  'Farm',
+  'Forage',
+  'Butcher',
+  'Build',
+  'Carry',
+  'CastSlam',
+  'CastSummon',
+  'CastDevour',
+  'Emerge',
+  'Statue',
+  'Awaken',
+  'Transform',
+  'Eat',
+  'DanceSpin',
+  'Leap',
+  'Death',
+];
+const ANIMAL_ANIM_STATES: readonly AnimalEntity['animState'][] = ['Idle', 'Walk', 'Run', 'Attack', 'Death'];
 
 const FNV1A_OFFSET = 0x811c9dc5;
 const FNV1A_PRIME = 0x01000193;
@@ -246,37 +277,38 @@ function fnvMixStr(h: number, str: string | null | undefined): number {
   return h;
 }
 
-function computeUnitSigHash(u: UnitEntity): number {
+function computeUnitSlowSigHash(u: UnitEntity): number {
   let h1 = FNV1A_OFFSET;
   let h2 = 0x9e3779b9;
 
-  const qx = Math.round(u.x * 25);
-  const qy = Math.round(u.y * 20);
-  const qz = Math.round(u.z * 25);
-  const qvx = Math.round(u.vx * 20);
-  const qvz = Math.round(u.vz * 20);
-  const qrot = Math.round(u.rotation * 20);
-  const qhp = Math.round(u.hp);
-
-  h1 = fnvMixInt(h1, qx);
-  h1 = fnvMixInt(h1, qy);
-  h1 = fnvMixInt(h1, qz);
-  h1 = fnvMixInt(h1, qvx);
-  h1 = fnvMixInt(h1, qvz);
-  h1 = fnvMixInt(h1, qrot);
-  h1 = fnvMixInt(h1, qhp);
   h1 = fnvMixInt(h1, u.team);
+  h1 = fnvMixStr(h1, u.kind);
+  h1 = fnvMixStr(h1, u.civ);
+  h1 = fnvMixInt(h1, Math.round(u.maxHp));
+  h1 = fnvMixStr(h1, u.stance);
+  h1 = fnvMixStr(h1, u.formation);
+  h1 = fnvMixStr(h1, u.order.kind);
+  h1 = fnvMixInt(h1, Math.round((u.order.targetPos?.x ?? -9999) * 2));
+  h1 = fnvMixInt(h1, Math.round((u.order.targetPos?.z ?? -9999) * 2));
+  h1 = fnvMixInt(h1, u.order.targetId ?? -1);
   h1 = fnvMixInt(h1, u.garrisonedInId ?? -1);
+  h1 = fnvMixStr(h1, u.carryKind);
   h1 = fnvMixInt(h1, u.carryAmount);
-  h1 = fnvMixInt(h1, u.attackSeq ?? 0);
+  h1 = fnvMixStr(h1, u.gatherTool);
   h1 = fnvMixInt(h1, u.devouredByHeroId ?? -1);
+  h1 = fnvMixInt(h1, u.devourTargetUnitId ?? -1);
+  h1 = fnvMixInt(h1, u.devourVictimId ?? -1);
+  h1 = fnvMixInt(h1, Math.round((u.devourProgress ?? 0) * 10));
   h1 = fnvMixInt(h1, u.possessingTargetId ?? -1);
   h1 = fnvMixInt(h1, u.beingPossessedById ?? -1);
   h1 = fnvMixInt(h1, Math.round((u.possessProgress ?? 0) * 20));
   h1 = fnvMixInt(h1, u.possessedByTeam ?? -1);
+  h1 = fnvMixInt(h1, u.grappledByAnimalId ?? -1);
+  h1 = fnvMixInt(h1, u.dragonOwnerHeroId ?? -1);
   h1 = fnvMixInt(h1, u.heroLevel ?? 0);
   h1 = fnvMixInt(h1, Math.floor(u.heroMana ?? 0));
   h1 = fnvMixInt(h1, Math.ceil(u.stealthTimer ?? 0));
+  h1 = fnvMixStr(h1, u.heroCastAnimState);
 
   const cds = u.heroSkillCooldowns;
   if (cds) {
@@ -308,20 +340,51 @@ function computeUnitSigHash(u: UnitEntity): number {
   if ((u.danceTranceTimer ?? 0) > 0) flags |= 1 << 16;
   if (u.isDemonCopy) flags |= 1 << 17;
   if (u.eyesAwakened) flags |= 1 << 18;
+  if ((u.buffTimer ?? 0) > 0) flags |= 1 << 19;
+  if (u.isCharged) flags |= 1 << 20;
+  if (u.fireImmune) flags |= 1 << 21;
+  if (u.possessionUsed) flags |= 1 << 22;
+  if (u.devourChomped) flags |= 1 << 23;
+  if (u.devourDismounted) flags |= 1 << 24;
   h1 = fnvMixInt(h1, flags);
 
-  h1 = fnvMixStr(h1, u.animState);
-  h1 = fnvMixStr(h1, u.order.kind);
-  h1 = fnvMixStr(h1, u.heroCastAnimState);
-  h1 = fnvMixStr(h1, u.carryKind);
-
-  // Secondary 21-bit fold for a 53-bit collision-free JS numeric hash
-  h2 = fnvMixInt(h2, qx ^ qz);
-  h2 = fnvMixInt(h2, qhp);
+  h2 = fnvMixInt(h2, u.team);
   h2 = fnvMixInt(h2, flags);
   h2 = fnvMixInt(h2, u.possessedByTeam ?? -1);
   h2 = fnvMixInt(h2, Math.floor(u.heroMana ?? 0));
+  h2 = fnvMixInt(h2, u.carryAmount);
   h2 = fnvMixStr(h2, u.order.kind);
+  h2 = fnvMixStr(h2, u.heroCastAnimState);
+
+  return (h2 & 0x1fffff) * 4294967296 + (h1 >>> 0);
+}
+
+function computeUnitSigHash(u: UnitEntity, slowSig?: number): number {
+  const base = slowSig ?? computeUnitSlowSigHash(u);
+  let h1 = base | 0;
+  let h2 = Math.floor(base / 4294967296) | 0;
+
+  const qx = Math.round(u.x * 12);
+  const qy = Math.round(u.y * 10);
+  const qz = Math.round(u.z * 12);
+  const qvx = Math.round(u.vx * 10);
+  const qvz = Math.round(u.vz * 10);
+  const qrot = Math.round(u.rotation * 12);
+  const qhp = Math.round(u.hp);
+
+  h1 = fnvMixInt(h1, qx);
+  h1 = fnvMixInt(h1, qy);
+  h1 = fnvMixInt(h1, qz);
+  h1 = fnvMixInt(h1, qvx);
+  h1 = fnvMixInt(h1, qvz);
+  h1 = fnvMixInt(h1, qrot);
+  h1 = fnvMixInt(h1, qhp);
+  h1 = fnvMixInt(h1, u.attackSeq ?? 0);
+  h1 = fnvMixStr(h1, u.animState);
+
+  h2 = fnvMixInt(h2, qx ^ qz);
+  h2 = fnvMixInt(h2, qhp);
+  h2 = fnvMixInt(h2, u.attackSeq ?? 0);
   h2 = fnvMixStr(h2, u.animState);
 
   return (h2 & 0x1fffff) * 4294967296 + (h1 >>> 0);
@@ -359,20 +422,30 @@ export class MultiplayerSession {
   private lastSyncSentMs = 0;
   private pingTimer: number | null = null;
   private myRttMs = 0;
+  private myE2eRttMs = 0;
   private prevRttSampleMs = 0;
   private jitterMs = 0;
   private clientRtts = new Map<number, number>();
-  private currentSyncIntervalMs = 50;
-  private lastSyncIntervalMs = 50;
+  private currentSyncIntervalMs = 65;
+  private lastSyncIntervalMs = 65;
   private consecutiveDownshiftSamples = 0;
   private consecutiveUpshiftSamples = 0;
   private consecutiveHighBufferSamples = 0;
   private syncSeq = 0;
   private lastResSent = new Map<number, string>();
   private lastUnitSig = new Map<number, number>();
+  private lastUnitSlowSig = new Map<number, number>();
   private lastBldgSig = new Map<number, string>();
   private lastAnimalSig = new Map<number, string>();
+  private lastAnimalSlowSig = new Map<number, string>();
+  private lastPlayerSigs = new Map<string, string>();
+  private lastSacredSig = '';
   private lastMetaSig = '';
+  private clientUnitCache = new Map<number, UnitEntity>();
+  private clientAnimalCache = new Map<number, AnimalEntity>();
+  private clientPlayersCache: SimSnapshot['players'] | null = null;
+  private clientSacredCache: SimSnapshot['sacredSites'] | undefined = undefined;
+  private lastKeyframeReqMs = 0;
 
   constructor(callbacks: MpSessionCallbacks) {
     this.callbacks = callbacks;
@@ -380,6 +453,10 @@ export class MultiplayerSession {
 
   public getLastSyncIntervalMs(): number {
     return this.lastSyncIntervalMs;
+  }
+
+  public getEstimatedRttMs(): number {
+    return this.myE2eRttMs || this.myRttMs;
   }
 
   public detectCloudMode(): boolean {
@@ -602,11 +679,12 @@ export class MultiplayerSession {
     this.lastWsUrl = '';
     this.playerName = '';
     this.myRttMs = 0;
+    this.myE2eRttMs = 0;
     this.prevRttSampleMs = 0;
     this.jitterMs = 0;
     this.clientRtts.clear();
-    this.currentSyncIntervalMs = 50;
-    this.lastSyncIntervalMs = 50;
+    this.currentSyncIntervalMs = 65;
+    this.lastSyncIntervalMs = 65;
     this.consecutiveDownshiftSamples = 0;
     this.consecutiveUpshiftSamples = 0;
     this.consecutiveHighBufferSamples = 0;
@@ -785,15 +863,24 @@ export class MultiplayerSession {
     this.lastSyncSentMs = 0;
     this.lastResSent.clear();
     this.lastUnitSig.clear();
+    this.lastUnitSlowSig.clear();
     this.lastBldgSig.clear();
     this.lastAnimalSig.clear();
+    this.lastAnimalSlowSig.clear();
+    this.lastPlayerSigs.clear();
+    this.lastSacredSig = '';
     this.lastMetaSig = '';
+    this.clientUnitCache.clear();
+    this.clientAnimalCache.clear();
+    this.clientPlayersCache = null;
+    this.clientSacredCache = undefined;
+    this.lastKeyframeReqMs = 0;
   }
 
   private downshiftSyncInterval(): void {
     const idx = SYNC_TIERS_MS.indexOf(this.currentSyncIntervalMs as (typeof SYNC_TIERS_MS)[number]);
     const nextIdx = idx === -1 ? 1 : Math.min(SYNC_TIERS_MS.length - 1, idx + 1);
-    const nextInterval = SYNC_TIERS_MS[nextIdx] ?? 165;
+    const nextInterval = SYNC_TIERS_MS[nextIdx] ?? 135;
     if (nextInterval > this.currentSyncIntervalMs) {
       this.currentSyncIntervalMs = nextInterval;
       this.lastSyncIntervalMs = nextInterval;
@@ -804,13 +891,13 @@ export class MultiplayerSession {
     const effectiveRtt = worstRtt + Math.round(this.jitterMs * 0.5);
     let targetInterval: (typeof SYNC_TIERS_MS)[number];
     if (effectiveRtt <= 135) {
-      targetInterval = 50;
+      targetInterval = 65;
     } else if (effectiveRtt <= 220) {
-      targetInterval = 70;
+      targetInterval = 80;
     } else if (effectiveRtt <= 320) {
-      targetInterval = 95;
+      targetInterval = 105;
     } else {
-      targetInterval = 130;
+      targetInterval = 135;
     }
 
     if (targetInterval > this.currentSyncIntervalMs) {
@@ -822,7 +909,7 @@ export class MultiplayerSession {
         this.consecutiveDownshiftSamples = 0;
       }
     } else if (targetInterval < this.currentSyncIntervalMs) {
-      if (this.ws && this.ws.bufferedAmount > 24_000) {
+      if (this.ws && this.ws.bufferedAmount > 16_000) {
         this.consecutiveUpshiftSamples = 0;
         return;
       }
@@ -841,24 +928,23 @@ export class MultiplayerSession {
 
   /**
    * Immediately flushes a compact delta right after executing a remote client command,
-   * eliminating up to 130ms of artificial waiting before friends see their order respond!
+   * eliminating artificial waiting before friends see their order respond!
    */
   public flushImmediateDelta(snapshot: SimSnapshot): void {
     if (this.role !== 'host' || this.ws?.readyState !== WebSocket.OPEN) return;
-    if (this.ws.bufferedAmount > 40_000) return;
+    if (this.ws.bufferedAmount > 20_000) return;
     const now = performance.now();
-    if (now - this.lastSyncSentMs < 20) return;
-    this.lastSyncSentMs = 0; // bypass cadence guard without forcing a heavy keyframe
-    this.maybeBroadcastState(snapshot, false);
+    if (now - this.lastSyncSentMs < 18) return;
+    this.maybeBroadcastState(snapshot, false, true);
   }
 
-  public maybeBroadcastState(snapshot: SimSnapshot, force = false): void {
+  public maybeBroadcastState(snapshot: SimSnapshot, force = false, isImmediate = false): void {
     if (this.role !== 'host' || this.ws?.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
     const forceKeyframe = force || this.forceNextKeyframe;
-    if (!forceKeyframe && now - this.lastSyncSentMs < this.currentSyncIntervalMs) return;
+    if (!forceKeyframe && !isImmediate && now - this.lastSyncSentMs < this.currentSyncIntervalMs) return;
 
-    if (this.ws.bufferedAmount > 24_000) {
+    if (this.ws.bufferedAmount > 16_000) {
       this.consecutiveHighBufferSamples++;
       this.consecutiveUpshiftSamples = 0;
       if (this.consecutiveHighBufferSamples >= 2) {
@@ -869,42 +955,51 @@ export class MultiplayerSession {
       this.consecutiveHighBufferSamples = 0;
     }
 
-    if (!force && this.ws.bufferedAmount > 48_000) return; // Stricter Radmin VPN anti-bufferbloat cap
+    if (!forceKeyframe && this.ws.bufferedAmount > 28_000) return; // Anti-bufferbloat cap
     this.lastSyncSentMs = now;
     this.forceNextKeyframe = false;
     this.lastSyncIntervalMs = this.currentSyncIntervalMs;
 
-    const isKeyframe = forceKeyframe || this.syncSeq % 25 === 0;
-    this.syncSeq++;
+    const isKeyframe = forceKeyframe || this.syncSeq === 0 || (!isImmediate && this.syncSeq % 350 === 0);
+    if (!isImmediate) {
+      this.syncSeq++;
+    }
     const isDelta = !isKeyframe;
+    const q1 = (n: number): number => Math.round(n * 10) / 10;
+    const q20 = (n: number): number => Math.round(n * 20) / 20;
     const q2 = (n: number): number => Math.round(n * 100) / 100;
 
-    // Delta units: zero-GC numeric FNV-1a hash, strip waypoints & host-only AI fields
+    // Delta units: two-tier FNV-1a hashes -> full entity only on slow-field change, 10-number tuple on hot pose/hp/anim change
     const compactUnits: UnitEntity[] = [];
+    const unitTuples: Array<[number, number, number, number, number, number, number, number, number, number]> = [];
     const removedUnitIds: number[] = [];
     if (isKeyframe) {
       this.lastUnitSig.clear();
+      this.lastUnitSlowSig.clear();
     }
     const currentUnitIds = isDelta ? new Set<number>() : null;
     for (let i = 0; i < snapshot.units.length; i++) {
       const u = snapshot.units[i]!;
       if (currentUnitIds) currentUnitIds.add(u.id);
-      const sig = computeUnitSigHash(u);
-      if (isKeyframe || this.lastUnitSig.get(u.id) !== sig) {
-        this.lastUnitSig.set(u.id, sig);
+      const slowSig = computeUnitSlowSigHash(u);
+      const fullSig = computeUnitSigHash(u, slowSig);
+      const animIdx = ANIM_STATES.indexOf(u.animState);
+      if (isKeyframe || !this.lastUnitSlowSig.has(u.id) || this.lastUnitSlowSig.get(u.id) !== slowSig || animIdx < 0) {
+        this.lastUnitSlowSig.set(u.id, slowSig);
+        this.lastUnitSig.set(u.id, fullSig);
         const cu: UnitEntity = {
           ...u,
           selected: false,
           waypoints: [],
-          x: q2(u.x),
-          y: q2(u.y),
-          z: q2(u.z),
-          vx: q2(u.vx),
-          vz: q2(u.vz),
-          rotation: q2(u.rotation),
-          hp: q2(u.hp),
+          x: q1(u.x),
+          y: q1(u.y),
+          z: q1(u.z),
+          vx: q1(u.vx),
+          vz: q1(u.vz),
+          rotation: q20(u.rotation),
+          hp: Math.round(u.hp),
         };
-        if (cu.heroMana !== undefined) cu.heroMana = q2(cu.heroMana);
+        if (cu.heroMana !== undefined) cu.heroMana = q1(cu.heroMana);
         delete cu.shumonLastX;
         delete cu.shumonLastZ;
         delete cu.shumonStuckTimer;
@@ -913,6 +1008,20 @@ export class MultiplayerSession {
         delete cu.pendingAttackTargetType;
         delete cu.homePos;
         compactUnits.push(cu);
+      } else if (this.lastUnitSig.get(u.id) !== fullSig) {
+        this.lastUnitSig.set(u.id, fullSig);
+        unitTuples.push([
+          u.id,
+          q1(u.x),
+          q1(u.y),
+          q1(u.z),
+          q1(u.vx),
+          q1(u.vz),
+          q20(u.rotation),
+          Math.round(u.hp),
+          animIdx,
+          u.attackSeq ?? 0,
+        ]);
       }
     }
     if (currentUnitIds) {
@@ -920,11 +1029,12 @@ export class MultiplayerSession {
         if (!currentUnitIds.has(prevId)) {
           removedUnitIds.push(prevId);
           this.lastUnitSig.delete(prevId);
+          this.lastUnitSlowSig.delete(prevId);
         }
       }
     }
 
-    // Delta buildings
+    // Delta buildings (quantized buildProgress & queue progress)
     const compactBuildings: BuildingEntity[] = [];
     const removedBuildingIds: number[] = [];
     if (isKeyframe) {
@@ -936,9 +1046,9 @@ export class MultiplayerSession {
       if (currentBuildingIds) currentBuildingIds.add(b.id);
       const q0 = b.queue[0];
       const sig =
-        `${b.hp.toFixed(0)}|${b.buildProgress.toFixed(2)}|${b.isConstructed ? 1 : 0}|` +
+        `${b.hp.toFixed(0)}|${Math.floor(b.buildProgress * 10)}|${b.isConstructed ? 1 : 0}|` +
         `${(b.gateOpenProgress ?? 0).toFixed(2)}|${b.gateLocked ? 1 : 0}|${b.team}|` +
-        `${b.queue.length}|${q0 ? q0.progress.toFixed(2) : ''}|${b.demonBurning ? 1 : 0}|` +
+        `${b.queue.length}|${q0 ? Math.floor(q0.progress * 5) : ''}|${b.demonBurning ? 1 : 0}|` +
         `${b.garrisonedUnitIds.length}|${b.foodRemaining !== undefined ? Math.round(b.foodRemaining) : ''}|` +
         `${b.rallyPoint ? `${Math.round(b.rallyPoint.x)},${Math.round(b.rallyPoint.z)}` : ''}`;
       if (isKeyframe || this.lastBldgSig.get(b.id) !== sig) {
@@ -955,31 +1065,54 @@ export class MultiplayerSession {
       }
     }
 
-    // Delta animals (quantized)
+    // Delta animals (two-tier: slow fields vs hot tuple)
     const compactAnimals: AnimalEntity[] = [];
+    const animalTuples: Array<[number, number, number, number, number, number, number, number, number, number]> = [];
     const removedAnimalIds: number[] = [];
     if (isKeyframe) {
       this.lastAnimalSig.clear();
+      this.lastAnimalSlowSig.clear();
     }
     const currentAnimalIds = isDelta ? new Set<number>() : null;
     for (let i = 0; i < snapshot.animals.length; i++) {
       const a = snapshot.animals[i]!;
       if (currentAnimalIds) currentAnimalIds.add(a.id);
-      const sig =
-        `${Math.round(a.x * 6)}|${Math.round(a.z * 6)}|${a.hp.toFixed(0)}|${a.dead ? 1 : 0}|` +
-        `${a.animState}|${Math.round(a.rotation * 10)}|${Math.round(a.foodRemaining)}|${a.team ?? ''}`;
-      if (isKeyframe || this.lastAnimalSig.get(a.id) !== sig) {
-        this.lastAnimalSig.set(a.id, sig);
+      const slowSig =
+        `${a.kind}|${a.team ?? ''}|${a.dead ? 1 : 0}|${Math.round(a.maxHp)}|` +
+        `${a.grappleTargetId ?? ''}|${Math.round(a.grappleTimer ?? 0)}|${a.targetUnitId ?? ''}|${a.isHostile ? 1 : 0}`;
+      const fullSig =
+        `${slowSig}|${Math.round(a.x * 10)}|${Math.round(a.y * 10)}|${Math.round(a.z * 10)}|` +
+        `${Math.round(a.vx * 10)}|${Math.round(a.vz * 10)}|${Math.round(a.rotation * 12)}|` +
+        `${Math.round(a.hp)}|${a.animState}|${Math.round(a.foodRemaining)}`;
+      const aAnimIdx = ANIMAL_ANIM_STATES.indexOf(a.animState);
+      if (isKeyframe || !this.lastAnimalSlowSig.has(a.id) || this.lastAnimalSlowSig.get(a.id) !== slowSig || aAnimIdx < 0) {
+        this.lastAnimalSlowSig.set(a.id, slowSig);
+        this.lastAnimalSig.set(a.id, fullSig);
         compactAnimals.push({
           ...a,
-          x: q2(a.x),
-          y: q2(a.y),
-          z: q2(a.z),
-          vx: q2(a.vx),
-          vz: q2(a.vz),
-          rotation: q2(a.rotation),
-          hp: q2(a.hp),
+          x: q1(a.x),
+          y: q1(a.y),
+          z: q1(a.z),
+          vx: q1(a.vx),
+          vz: q1(a.vz),
+          rotation: q20(a.rotation),
+          hp: Math.round(a.hp),
+          foodRemaining: Math.round(a.foodRemaining),
         });
+      } else if (this.lastAnimalSig.get(a.id) !== fullSig) {
+        this.lastAnimalSig.set(a.id, fullSig);
+        animalTuples.push([
+          a.id,
+          q1(a.x),
+          q1(a.y),
+          q1(a.z),
+          q1(a.vx),
+          q1(a.vz),
+          q20(a.rotation),
+          Math.round(a.hp),
+          aAnimIdx,
+          Math.round(a.foodRemaining),
+        ]);
       }
     }
     if (currentAnimalIds) {
@@ -987,6 +1120,7 @@ export class MultiplayerSession {
         if (!currentAnimalIds.has(prevId)) {
           removedAnimalIds.push(prevId);
           this.lastAnimalSig.delete(prevId);
+          this.lastAnimalSlowSig.delete(prevId);
         }
       }
     }
@@ -1026,38 +1160,71 @@ export class MultiplayerSession {
       this.lastMetaSig = metaSig;
     }
 
-    // Ensure townGuardCooldown is explicitly synced per player
+    // SacredSites delta (send only on keyframe or owner/progress/contested change)
+    const sacredSig = (snapshot.sacredSites ?? [])
+      .map((s) => `${s.id}:${s.ownerTeam ?? ''}:${s.capturingTeam ?? ''}:${Math.round(s.progress * 10)}:${s.contested ? 1 : 0}`)
+      .join(',');
+    const sendSacred = isKeyframe || sacredSig !== this.lastSacredSig;
+    if (sendSacred) {
+      this.lastSacredSig = sacredSig;
+    }
+
+    // Players delta (send full players on keyframe, only changed teams in playerPatch on delta)
     const syncedPlayers: SimSnapshot['players'] = { ...snapshot.players };
+    const playerPatch: Partial<SimSnapshot['players']> = {};
+    let hasPlayerPatch = false;
+    if (isKeyframe) {
+      this.lastPlayerSigs.clear();
+    }
     for (const teamKey of Object.keys(syncedPlayers)) {
       const t = Number(teamKey) as keyof SimSnapshot['players'];
       const p = syncedPlayers[t];
-      if (p) {
-        syncedPlayers[t] = {
-          ...p,
-          townGuardCooldown: q2(p.townGuardCooldown ?? 0),
-        };
+      if (!p) continue;
+      const normalizedPlayer = {
+        ...p,
+        townGuardCooldown: q2(p.townGuardCooldown ?? 0),
+      };
+      syncedPlayers[t] = normalizedPlayer;
+      const pSig =
+        `${Math.round(p.resources.wood)},${Math.round(p.resources.food)},${Math.round(p.resources.gold)},${Math.round(p.resources.stone)}|` +
+        `${Math.round(p.spirit)}|${p.age}|${p.ageUpInProgress ?? ''}|${p.population}/${p.popCap}/${p.maxPopCap}|` +
+        `${p.defeated ? 1 : 0}|${Math.round(p.alignment)}|${p.kitsuneGrantedTiers.length}:${p.oniGrantedTiers.length}|` +
+        `${p.researchedTechs.length}:${p.techsInProgress.length}|${Math.round((p.townGuardCooldown ?? 0) * 2)}|` +
+        `${p.sunmoGiftUnlocked ? 1 : 0}:${Math.round((p.sunmoGiftCooldown ?? 0) * 2)}:${Math.round((p.altarPrayerCooldown ?? 0) * 2)}|` +
+        `${p.heroSavedKind ?? ''}:${p.heroSavedLevel ?? 0}|` +
+        `${Math.ceil(p.brushCooldowns.bloom ?? 0)},${Math.ceil(p.brushCooldowns.thunder ?? 0)},${Math.ceil(p.brushCooldowns.gale ?? 0)}|` +
+        `${p.stats.unitsTrained}:${p.stats.unitsLost}:${p.stats.enemiesKilled}:${p.stats.buildingsBuilt}:${p.stats.buildingsRazed}`;
+      if (isKeyframe) {
+        this.lastPlayerSigs.set(teamKey, pSig);
+      } else if (this.lastPlayerSigs.get(teamKey) !== pSig) {
+        this.lastPlayerSigs.set(teamKey, pSig);
+        playerPatch[t] = normalizedPlayer;
+        hasPlayerPatch = true;
       }
     }
 
-    const state: CompactStateSync = {
+    const state: Omit<CompactStateSync, 'players'> & { players?: SimSnapshot['players'] } = {
       isDelta,
       syncIntervalMs: this.currentSyncIntervalMs,
       ...(removedUnitIds.length > 0 ? { removedUnitIds } : {}),
       ...(removedBuildingIds.length > 0 ? { removedBuildingIds } : {}),
       ...(removedAnimalIds.length > 0 ? { removedAnimalIds } : {}),
+      ...(unitTuples.length > 0 ? { unitTuples } : {}),
+      ...(animalTuples.length > 0 ? { animalTuples } : {}),
+      ...(hasPlayerPatch ? { playerPatch } : {}),
       tick: snapshot.tick,
       elapsedSeconds: snapshot.elapsedSeconds,
       paused: snapshot.paused,
       gameSpeed: snapshot.gameSpeed,
       winner: snapshot.winner,
       playerCount: snapshot.playerCount,
-      players: syncedPlayers,
+      ...(isKeyframe ? { players: syncedPlayers } : {}),
       units: compactUnits,
       buildings: compactBuildings,
       animals: compactAnimals,
       projectiles: snapshot.projectiles,
       ...(sendMeta ? { treasures: snapshot.treasures } : {}),
-      sacredSites: snapshot.sacredSites,
+      ...(sendSacred ? { sacredSites: snapshot.sacredSites } : {}),
       lavaFissures: snapshot.lavaFissures,
       solarSuns: snapshot.solarSuns,
       ...(sendMeta ? { samuraiQuest: snapshot.samuraiQuest } : {}),
@@ -1085,17 +1252,21 @@ export class MultiplayerSession {
     ws.onopen = () => {
       this.clearPingTimer();
       this.myRttMs = 0;
+      this.myE2eRttMs = 0;
       this.prevRttSampleMs = 0;
       this.jitterMs = 0;
       this.clientRtts.clear();
-      this.currentSyncIntervalMs = 50;
-      this.lastSyncIntervalMs = 50;
+      this.currentSyncIntervalMs = 65;
+      this.lastSyncIntervalMs = 65;
       this.consecutiveDownshiftSamples = 0;
       this.consecutiveUpshiftSamples = 0;
       this.consecutiveHighBufferSamples = 0;
       this.sendRaw({ type: 'net_ping', t: Date.now() });
       this.pingTimer = window.setInterval(() => {
         this.sendRaw({ type: 'net_ping', t: Date.now() });
+        if (this.role === 'client') {
+          this.sendRaw({ type: 'e2e_ping', t: Date.now() });
+        }
       }, 2000);
       onOpen();
     };
@@ -1134,6 +1305,9 @@ export class MultiplayerSession {
 
           if (isRejoin && this.role === 'host') {
             this.forceNextKeyframe = true;
+          }
+          if (this.role === 'client') {
+            this.sendRaw({ type: 'e2e_ping', t: Date.now() });
           }
 
           this.callbacks.onLobbyUpdated(this.getLobbyView());
@@ -1186,6 +1360,12 @@ export class MultiplayerSession {
           });
           break;
         }
+        case 'request_keyframe': {
+          if (this.role === 'host') {
+            this.forceNextKeyframe = true;
+          }
+          break;
+        }
         case 'state_sync': {
           if (this.role === 'client' && msg.state) {
             const syncState = msg.state as CompactStateSync;
@@ -1197,6 +1377,124 @@ export class MultiplayerSession {
               this.lastSyncIntervalMs = syncState.syncIntervalMs;
               this.currentSyncIntervalMs = syncState.syncIntervalMs;
             }
+
+            if (!syncState.isDelta) {
+              this.clientUnitCache.clear();
+              for (let i = 0; i < syncState.units.length; i++) {
+                const u = syncState.units[i]!;
+                this.clientUnitCache.set(u.id, u);
+              }
+              this.clientAnimalCache.clear();
+              for (let i = 0; i < syncState.animals.length; i++) {
+                const a = syncState.animals[i]!;
+                this.clientAnimalCache.set(a.id, a);
+              }
+              if (syncState.players) {
+                this.clientPlayersCache = syncState.players;
+              }
+              if (syncState.sacredSites !== undefined) {
+                this.clientSacredCache = syncState.sacredSites;
+              }
+            } else {
+              let needsKeyframe = false;
+              if (syncState.removedUnitIds) {
+                for (let i = 0; i < syncState.removedUnitIds.length; i++) {
+                  this.clientUnitCache.delete(syncState.removedUnitIds[i]!);
+                }
+              }
+              if (syncState.removedAnimalIds) {
+                for (let i = 0; i < syncState.removedAnimalIds.length; i++) {
+                  this.clientAnimalCache.delete(syncState.removedAnimalIds[i]!);
+                }
+              }
+              for (let i = 0; i < syncState.units.length; i++) {
+                const u = syncState.units[i]!;
+                this.clientUnitCache.set(u.id, u);
+              }
+              if (syncState.unitTuples) {
+                for (let i = 0; i < syncState.unitTuples.length; i++) {
+                  const tuple = syncState.unitTuples[i]!;
+                  const id = tuple[0];
+                  const prev = this.clientUnitCache.get(id);
+                  if (!prev) {
+                    needsKeyframe = true;
+                  } else {
+                    const merged: UnitEntity = {
+                      ...prev,
+                      x: tuple[1],
+                      y: tuple[2],
+                      z: tuple[3],
+                      vx: tuple[4],
+                      vz: tuple[5],
+                      rotation: tuple[6],
+                      hp: tuple[7],
+                      animState: ANIM_STATES[tuple[8]] ?? prev.animState,
+                      attackSeq: tuple[9],
+                    };
+                    this.clientUnitCache.set(id, merged);
+                    syncState.units.push(merged);
+                  }
+                }
+              }
+
+              for (let i = 0; i < syncState.animals.length; i++) {
+                const a = syncState.animals[i]!;
+                this.clientAnimalCache.set(a.id, a);
+              }
+              if (syncState.animalTuples) {
+                for (let i = 0; i < syncState.animalTuples.length; i++) {
+                  const tuple = syncState.animalTuples[i]!;
+                  const id = tuple[0];
+                  const prev = this.clientAnimalCache.get(id);
+                  if (!prev) {
+                    needsKeyframe = true;
+                  } else {
+                    const merged: AnimalEntity = {
+                      ...prev,
+                      x: tuple[1],
+                      y: tuple[2],
+                      z: tuple[3],
+                      vx: tuple[4],
+                      vz: tuple[5],
+                      rotation: tuple[6],
+                      hp: tuple[7],
+                      animState: ANIMAL_ANIM_STATES[tuple[8]] ?? prev.animState,
+                      foodRemaining: tuple[9],
+                    };
+                    this.clientAnimalCache.set(id, merged);
+                    syncState.animals.push(merged);
+                  }
+                }
+              }
+
+              if (syncState.playerPatch && this.clientPlayersCache) {
+                this.clientPlayersCache = {
+                  ...this.clientPlayersCache,
+                  ...syncState.playerPatch,
+                } as SimSnapshot['players'];
+                syncState.players = this.clientPlayersCache;
+              } else if (syncState.players) {
+                this.clientPlayersCache = syncState.players;
+              } else if (this.clientPlayersCache) {
+                syncState.players = this.clientPlayersCache;
+              }
+
+              if (syncState.sacredSites !== undefined) {
+                this.clientSacredCache = syncState.sacredSites;
+              } else if (this.clientSacredCache !== undefined) {
+                syncState.sacredSites = this.clientSacredCache;
+              }
+
+              if (needsKeyframe || !this.clientPlayersCache) {
+                const nowMs = Date.now();
+                if (nowMs - this.lastKeyframeReqMs >= 1500) {
+                  this.lastKeyframeReqMs = nowMs;
+                  this.sendRaw({ type: 'request_keyframe' });
+                }
+                if (!this.clientPlayersCache) break;
+              }
+            }
+
             this.callbacks.onStateSync(syncState);
           }
           break;
@@ -1228,13 +1526,33 @@ export class MultiplayerSession {
           this.prevRttSampleMs = rtt;
           this.myRttMs = this.myRttMs === 0 ? rtt : Math.round(this.myRttMs * 0.65 + rtt * 0.35);
           if (this.role === 'client') {
-            this.sendRaw({ type: 'client_rtt', rtt: this.myRttMs });
-            this.callbacks.onPingUpdated?.(this.myRttMs, Math.round(1000 / this.currentSyncIntervalMs));
+            if (this.myE2eRttMs === 0) {
+              this.sendRaw({ type: 'client_rtt', rtt: this.myRttMs });
+              this.callbacks.onPingUpdated?.(this.myRttMs, Math.round(1000 / this.currentSyncIntervalMs), this.myRttMs);
+            } else {
+              this.callbacks.onPingUpdated?.(this.myE2eRttMs, Math.round(1000 / this.currentSyncIntervalMs), this.myRttMs);
+            }
           } else if (this.role === 'host') {
             const worstRtt = Math.max(this.myRttMs, ...this.clientRtts.values());
             this.updateAdaptiveSyncInterval(worstRtt);
-            this.callbacks.onPingUpdated?.(worstRtt, Math.round(1000 / this.currentSyncIntervalMs));
+            this.callbacks.onPingUpdated?.(worstRtt, Math.round(1000 / this.currentSyncIntervalMs), this.myRttMs);
           }
+          break;
+        }
+        case 'e2e_ping': {
+          if (this.role === 'host') {
+            this.sendRaw({ type: 'e2e_pong', toTeam: Number(msg.fromTeam), t: msg.t });
+          }
+          break;
+        }
+        case 'e2e_pong': {
+          if (this.role !== 'client') break;
+          const sentAt = Number(msg.t);
+          if (!Number.isFinite(sentAt) || sentAt <= 0) break;
+          const e2eRtt = Math.max(1, Math.min(3000, Date.now() - sentAt));
+          this.myE2eRttMs = this.myE2eRttMs === 0 ? e2eRtt : Math.round(this.myE2eRttMs * 0.65 + e2eRtt * 0.35);
+          this.sendRaw({ type: 'client_rtt', rtt: this.myE2eRttMs });
+          this.callbacks.onPingUpdated?.(this.myE2eRttMs, Math.round(1000 / this.currentSyncIntervalMs), this.myRttMs);
           break;
         }
         case 'client_rtt': {
@@ -1331,11 +1649,12 @@ export class MultiplayerSession {
       this.lastWsUrl = '';
       this.playerName = '';
       this.myRttMs = 0;
+      this.myE2eRttMs = 0;
       this.prevRttSampleMs = 0;
       this.jitterMs = 0;
       this.clientRtts.clear();
-      this.currentSyncIntervalMs = 50;
-      this.lastSyncIntervalMs = 50;
+      this.currentSyncIntervalMs = 65;
+      this.lastSyncIntervalMs = 65;
       this.consecutiveDownshiftSamples = 0;
       this.consecutiveUpshiftSamples = 0;
       this.consecutiveHighBufferSamples = 0;

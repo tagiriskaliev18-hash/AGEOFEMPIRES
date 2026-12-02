@@ -28,7 +28,7 @@ const WS_PING_FRAME = Buffer.from([0x89, 0x00]);
 const WS_CLOSE_FRAME = Buffer.from([0x88, 0x00]);
 const WS_KEEPALIVE_MS = 25000;
 const RECONNECT_GRACE_MS = 25000;
-const STATE_SYNC_BACKPRESSURE_LIMIT = 64000;
+const STATE_SYNC_BACKPRESSURE_LIMIT = 16000;
 const MAX_WS_PAYLOAD = 16 * 1024 * 1024;
 
 const DEFAULT_CIVS = ['oda', 'takeda', 'tokugawa', 'iga', 'uesugi'];
@@ -114,26 +114,29 @@ function getLanIps() {
 }
 
 // ==================== RFC-6455 WEBSOCKET CODEC ====================
-function encodeWsFrame(text) {
-  const payload = Buffer.from(text, 'utf8');
+function encodeWsFrameBuf(payload) {
   const len = payload.length;
   let header;
   if (len < 126) {
-    header = Buffer.alloc(2);
+    header = Buffer.allocUnsafe(2);
     header[0] = 0x81; // FIN + text frame
     header[1] = len;
   } else if (len < 65536) {
-    header = Buffer.alloc(4);
+    header = Buffer.allocUnsafe(4);
     header[0] = 0x81;
     header[1] = 126;
     header.writeUInt16BE(len, 2);
   } else {
-    header = Buffer.alloc(10);
+    header = Buffer.allocUnsafe(10);
     header[0] = 0x81;
     header[1] = 127;
     header.writeBigUInt64BE(BigInt(len), 2);
   }
   return Buffer.concat([header, payload]);
+}
+
+function encodeWsFrame(text) {
+  return encodeWsFrameBuf(Buffer.from(text, 'utf8'));
 }
 
 function encodeWsPong(payload) {
@@ -144,12 +147,14 @@ function encodeWsPong(payload) {
   return Buffer.concat([hdr, payload.subarray(0, len)]);
 }
 
-function createWsPeer(socket, onMessage, onClose) {
+function createWsPeer(socket, onMessage, onClose, onRawStateSync) {
   let buffer = Buffer.alloc(0);
   let fragChunks = [];
   let fragBytes = 0;
   let fragOpcode = 0;
   let closed = false;
+  let pendingStateFrame = null;
+  let drainListenerAttached = false;
 
   const peer = {
     id: crypto.randomUUID(),
@@ -169,9 +174,8 @@ function createWsPeer(socket, onMessage, onClose) {
           obj.full === true ||
           obj.state?.full === true ||
           obj.state?.isDelta === false;
-        if (!isKeyframe && socket.writableLength > STATE_SYNC_BACKPRESSURE_LIMIT) {
-          return;
-        }
+        this.sendRawFrame(encodeWsFrame(JSON.stringify(obj)), true, isKeyframe);
+        return;
       }
       try {
         socket.write(encodeWsFrame(JSON.stringify(obj)));
@@ -182,7 +186,25 @@ function createWsPeer(socket, onMessage, onClose) {
     sendRawFrame(frame, isStateSync = false, isKeyframe = false) {
       if (closed || socket.destroyed) return;
       if (isStateSync && !isKeyframe && socket.writableLength > STATE_SYNC_BACKPRESSURE_LIMIT) {
+        pendingStateFrame = frame;
+        if (!drainListenerAttached) {
+          drainListenerAttached = true;
+          socket.once('drain', () => {
+            drainListenerAttached = false;
+            if (closed || socket.destroyed || !pendingStateFrame) return;
+            const latest = pendingStateFrame;
+            pendingStateFrame = null;
+            try {
+              socket.write(latest);
+            } catch {
+              // Ignore broken pipe
+            }
+          });
+        }
         return;
+      }
+      if (isStateSync) {
+        pendingStateFrame = null;
       }
       try {
         socket.write(frame);
@@ -201,6 +223,7 @@ function createWsPeer(socket, onMessage, onClose) {
     close() {
       if (closed) return;
       closed = true;
+      pendingStateFrame = null;
       fragChunks = [];
       fragBytes = 0;
       try {
@@ -215,6 +238,15 @@ function createWsPeer(socket, onMessage, onClose) {
   };
 
   function dispatchTextMessage(payloadBuf) {
+    if (peer.isHost && payloadBuf.length > 22 && onRawStateSync) {
+      const prefix = payloadBuf.subarray(0, 22).toString('latin1');
+      if (prefix.startsWith('{"type":"state_sync"')) {
+        const head = payloadBuf.subarray(0, Math.min(payloadBuf.length, 160)).toString('latin1');
+        const isKeyframe = head.includes('"isDelta":false') || head.includes('"full":true') || head.includes('"removedUnitIds"') || head.includes('"removedBuildingIds"') || head.includes('"removedAnimalIds"');
+        onRawStateSync(peer, payloadBuf, isKeyframe);
+        return;
+      }
+    }
     try {
       const msg = JSON.parse(payloadBuf.toString('utf8'));
       onMessage(peer, msg);
@@ -390,6 +422,15 @@ function broadcastToRoom(room, msg, exceptPeer = null) {
   const frame = encodeWsFrame(JSON.stringify(msg));
   for (const p of room.peers) {
     if (p !== exceptPeer) p.sendRawFrame(frame, isStateSync, isKeyframe);
+  }
+}
+
+function handleRawStateSync(peer, payloadBuf, isKeyframe) {
+  const room = getPeerRoom(peer);
+  if (!room || !peer.isHost || room.peers.size <= 1) return;
+  const frame = encodeWsFrameBuf(payloadBuf);
+  for (const p of room.peers) {
+    if (p !== peer) p.sendRawFrame(frame, true, isKeyframe);
   }
 }
 
@@ -896,6 +937,33 @@ function handlePeerMessage(peer, msg) {
       break;
     }
 
+    case 'e2e_ping': {
+      const room = getPeerRoom(peer);
+      if (!room || !room.hostPeer || peer === room.hostPeer || peer.team < 0) return;
+      room.hostPeer.send({ type: 'e2e_ping', fromTeam: peer.team, t: msg.t });
+      break;
+    }
+
+    case 'e2e_pong': {
+      const room = getPeerRoom(peer);
+      if (!room || !peer.isHost) return;
+      const toTeam = Number(msg.toTeam);
+      if (!Number.isInteger(toTeam) || toTeam < 0) return;
+      for (const p of room.peers) {
+        if (p.team === toTeam && p !== peer) {
+          p.send({ type: 'e2e_pong', t: msg.t });
+        }
+      }
+      break;
+    }
+
+    case 'request_keyframe': {
+      const room = getPeerRoom(peer);
+      if (!room || !room.hostPeer || peer === room.hostPeer) return;
+      room.hostPeer.send({ type: 'request_keyframe', team: peer.team });
+      break;
+    }
+
     case 'client_rtt': {
       const room = getPeerRoom(peer);
       if (!room || !room.hostPeer || peer === room.hostPeer || peer.team < 0) return;
@@ -1140,7 +1208,7 @@ server.on('upgrade', (req, socket) => {
       'Connection: Upgrade\r\n' +
       `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
   );
-  const peer = createWsPeer(socket, handlePeerMessage, handlePeerClose);
+  const peer = createWsPeer(socket, handlePeerMessage, handlePeerClose, handleRawStateSync);
   allPeers.add(peer);
 });
 

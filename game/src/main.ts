@@ -304,6 +304,7 @@ async function bootstrap(): Promise<void> {
 
   let isMatchActive = false;
   let simAccumulator = 0;
+  let hostPendingImmediateFlush = false;
   let sandboxBuildKind: BuildingKind | null = null;
   let activeBrushPower: BrushPowerId | null = null;
   let selectedAnimalId: number | null = null;
@@ -561,8 +562,21 @@ async function bootstrap(): Promise<void> {
   const executeCommandForTeam = (team: PlayableTeamId, cmd: NetCommand): boolean =>
     executeCommandWithReason(team, cmd).ok;
 
+  const clientOptimisticOrders = new Map<
+    number,
+    { expiresMs: number; rot: number; animState: UnitEntity['animState'] }
+  >();
+
   const applyOptimisticRemoteOrderVisuals = (cmd: NetCommand): void => {
     if (!remoteSnapshot) return;
+    const optWindowMs = Math.max(
+      150,
+      Math.min(
+        360,
+        ((mp as unknown as { getEstimatedRttMs?: () => number }).getEstimatedRttMs?.() ?? 100) + 70
+      )
+    );
+    const expiresMs = performance.now() + optWindowMs;
     let unitIds: number[] | null = null;
     let targetX: number | null = null;
     let targetZ: number | null = null;
@@ -651,6 +665,7 @@ async function bootstrap(): Promise<void> {
             u.vx = 0;
             u.vz = 0;
             u.animState = 'Idle';
+            clientOptimisticOrders.set(u.id, { expiresMs, rot: u.rotation, animState: 'Idle' });
           }
         }
         return;
@@ -677,10 +692,10 @@ async function bootstrap(): Promise<void> {
       const dz = tz - u.z;
       const dist = Math.hypot(dx, dz);
       if (dist > 0.35) {
-        u.rotation = Math.atan2(dx, dz);
-        if (u.animState === 'Idle') {
-          u.animState = 'Walk';
-        }
+        const rot = Math.atan2(dx, dz);
+        u.rotation = rot;
+        u.animState = 'Walk';
+        clientOptimisticOrders.set(u.id, { expiresMs, rot, animState: 'Walk' });
       }
     }
   };
@@ -703,8 +718,11 @@ async function bootstrap(): Promise<void> {
   const applyRemoteStateSync = (state: CompactStateSync): void => {
     const nowMs = performance.now();
     const isFirstSync = !remoteSnapshot || lastClientFogMs === 0;
+    const shouldUpdateFog = isFirstSync || nowMs - lastClientFogMs >= 180;
     const fogDt = isFirstSync ? 0.26 : Math.min(0.5, Math.max(0.016, (nowMs - lastClientFogMs) / 1000));
-    lastClientFogMs = nowMs;
+    if (shouldUpdateFog) {
+      lastClientFogMs = nowMs;
+    }
     lastRemoteSyncMs = nowMs;
 
     const prevDialogId = remoteSnapshot?.activeDialog?.id ?? null;
@@ -851,8 +869,34 @@ async function bootstrap(): Promise<void> {
       events: state.events,
     };
 
+    if (clientOptimisticOrders.size > 0) {
+      for (let i = 0; i < nextUnits.length; i++) {
+        const u = nextUnits[i]!;
+        const opt = clientOptimisticOrders.get(u.id);
+        if (!opt) continue;
+        if (nowMs >= opt.expiresMs) {
+          clientOptimisticOrders.delete(u.id);
+        } else if (opt.animState === 'Walk') {
+          if (u.vx * u.vx + u.vz * u.vz > 0.04 || u.animState !== 'Idle') {
+            clientOptimisticOrders.delete(u.id);
+          } else {
+            u.rotation = opt.rot;
+            u.animState = 'Walk';
+          }
+        } else if (opt.animState === 'Idle') {
+          if (u.vx * u.vx + u.vz * u.vz < 0.04 && u.animState === 'Idle') {
+            clientOptimisticOrders.delete(u.id);
+          } else {
+            u.animState = 'Idle';
+          }
+        }
+      }
+    }
+
     applyLocalSelectionFlags(remoteSnapshot);
-    sim.getFog().update(fogDt, remoteSnapshot.units, remoteSnapshot.buildings, false);
+    if (shouldUpdateFog) {
+      sim.getFog().update(fogDt, remoteSnapshot.units, remoteSnapshot.buildings, false);
+    }
     if (state.events.length > 0 && !document.hidden) {
       handleSimEvents(state.events);
     }
@@ -883,7 +927,26 @@ async function bootstrap(): Promise<void> {
           mp.queueHostEvents(events);
           handleSimEvents(events);
         }
-        mp.flushImmediateDelta(sim.getSnapshot());
+        switch (cmd.type) {
+          case 'move':
+          case 'move_slots':
+          case 'attack_unit':
+          case 'attack_building':
+          case 'hunt_animal':
+          case 'attack_animal':
+          case 'gather':
+          case 'gather_farm':
+          case 'work_farm':
+          case 'repair':
+          case 'return_resource':
+          case 'garrison':
+          case 'patrol':
+            hostPendingImmediateFlush = true;
+            break;
+          default:
+            mp.flushImmediateDelta(sim.getSnapshot());
+            break;
+        }
       }
     },
     onCommandFeedback: (msg) => {
@@ -897,14 +960,16 @@ async function bootstrap(): Promise<void> {
     },
     onHostClosed: (reason) => {
       isMatchActive = false;
+      hostPendingImmediateFlush = false;
       remoteSnapshot = null;
       lastClientFogMs = 0;
+      clientOptimisticOrders.clear();
       hud.setNetworkPing(null);
       hud.showMainMenu();
       hud.showToast('Сервер закрыт', reason, 'danger');
     },
-    onPingUpdated: (rttMs, syncHz) => {
-      hud.setNetworkPing(rttMs, syncHz);
+    onPingUpdated: (rttMs, syncHz, serverRttMs) => {
+      hud.setNetworkPing(rttMs, syncHz, serverRttMs);
     },
   });
 
@@ -1010,6 +1075,8 @@ async function bootstrap(): Promise<void> {
     onOpenSkirmishSetup: () => {
       mp.disconnect(false);
       remoteSnapshot = null;
+      clientOptimisticOrders.clear();
+      hostPendingImmediateFlush = false;
       isMatchActive = false;
       sandboxBuildKind = null;
       setActiveBrushPower(null);
@@ -1040,6 +1107,8 @@ async function bootstrap(): Promise<void> {
         mp.disconnect(false);
       }
       remoteSnapshot = null;
+      clientOptimisticOrders.clear();
+      hostPendingImmediateFlush = false;
       isMatchActive = false;
       sandboxBuildKind = null;
       setActiveBrushPower(null);
@@ -1978,6 +2047,8 @@ async function bootstrap(): Promise<void> {
     sim = nextSim;
     isMatchActive = activeMatch;
     simAccumulator = 0;
+    hostPendingImmediateFlush = false;
+    clientOptimisticOrders.clear();
     sandboxBuildKind = null;
     localSelectedUnitIds = [];
     localSelectedBuildingIds = [];
@@ -2791,7 +2862,12 @@ async function bootstrap(): Promise<void> {
       handleSimEvents(events);
 
       if (mp.getRole() === 'host') {
-        mp.maybeBroadcastState(sim.getSnapshot());
+        if (hostPendingImmediateFlush && steps > 0) {
+          hostPendingImmediateFlush = false;
+          mp.flushImmediateDelta(sim.getSnapshot());
+        } else {
+          mp.maybeBroadcastState(sim.getSnapshot());
+        }
       }
     } else {
       simAccumulator = 0;

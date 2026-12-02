@@ -60,6 +60,8 @@ type SoundKey =
   | 'brush_bloom'
   | 'brush_thunder'
   | 'brush_gale'
+  | 'brush_sunrise'
+  | 'sacred_victory_horn'
   | 'amaterasu_blessing'
   | 'yokai_oni_slam'
   | 'yokai_tengu_gale'
@@ -120,6 +122,8 @@ const COOLDOWN_MS: Record<SoundKey, number> = {
   brush_bloom: 420,
   brush_thunder: 460,
   brush_gale: 420,
+  brush_sunrise: 520,
+  sacred_victory_horn: 2200,
   amaterasu_blessing: 600,
   yokai_oni_slam: 280,
   yokai_tengu_gale: 240,
@@ -174,6 +178,8 @@ const SOUND_CATEGORY: Record<SoundKey, SoundCategory> = {
   brush_bloom: 'ability',
   brush_thunder: 'ability',
   brush_gale: 'ability',
+  brush_sunrise: 'ability',
+  sacred_victory_horn: 'ui_alert',
   amaterasu_blessing: 'ability',
   yokai_oni_slam: 'ability',
   yokai_tengu_gale: 'ability',
@@ -242,6 +248,8 @@ const SOUND_VOICE_DURATION_MS: Record<SoundKey, number> = {
   brush_bloom: 1050,
   brush_thunder: 800,
   brush_gale: 760,
+  brush_sunrise: 1350,
+  sacred_victory_horn: 1850,
   amaterasu_blessing: 1350,
   yokai_oni_slam: 580,
   yokai_tengu_gale: 480,
@@ -765,13 +773,37 @@ export class SoundEngine {
   }
 
   public playBrushSelect(): void {
+    this.playBrushArm();
+  }
+
+  public playBrushArm(): void {
     if (!this.canPlay('brush_select', 1)) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
     const bus = this.uiAlertBus ?? this.sfxBus!;
-    // Gentle sumi-ink brush stroke on washi paper + warm Koto D5 harmonic
-    this.noiseBurst(ctx, t, 'pink', 'bandpass', 640, 1.4, 0.13, 0.13, 1550, undefined, bus);
-    this.playKotoPluck(ctx, t + 0.025, 587.33, 0.55, 0.18, bus);
+    // Sumi-e brush swish bandpass noise sweep on washi paper + subtle Koto D5 ping
+    this.noiseBurst(ctx, t, 'pink', 'bandpass', 580, 1.5, 0.14, 0.14, 1750, undefined, bus);
+    this.playKotoPluck(ctx, t + 0.02, 587.33, 0.55, 0.18, bus);
+  }
+
+  public playBrushSunrise(): void {
+    if (!this.canPlay('brush_sunrise', 1)) return;
+    const bus = this.uiAlertBus ?? this.sfxBus!;
+    this.synthBrushSunrise(0.95, bus);
+  }
+
+  public playSacredVictoryHorn(): void {
+    if (!this.canPlay('sacred_victory_horn', 1)) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const bus = this.uiAlertBus ?? this.sfxBus!;
+    this.duckMix(0.35, 0.55, 1.35, 1.25);
+    // Regal Japanese Horagai conch horn + deep ceremonial Taiko drumbeat + Temple Bonsho shimmer
+    this.synthTaikoDrum(ctx, t, 96, 32, 0.62, 0.42, bus);
+    this.synthHoragaiHorn(ctx, t + 0.04, 146.83, 0.95, 0.24, bus);
+    this.synthTaikoDrum(ctx, t + 0.48, 108, 36, 0.52, 0.36, bus);
+    this.synthHoragaiHorn(ctx, t + 0.52, 196.0, 1.15, 0.26, bus);
+    this.synthBonshoBell(ctx, t + 0.62, 293.66, 1.8, 0.2, bus);
   }
 
   public playBrushPower(power: BrushPowerId): void {
@@ -779,6 +811,8 @@ export class SoundEngine {
       if (this.canPlay('brush_bloom', 1)) this.synthBrushBloom(0.9);
     } else if (power === 'thunder') {
       if (this.canPlay('brush_thunder', 1)) this.synthBrushThunder(0.95);
+    } else if (power === 'sunrise') {
+      this.playBrushSunrise();
     } else {
       if (this.canPlay('brush_gale', 1)) this.synthBrushGale(0.9);
     }
@@ -1397,6 +1431,11 @@ export class SoundEngine {
         case 'brush_gale': {
           const g = Math.max(0.55, spatialGain);
           queueEvent('brush_gale', g, pan, airLpfHz, isLocal, () => this.synthBrushGale(g));
+          break;
+        }
+        case 'brush_sunrise': {
+          const g = Math.max(0.65, spatialGain);
+          queueEvent('brush_sunrise', g, pan, airLpfHz, isLocal, () => this.synthBrushSunrise(g));
           break;
         }
         case 'amaterasu_blessing': {
@@ -2790,6 +2829,20 @@ export class SoundEngine {
     // Sweeping bamboo-forest wind gust + expressive Shakuhachi call
     this.noiseBurst(ctx, t, 'pink', 'bandpass', 280, 1.2, 0.76, 0.32 * g, 240, 780);
     this.playShakuhachiNote(ctx, t + 0.05, 440.0, 0.56, 0.17 * g, undefined, false, true);
+  }
+
+  private synthBrushSunrise(g: number, dest?: AudioNode): void {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const target = dest ?? this.getActiveSfxDest() ?? undefined;
+    // Luminous Amaterasu Hirajoshi koto arpeggio + warm ceremonial taiko swell + golden temple shimmer
+    this.noiseBurst(ctx, t, 'pink', 'bandpass', 480, 1.1, 0.28, 0.16 * g, 1850, undefined, target);
+    this.synthTaikoDrum(ctx, t + 0.02, 104, 38, 0.65, 0.34 * g, target);
+    const chord = [293.66, 392.0, 440.0, 587.33, 783.99, 880.0];
+    for (let i = 0; i < chord.length; i++) {
+      this.playKotoPluck(ctx, t + 0.04 + i * 0.055, chord[i]!, 1.05, 0.21 * g, target);
+    }
+    this.synthBonshoBell(ctx, t + 0.09, 587.33, 1.25, 0.16 * g, target);
   }
 
   private synthAmaterasuBlessing(g: number): void {

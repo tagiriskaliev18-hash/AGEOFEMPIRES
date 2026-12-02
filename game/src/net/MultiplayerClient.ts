@@ -89,6 +89,10 @@ export interface CompactStateSync {
   sacredSites?: SimSnapshot['sacredSites'];
   lavaFissures: SimSnapshot['lavaFissures'];
   solarSuns: SimSnapshot['solarSuns'];
+  solarReveals?: SimSnapshot['solarReveals'];
+  sacredVictoryTeam?: PlayableTeamId | null;
+  sacredVictoryTimer?: number;
+  victoryReason?: SimSnapshot['victoryReason'];
   samuraiQuest?: SimSnapshot['samuraiQuest'];
   edoiaQuest?: SimSnapshot['edoiaQuest'];
   peasantQuests?: SimSnapshot['peasantQuests'];
@@ -1192,7 +1196,7 @@ export class MultiplayerSession {
         `${p.researchedTechs.length}:${p.techsInProgress.length}|${Math.round((p.townGuardCooldown ?? 0) * 2)}|` +
         `${p.sunmoGiftUnlocked ? 1 : 0}:${Math.round((p.sunmoGiftCooldown ?? 0) * 2)}:${Math.round((p.altarPrayerCooldown ?? 0) * 2)}|` +
         `${p.heroSavedKind ?? ''}:${p.heroSavedLevel ?? 0}|` +
-        `${Math.ceil(p.brushCooldowns.bloom ?? 0)},${Math.ceil(p.brushCooldowns.thunder ?? 0)},${Math.ceil(p.brushCooldowns.gale ?? 0)}|` +
+        `${Math.ceil(p.brushCooldowns.bloom ?? 0)},${Math.ceil(p.brushCooldowns.thunder ?? 0)},${Math.ceil(p.brushCooldowns.gale ?? 0)},${Math.ceil(p.brushCooldowns.sunrise ?? 0)}|` +
         `${p.stats.unitsTrained}:${p.stats.unitsLost}:${p.stats.enemiesKilled}:${p.stats.buildingsBuilt}:${p.stats.buildingsRazed}`;
       if (isKeyframe) {
         this.lastPlayerSigs.set(teamKey, pSig);
@@ -1227,6 +1231,10 @@ export class MultiplayerSession {
       ...(sendSacred ? { sacredSites: snapshot.sacredSites } : {}),
       lavaFissures: snapshot.lavaFissures,
       solarSuns: snapshot.solarSuns,
+      ...(snapshot.solarReveals && snapshot.solarReveals.length > 0 ? { solarReveals: snapshot.solarReveals } : {}),
+      ...(snapshot.sacredVictoryTeam !== undefined ? { sacredVictoryTeam: snapshot.sacredVictoryTeam } : {}),
+      ...(snapshot.sacredVictoryTimer !== undefined ? { sacredVictoryTimer: snapshot.sacredVictoryTimer } : {}),
+      ...(snapshot.victoryReason !== undefined ? { victoryReason: snapshot.victoryReason } : {}),
       ...(sendMeta ? { samuraiQuest: snapshot.samuraiQuest } : {}),
       ...(sendMeta ? { edoiaQuest: snapshot.edoiaQuest } : {}),
       ...(sendMeta ? { peasantQuests: snapshot.peasantQuests } : {}),

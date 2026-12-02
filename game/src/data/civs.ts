@@ -236,12 +236,27 @@ export const BRUSH_POWERS: Record<BrushPowerId, BrushPowerDef> = {
     iconPath: 'icons/brush_gale.png',
     color: '#46b5a7',
   },
+  sunrise: {
+    id: 'sunrise',
+    name: 'Рассвет Аматэрасу',
+    nameEn: 'Sunrise',
+    kanji: '日輪',
+    description:
+      'Кисть Солнца разгоняет туман войны (20м, 14с), исцеляет (+35 HP) и усиливает союзников сиянием солнца на 10с, снимает невидимость синоби и обжигает демонов (45 урона).',
+    spiritCost: 75,
+    cooldown: 40,
+    radius: 16,
+    hotkey: 'V',
+    iconPath: 'icons/brush_bloom.png',
+    color: '#ffb838',
+  },
 };
 
 export const BRUSH_POWER_LIST: BrushPowerDef[] = [
   BRUSH_POWERS.bloom,
   BRUSH_POWERS.thunder,
   BRUSH_POWERS.gale,
+  BRUSH_POWERS.sunrise,
 ];
 
 export interface CivModifiers {

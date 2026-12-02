@@ -192,18 +192,21 @@ const BRUSH_SHORT_NAMES: Record<BrushPowerId, string> = {
   bloom: 'Цветение',
   thunder: 'Молния',
   gale: 'Вихрь',
+  sunrise: 'Рассвет',
 };
 
 const BRUSH_EMOJI: Record<BrushPowerId, string> = {
   bloom: '桜',
   thunder: '雷',
   gale: '風',
+  sunrise: '陽',
 };
 
 const BRUSH_KEY_HINTS: Record<BrushPowerId, { badge: string; tooltip: string; keyCode: string }> = {
   bloom: { badge: '1·B', tooltip: 'B / 1', keyCode: 'KeyB' },
   thunder: { badge: '2·T', tooltip: 'T / 2', keyCode: 'KeyT' },
   gale: { badge: '3·G', tooltip: 'G / 3', keyCode: 'KeyG' },
+  sunrise: { badge: 'V', tooltip: 'V', keyCode: 'KeyV' },
 };
 
 const ECON_BUILDINGS: BuildingKind[] = [
@@ -2058,12 +2061,19 @@ export class HudController {
       iconWrap.className = 'brush-icon-wrap';
       iconWrap.style.borderColor = power.color;
 
-      const img = document.createElement('img');
-      img.alt = power.name;
-      const fb = document.createElement('span');
-      fb.className = 'brush-icon-fallback';
-      this.setImgWithFallback(img, fb, power.iconPath, BRUSH_EMOJI[power.id]);
-      iconWrap.append(img, fb);
+      if (power.id === 'sunrise') {
+        iconWrap.innerHTML = `<svg class="brush-sun-svg" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="5" fill="#ffd966" stroke="#140d0a" stroke-width="1.3" />
+          <path d="M12 2.2v3.1M12 18.7v3.1M2.2 12h3.1M18.7 12h3.1M5.1 5.1l2.2 2.2M16.7 16.7l2.2 2.2M18.9 5.1l-2.2 2.2M7.3 16.7l-2.2 2.2" stroke="#ffb838" stroke-width="1.8" stroke-linecap="round" />
+        </svg>`;
+      } else {
+        const img = document.createElement('img');
+        img.alt = power.name;
+        const fb = document.createElement('span');
+        fb.className = 'brush-icon-fallback';
+        this.setImgWithFallback(img, fb, power.iconPath, BRUSH_EMOJI[power.id]);
+        iconWrap.append(img, fb);
+      }
 
       const meta = document.createElement('div');
       meta.className = 'brush-meta';
@@ -3615,9 +3625,15 @@ export class HudController {
 
     this.endgameCrest.textContent = isVictory ? '陽' : '闇';
     this.endgameTitle.textContent = isVictory ? 'ПОБЕДА · 勝利' : 'ПОРАЖЕНИЕ · 敗北';
-    this.endgameSubtitle.textContent = isVictory
-      ? `${CIVS[player.civ].name} (${CIVS[player.civ].kanji}) объединил земли под знаменем восходящего солнца!`
-      : `Владения ${CIVS[player.civ].name} пали под натиском ${rivalName}.`;
+    if (snapshot.victoryReason === 'sacred') {
+      this.endgameSubtitle.textContent = isVictory
+        ? 'Божественное Вознесение — все 3 Священных Тории под защитой Ками!'
+        : `${rivalName} совершил Божественное Вознесение, удержав все 3 Священных Тории.`;
+    } else {
+      this.endgameSubtitle.textContent = isVictory
+        ? `${CIVS[player.civ].name} (${CIVS[player.civ].kanji}) объединил земли под знаменем восходящего солнца!`
+        : `Владения ${CIVS[player.civ].name} пали под натиском ${rivalName}.`;
+    }
 
     const g = player.stats.resourcesGathered;
     const totalRes = Math.floor(g.wood + g.food + g.gold + g.stone);
@@ -3855,7 +3871,7 @@ export class HudController {
         }
       }
 
-      // Celestial Brush Power Hotkeys: B (Bloom), T (Thunder), G (Gale)
+      // Celestial Brush Power Hotkeys: B (Bloom), T (Thunder), G (Gale), V (Sunrise)
       for (const p of BRUSH_POWER_LIST) {
         if (e.code === BRUSH_KEY_HINTS[p.id].keyCode) {
           e.preventDefault();
@@ -4069,14 +4085,37 @@ export class HudController {
         isContested = true;
       }
     }
-    const sig = `${owned}/${total}|${isContested ? 1 : 0}`;
+    const victoryTeam = snapshot.sacredVictoryTeam ?? null;
+    const victorySec =
+      victoryTeam !== null && (snapshot.sacredVictoryTimer ?? 0) > 0
+        ? Math.max(0, Math.ceil(snapshot.sacredVictoryTimer!))
+        : 0;
+    const isVictoryActive = victoryTeam !== null && victorySec > 0;
+    const sig = `${owned}/${total}|${isContested ? 1 : 0}|v:${victoryTeam ?? ''}:${victorySec}`;
     if (sig === this.lastSacredSitesSig) return;
     this.lastSacredSitesSig = sig;
 
     this.btnSacredSites.hidden = total === 0;
     this.btnSacredSites.classList.toggle('has-owned', owned > 0);
     this.btnSacredSites.classList.toggle('is-contested', isContested);
-    this.hudSacredCount.textContent = `${owned}/${total}`;
+    this.btnSacredSites.classList.toggle('is-victory-ally', isVictoryActive && victoryTeam === this.localTeam);
+    this.btnSacredSites.classList.toggle('is-victory-enemy', isVictoryActive && victoryTeam !== this.localTeam);
+
+    if (isVictoryActive) {
+      const m = Math.floor(victorySec / 60);
+      const ss = String(victorySec % 60).padStart(2, '0');
+      this.hudSacredCount.textContent = `${owned}/${total} · ${m}:${ss}`;
+      if (victoryTeam === this.localTeam) {
+        this.btnSacredSites.title = `Божественное Вознесение! Удерживайте все ${total} Священных Тории ещё ${m}:${ss} для победы`;
+      } else {
+        const enemyCiv = snapshot.players[victoryTeam]?.civ;
+        const clanName = enemyCiv ? CIVS[enemyCiv].name : 'Враг';
+        this.btnSacredSites.title = `Тревога! ${clanName} удерживает все ${total} Священных Тории — победа врага через ${m}:${ss}! Отбейте хотя бы одни врата!`;
+      }
+    } else {
+      this.hudSacredCount.textContent = `${owned}/${total}`;
+      this.btnSacredSites.title = 'Священные Тории (ЛКМ — обзор): +1.5 золота/с и +0.6 духа/с за каждые врата';
+    }
   }
 
   private updateSelectionPanel(

@@ -768,6 +768,20 @@ body.is-menu-open #emakimono-decor {
   animation: sacredContestedPulse 1.2s ease-in-out infinite;
 }
 
+.top-sacred-pill.is-victory-ally {
+  color: #fff4c9;
+  background: linear-gradient(180deg, rgba(168, 72, 18, 0.94) 0%, rgba(78, 24, 14, 0.96) 100%);
+  border-color: #ffd564;
+  animation: sacredVictoryAllyPulse 1.15s ease-in-out infinite;
+}
+
+.top-sacred-pill.is-victory-enemy {
+  color: #ffd9d2;
+  background: linear-gradient(180deg, rgba(145, 18, 22, 0.94) 0%, rgba(56, 10, 14, 0.96) 100%);
+  border-color: #ff4a3d;
+  animation: sacredVictoryEnemyPulse 0.95s ease-in-out infinite;
+}
+
 @keyframes sacredContestedPulse {
   0%,
   100% {
@@ -779,6 +793,36 @@ body.is-menu-open #emakimono-decor {
     box-shadow:
       inset 0 1px 0 rgba(255, 232, 166, 0.3),
       0 0 15px rgba(255, 110, 82, 0.9);
+  }
+}
+
+@keyframes sacredVictoryAllyPulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 244, 196, 0.38),
+      0 0 8px rgba(255, 200, 72, 0.55),
+      0 0 14px rgba(217, 56, 41, 0.42);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 248, 214, 0.55),
+      0 0 18px rgba(255, 214, 92, 0.95),
+      0 0 26px rgba(235, 76, 48, 0.72);
+  }
+}
+
+@keyframes sacredVictoryEnemyPulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 180, 170, 0.25),
+      0 0 8px rgba(255, 48, 48, 0.6);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 208, 200, 0.42),
+      0 0 22px rgba(255, 62, 54, 1);
   }
 }
 
@@ -7616,4 +7660,133 @@ body.is-menu-open #time-banner {
   50% {
     box-shadow: 0 0 16px rgba(227, 61, 44, 0.68), 0 6px 18px rgba(4, 3, 8, 0.56);
   }
+}
+
+/* ==================== ŌKAMI CELESTIAL BRUSH OVERLAY (NON-BLOCKING) ==================== */
+#celestial-brush-veil {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 18;
+  opacity: 0;
+  transition: opacity 220ms ease;
+  background:
+    radial-gradient(
+      ellipse 78% 72% at 50% 50%,
+      rgba(244, 224, 176, 0) 56%,
+      rgba(224, 186, 112, 0.14) 79%,
+      rgba(164, 116, 48, 0.34) 100%
+    );
+  box-shadow: inset 0 0 84px rgba(245, 204, 102, 0.24);
+}
+
+#celestial-brush-veil.is-active {
+  opacity: 1;
+}
+
+#celestial-brush-veil[data-power='bloom'] {
+  box-shadow: inset 0 0 92px rgba(255, 122, 168, 0.3);
+}
+
+#celestial-brush-veil[data-power='thunder'] {
+  box-shadow: inset 0 0 92px rgba(255, 214, 79, 0.32);
+}
+
+#celestial-brush-veil[data-power='gale'] {
+  box-shadow: inset 0 0 92px rgba(77, 224, 204, 0.28);
+}
+
+#celestial-brush-veil[data-power='sunrise'] {
+  box-shadow: inset 0 0 96px rgba(255, 184, 56, 0.36);
+}
+
+.brush-veil-kanji {
+  pointer-events: none;
+  position: absolute;
+  top: 74px;
+  right: 28px;
+  font-family: var(--font-serif);
+  font-size: clamp(46px, 5vw, 72px);
+  font-weight: 700;
+  line-height: 1;
+  color: rgba(255, 236, 188, 0.24);
+  text-shadow:
+    0 0 18px rgba(245, 204, 102, 0.35),
+    2px 2px 0 rgba(16, 11, 8, 0.45);
+  transform: scale(0.92);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#celestial-brush-veil.is-active .brush-veil-kanji {
+  transform: scale(1);
+}
+
+#brush-stroke-canvas {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 19;
+}
+
+#brush-kanji-stamp {
+  pointer-events: none;
+  position: fixed;
+  z-index: 22;
+  opacity: 0;
+  padding: 6px 14px;
+  font-family: var(--font-serif);
+  font-size: clamp(32px, 3.6vw, 48px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.05;
+  white-space: nowrap;
+  color: var(--stamp-color, #ffb838);
+  text-shadow:
+    -2px -2px 0 #140d0a,
+    2px -2px 0 #140d0a,
+    -2px 2px 0 #140d0a,
+    2px 2px 0 #140d0a,
+    0 0 22px var(--stamp-color, #ffb838);
+  border: 2.5px solid rgba(255, 240, 206, 0.55);
+  border-radius: 6px;
+  background: radial-gradient(circle at 50% 50%, rgba(20, 14, 12, 0.72), rgba(20, 14, 12, 0.28));
+  box-shadow:
+    0 0 24px rgba(0, 0, 0, 0.55),
+    inset 0 0 14px rgba(255, 240, 206, 0.16);
+  transform: translate(-50%, -50%) scale(1.7) rotate(-8deg);
+}
+
+#brush-kanji-stamp.is-stamping {
+  animation: okamiKanjiStamp 850ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes okamiKanjiStamp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.85) rotate(-10deg);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.94) rotate(-3deg);
+  }
+  32% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.06) rotate(-2deg);
+  }
+  72% {
+    opacity: 0.96;
+    transform: translate(-50%, -50%) scale(1.02) rotate(-2deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.14) rotate(0deg);
+  }
+}
+
+.brush-sun-svg {
+  width: 22px;
+  height: 22px;
+  display: block;
 }

@@ -35,6 +35,7 @@ import { InputController, type InputCommandSink, type SelectionTarget } from './
 import { WorldRenderer } from './render/WorldRenderer';
 import type { FogOfWar } from './sim/fog';
 import { GameSimulation, getHeroSkills } from './sim/simulation';
+import { CelestialBrushOverlay } from './ui/CelestialBrushOverlay';
 import {
   HudController,
   type HudCallbacks,
@@ -257,6 +258,15 @@ async function bootstrap(): Promise<void> {
   let hostPendingImmediateFlush = false;
   let sandboxBuildKind: BuildingKind | null = null;
   let activeBrushPower: BrushPowerId | null = null;
+  const brushOverlay = new CelestialBrushOverlay();
+  let lastPointerX = window.innerWidth * 0.5;
+  let lastPointerY = window.innerHeight * 0.5;
+  const trackPointer = (e: PointerEvent): void => {
+    lastPointerX = e.clientX;
+    lastPointerY = e.clientY;
+  };
+  window.addEventListener('pointermove', trackPointer, { passive: true });
+  window.addEventListener('pointerdown', trackPointer, { passive: true });
   let selectedAnimalId: number | null = null;
   let selectedResourceId: number | null = null;
   let localTeam: PlayableTeamId = 0;
@@ -812,6 +822,10 @@ async function bootstrap(): Promise<void> {
       sacredSites: state.sacredSites ?? remoteSnapshot?.sacredSites ?? baseSnap.sacredSites,
       lavaFissures: state.lavaFissures,
       solarSuns: state.solarSuns,
+      solarReveals: state.solarReveals ?? [],
+      sacredVictoryTeam: state.sacredVictoryTeam ?? null,
+      sacredVictoryTimer: state.sacredVictoryTimer ?? 0,
+      victoryReason: state.victoryReason ?? null,
       samuraiQuest: state.samuraiQuest ?? baseSnap.samuraiQuest,
       edoiaQuest: state.edoiaQuest ?? baseSnap.edoiaQuest,
       peasantQuests: state.peasantQuests ?? baseSnap.peasantQuests,
@@ -846,11 +860,12 @@ async function bootstrap(): Promise<void> {
 
     applyLocalSelectionFlags(remoteSnapshot);
     if (shouldUpdateFog) {
-      sim.getFog().update(fogDt, remoteSnapshot.units, remoteSnapshot.buildings, false);
+      sim.getFog().update(fogDt, remoteSnapshot.units, remoteSnapshot.buildings, false, remoteSnapshot.solarReveals);
     }
     if (state.events.length > 0 && !document.hidden) {
       handleSimEvents(state.events);
     }
+    remoteSnapshot.events = [];
     if (state.events.length > 0 || state.winner !== null || state.activeDialog?.id !== prevDialogId) {
       hud.markDirty();
     }
@@ -915,6 +930,8 @@ async function bootstrap(): Promise<void> {
       remoteSnapshot = null;
       lastClientFogMs = 0;
       clientOptimisticOrders.clear();
+      setActiveBrushPower(null);
+      input.setEnabled(false);
       hud.setNetworkPing(null);
       hud.showMainMenu();
       hud.showToast('Сервер закрыт', reason, 'danger');
@@ -925,6 +942,7 @@ async function bootstrap(): Promise<void> {
   });
 
   const setActiveBrushPower = (power: BrushPowerId | null): void => {
+    brushOverlay.setActivePower(power);
     if (power !== null) {
       sandboxBuildKind = null;
       input.startBrushCast(power);
@@ -940,6 +958,7 @@ async function bootstrap(): Promise<void> {
       return false;
     }
 
+    brushOverlay.triggerCastStamp(powerId, lastPointerX, lastPointerY);
     hud.markDirty();
     return true;
   };
@@ -1803,6 +1822,7 @@ async function bootstrap(): Promise<void> {
     },
     onBrushModeChanged: (power) => {
       activeBrushPower = power;
+      brushOverlay.setActivePower(power);
       hud.setActiveBrushPower(power);
       hud.markDirty();
     },
@@ -2292,6 +2312,13 @@ async function bootstrap(): Promise<void> {
             hud.markDirty();
           }
           break;
+        case 'brush_sunrise':
+          camera.addShakeAt(0.35, ev.pos.x, ev.pos.z);
+          if (ev.team === localTeam && isMatchActive) {
+            hud.showToast('陽 · Рассвет Аматэрасу (日輪)', 'Солнечный свет разогнал туман и усилил союзников', 'spirit');
+            hud.markDirty();
+          }
+          break;
         case 'amaterasu_blessing':
           if (ev.team === localTeam && isMatchActive) {
             if (ev.detail?.startsWith('altar_prayer|')) {
@@ -2358,6 +2385,38 @@ async function bootstrap(): Promise<void> {
               });
               hud.triggerAttackPing(ev.pos.x, ev.pos.z);
             }
+            hud.markDirty();
+          }
+          break;
+        case 'sacred_victory_started':
+          if (isMatchActive) {
+            sound.playSacredVictoryHorn();
+            const isAlly = ev.team === localTeam;
+            const clanName = CIVS[snapshot.players[ev.team]?.civ ?? 'oda']?.name ?? 'Клан';
+            hud.showToast(
+              '鳥居 · Божественное Вознесение!',
+              isAlly
+                ? 'Все 3 Священных Тории под вашим контролем — удерживайте их 3:00 для победы!'
+                : `${clanName} захватил все 3 Священных Тории — отбейте врата до конца отсчёта!`,
+              isAlly ? 'gold' : 'danger'
+            );
+            hud.pushTacticalAlert({
+              kind: isAlly ? 'treasure' : 'under_attack',
+              title: 'Божественное Вознесение!',
+              subtitle: isAlly ? 'Удерживайте 3 Священных Тории (3:00)' : `${clanName} близок к победе Тории!`,
+              x: ev.pos.x,
+              z: ev.pos.z,
+              tone: isAlly ? 'gold' : 'danger',
+            });
+            if (!isAlly) {
+              hud.triggerAttackPing(ev.pos.x, ev.pos.z);
+            }
+            hud.markDirty();
+          }
+          break;
+        case 'sacred_victory_broken':
+          if (isMatchActive) {
+            hud.showToast('Вознесение прервано', 'Контроль над 3 Священными Тории нарушен!', 'info');
             hud.markDirty();
           }
           break;
@@ -2477,6 +2536,7 @@ async function bootstrap(): Promise<void> {
 
   window.addEventListener('resize', () => {
     worldRenderer.resize(window.innerWidth, window.innerHeight);
+    brushOverlay.resize();
   });
 
   // 1. Preload all .glb models & textures while showing #loading-screen
@@ -2764,6 +2824,9 @@ async function bootstrap(): Promise<void> {
     syncTimeOfDayHud(false);
 
     if (isMatchActive) {
+      if (snapshot.winner !== null && input.getActiveBrushPower() !== null) {
+        setActiveBrushPower(null);
+      }
       if (nowMs - lastControlGroupSyncMs >= 160) {
         lastControlGroupSyncMs = nowMs;
         hud.updateControlGroups(input.getControlGroupSummary());

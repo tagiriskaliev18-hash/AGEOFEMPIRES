@@ -110,7 +110,13 @@ export class FogOfWar {
     this.fogVersion++;
   }
 
-  public update(dt: number, units: UnitEntity[], buildings: BuildingEntity[], force = false): void {
+  public update(
+    dt: number,
+    units: UnitEntity[],
+    buildings: BuildingEntity[],
+    force = false,
+    extraBeacons?: ReadonlyArray<{ team: TeamId; x: number; z: number; radius: number }>,
+  ): void {
     this.accumTime += dt;
     if (!force && this.accumTime < this.updateInterval) {
       return;
@@ -151,6 +157,17 @@ export class FogOfWar {
       if (b.hp <= 0 || b.team > 4) continue;
       const los = BUILDINGS[b.kind]?.los ?? 16;
       this.revealCircle(this.fogByTeam[b.team], b.x, b.z, b.isConstructed ? los : Math.max(8, los * 0.6), 2);
+    }
+
+    if (extraBeacons) {
+      for (let i = 0; i < extraBeacons.length; i++) {
+        const beacon = extraBeacons[i]!;
+        if (beacon.team > 4) continue;
+        const grid = this.fogByTeam[beacon.team];
+        if (grid) {
+          this.revealCircle(grid, beacon.x, beacon.z, beacon.radius, 2);
+        }
+      }
     }
 
     this.fogVersion++;

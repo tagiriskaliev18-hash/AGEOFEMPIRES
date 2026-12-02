@@ -92,6 +92,7 @@ type OnomatopoeiaKind =
   | 'bang'
   | 'bloom'
   | 'gale'
+  | 'sunrise'
   | 'iaido'
   | 'charge'
   | 'clang'
@@ -1663,6 +1664,7 @@ export class VfxSystem {
     bang: 0,
     bloom: 0,
     gale: 0,
+    sunrise: 0,
     iaido: 0,
     charge: 0,
     clang: 0,
@@ -2563,6 +2565,7 @@ export class VfxSystem {
       bang: createOnomatopoeiaTexture('バン!!', '#fff86e', '#ff9f1a', 'rgba(255, 252, 228, 0.98)', '#0d0814'),
       bloom: createOnomatopoeiaTexture('パァァッ✿', '#ff82ba', '#ff2e82', 'rgba(255, 248, 232, 0.98)', '#220a1e'),
       gale: createOnomatopoeiaTexture('ゴォォッ!!', '#4effeb', '#0da89e', 'rgba(232, 255, 248, 0.98)', '#0a1e28'),
+      sunrise: createOnomatopoeiaTexture('日輪!!', '#fffbe6', '#ff9e14', 'rgba(255, 248, 212, 0.99)', '#1c0c04'),
       iaido: createOnomatopoeiaTexture('斬!!', '#fff275', '#ff1212', 'rgba(255, 48, 36, 0.98)', '#0d0814'),
       charge: createOnomatopoeiaTexture('突撃!!', '#ffe680', '#e84214', 'rgba(255, 218, 92, 0.97)', '#0e0b10'),
       clang: createOnomatopoeiaTexture('カキン!!', '#ffffff', '#ffd24a', 'rgba(255, 248, 224, 0.96)', '#0e0b10'),
@@ -3675,6 +3678,55 @@ export class VfxSystem {
     }
   }
 
+  /**
+   * Multi-layered Ōkami Amaterasu Sunrise Celestial Brush effect (pooled, zero allocations).
+   */
+  public spawnBrushSunrise(x: number, y: number, z: number): void {
+    void y;
+    const gy = this.getGroundHeight(x, z);
+
+    // Triple concentric expanding ground calligraphy & solar rings
+    this.spawnEnsoRing(x, gy + 0.16, z, 0xffb838, 1.2, 16.5, 1.45, 2.2);
+    this.spawnRing(x, gy + 0.14, z, 0xff5c33, 0.8, 11.5, 1.1, false);
+    this.spawnRing(x, gy + 0.2, z, 0xfff7cc, 0.5, 6.5, 0.8, false);
+
+    // Radiant central starburst
+    this.spawnStarburst(x, gy + 1.35, z, 0xffc842, 2.2, 9.5, 0.85);
+
+    // Solar flare spark bursts (golden + ivory embers)
+    this.burstSparks(x, gy + 0.85, z, 34, 0xffd152, 8.8, 0.9);
+    this.burstSparks(x, gy + 1.0, z, 22, 0xfff6cf, 7.2, 0.95);
+
+    // Tall vertical golden sun-shaft / rising solar flare embers (zero-alloc pooled particles)
+    for (let i = 0; i < 36; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * 2.4;
+      const isIvory = i % 3 === 0;
+      this.spawnParticle(
+        x + Math.cos(a) * r,
+        gy + 0.35 + Math.random() * 1.4,
+        z + Math.sin(a) * r,
+        Math.cos(a) * 0.45,
+        7.5 + Math.random() * 7.0,
+        Math.sin(a) * 0.45,
+        0.85 + Math.random() * 0.55,
+        0.24 + Math.random() * 0.12,
+        0.02,
+        -1.2,
+        0.9,
+        isIvory ? 0xfff6cf : 0xffd152,
+      );
+    }
+
+    // Floating celebratory sakura petals, sacred Ofuda talismans & origami cranes
+    this.burstSakuraPetals(x, gy + 1.1, z, 48, 9.2, 1.75);
+    this.spawnOfudaBurst(x, gy + 0.85, z, 16, 5.2, 3.0, 3.6, 0xffe699);
+    this.spawnOrigamiCranes(x, gy + 1.6, z, 6, 0xfff4c2);
+
+    // Comic Japanese onomatopoeia stamp (日輪!!)
+    this.trySpawnOnomatopoeia('sunrise', x, gy + 4.2, z, 0.2, 1.55);
+  }
+
   private spawnRequiemPossessBurst(
     x: number,
     y: number,
@@ -4641,6 +4693,7 @@ export class VfxSystem {
         ev.type === 'brush_bloom' ||
         ev.type === 'brush_thunder' ||
         ev.type === 'brush_gale' ||
+        ev.type === 'brush_sunrise' ||
         ev.type === 'amaterasu_blessing' ||
         ev.type === 'building_destroyed';
       if (!visible && !isGlobalBrush) continue;
@@ -5470,6 +5523,10 @@ export class VfxSystem {
           this.burstGaleVortex(x, gy + 0.35, z, 54, 40);
           this.spawnOfudaBurst(x, gy + 0.6, z, 14, 4.2, 3.4, 3.0, 0xd8fff6);
           this.trySpawnOnomatopoeia('gale', x, gy + 3.2, z, 0.2, 1.3);
+          break;
+        }
+        case 'brush_sunrise': {
+          this.spawnBrushSunrise(x, y, z);
           break;
         }
         case 'amaterasu_blessing': {

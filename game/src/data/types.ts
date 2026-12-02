@@ -31,7 +31,7 @@ export interface Resources {
 
 export type VillagerTool = 'axe' | 'pick' | 'hoe' | 'hammer' | 'knife' | 'basket' | 'spear';
 
-export type BrushPowerId = 'bloom' | 'thunder' | 'gale';
+export type BrushPowerId = 'bloom' | 'thunder' | 'gale' | 'sunrise';
 
 export type UnitKind =
   | 'villager'
@@ -667,6 +667,7 @@ export type SimEventType =
   | 'brush_bloom'
   | 'brush_thunder'
   | 'brush_gale'
+  | 'brush_sunrise'
   | 'amaterasu_blessing'
   | 'treasure_claimed'
   | 'yokai_oni_slam'
@@ -714,7 +715,18 @@ export type SimEventType =
   | 'demon_ondeko_spin'
   | 'demon_suuiba_leap'
   | 'demon_suuiba_blood_nova'
-  | 'sacred_site_captured';
+  | 'sacred_site_captured'
+  | 'sacred_victory_started'
+  | 'sacred_victory_broken';
+
+export interface SolarRevealBeacon {
+  id: number;
+  team: TeamId;
+  x: number;
+  z: number;
+  radius: number;
+  remaining: number;
+}
 
 export interface SacredSiteEntity {
   id: number;
@@ -885,6 +897,10 @@ export interface SimSnapshot {
   projectiles: ProjectileEntity[];
   lavaFissures: LavaFissureEntity[];
   solarSuns: SolarSunEntity[];
+  solarReveals?: SolarRevealBeacon[];
+  sacredVictoryTeam?: PlayableTeamId | null;
+  sacredVictoryTimer?: number;
+  victoryReason?: 'conquest' | 'sacred' | null;
   samuraiQuest: SamuraiQuestState;
   edoiaQuest: EdoiaQuestState;
   peasantQuests: PeasantQuestState[];

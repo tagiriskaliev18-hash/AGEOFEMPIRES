@@ -32,6 +32,7 @@ import type {
   SimEvent,
   SimEventType,
   SimSnapshot,
+  SolarRevealBeacon,
   SolarSunEntity,
   TeamId,
   TechId,
@@ -298,6 +299,9 @@ export class GameSimulation implements SimCommandHost {
   private paused = false;
   private gameSpeed = 1.0;
   private winner: TeamId | null = null;
+  private victoryReason: 'conquest' | 'sacred' | null = null;
+  private sacredVictoryTeam: PlayableTeamId | null = null;
+  private sacredVictoryTimer = 0;
   private navDirty = false;
   private navRebuildCooldown = 0;
   private pathsComputedThisTick = 0;
@@ -336,6 +340,7 @@ export class GameSimulation implements SimCommandHost {
   private projectiles: ProjectileEntity[] = [];
   private lavaFissures: LavaFissureEntity[] = [];
   private solarSuns: SolarSunEntity[] = [];
+  private solarReveals: SolarRevealBeacon[] = [];
   private fallenUnits: Array<{ kind: UnitKind; team: TeamId }> = [];
   private events: SimEvent[] = [];
   private covenantAlertedTeams = new Set<TeamId>();
@@ -451,7 +456,7 @@ export class GameSimulation implements SimCommandHost {
       resources: cloneResources(this.config.startingResources),
       spirit: this.mode === 'training' && team === 0 ? maxSpirit : 60,
       maxSpirit,
-      brushCooldowns: { bloom: 0, thunder: 0, gale: 0 },
+      brushCooldowns: { bloom: 0, thunder: 0, gale: 0, sunrise: 0 },
       population: 0,
       popCap: 0,
       maxPopCap: this.config.populationLimit,
@@ -1431,7 +1436,7 @@ export class GameSimulation implements SimCommandHost {
     if (this.mode !== 'training') return;
     const player = this.players[team];
     player.spirit = player.maxSpirit;
-    player.brushCooldowns = { bloom: 0, thunder: 0, gale: 0 };
+    player.brushCooldowns = { bloom: 0, thunder: 0, gale: 0, sunrise: 0 };
   }
 
   public sandboxAdjustKarma(team: TeamId, delta: number): void {
@@ -1674,6 +1679,50 @@ export class GameSimulation implements SimCommandHost {
       return true;
     }
 
+    if (powerId === 'sunrise') {
+      const rSq = power.radius * power.radius;
+      for (const u of this.units) {
+        if (u.hp <= 0 || u.garrisonedInId !== null) continue;
+        const dx = u.x - cx;
+        const dz = u.z - cz;
+        if (dx * dx + dz * dz > rSq) continue;
+
+        if (u.team === team) {
+          u.hp = Math.min(u.maxHp, u.hp + 35);
+          u.solarBuffTimer = Math.max(u.solarBuffTimer ?? 0, 10);
+          u.buffTimer = Math.max(u.buffTimer ?? 0, 10);
+        } else if (this.areTeamsHostile(team, u.team)) {
+          if ((u.stealthTimer ?? 0) > 0) {
+            u.stealthTimer = 0;
+          }
+          if (
+            this.isDemonUnit(u) ||
+            u.kind.startsWith('demon_') ||
+            u.kind === 'shinobi' ||
+            u.kind === 'iga_jonin'
+          ) {
+            this.applyDamageToUnit(u, 45, 'spirit', team, 0.28);
+          }
+        }
+      }
+      this.solarReveals.push({
+        id: this.nextId++,
+        team,
+        x: cx,
+        z: cz,
+        radius: 20,
+        remaining: 14,
+      });
+      this.fog.update(0, this.units, this.buildings, true, this.solarReveals);
+      this.events.push({
+        type: 'brush_sunrise',
+        team,
+        pos: { x: cx, y: cy, z: cz },
+        detail: 'sunrise',
+      });
+      return true;
+    }
+
     // gale (疾風)
     const rSq = power.radius * power.radius;
     for (const u of this.units) {
@@ -1758,6 +1807,10 @@ export class GameSimulation implements SimCommandHost {
       projectiles: this.projectiles,
       lavaFissures: this.lavaFissures,
       solarSuns: this.solarSuns,
+      solarReveals: this.solarReveals,
+      sacredVictoryTeam: this.sacredVictoryTeam,
+      sacredVictoryTimer: this.sacredVictoryTimer,
+      victoryReason: this.victoryReason,
       samuraiQuest: this.samuraiQuest,
       edoiaQuest: this.edoiaQuest,
       peasantQuests: this.peasantQuests,
@@ -4666,6 +4719,13 @@ export class GameSimulation implements SimCommandHost {
     this.updateProjectiles(dt);
     this.updateLavaFissures(dt);
     this.updateSolarSuns(dt);
+    for (let i = this.solarReveals.length - 1; i >= 0; i--) {
+      const b = this.solarReveals[i]!;
+      b.remaining -= dt;
+      if (b.remaining <= 0) {
+        this.solarReveals.splice(i, 1);
+      }
+    }
 
     // 7. Update Falling Trees & Cleanup Destroyed Entities
     this.updateResourcesAndCleanup(dt);
@@ -4677,7 +4737,7 @@ export class GameSimulation implements SimCommandHost {
     this.checkVictoryConditions();
 
     // 9. Update Fog of War (0.25s cadence internally)
-    this.fog.update(dt, this.units, this.buildings);
+    this.fog.update(dt, this.units, this.buildings, false, this.solarReveals);
   }
 
   private rebuildUnitSpatialHash(): void {
@@ -4878,6 +4938,7 @@ export class GameSimulation implements SimCommandHost {
       player.brushCooldowns.bloom = Math.max(0, player.brushCooldowns.bloom - dt);
       player.brushCooldowns.thunder = Math.max(0, player.brushCooldowns.thunder - dt);
       player.brushCooldowns.gale = Math.max(0, player.brushCooldowns.gale - dt);
+      player.brushCooldowns.sunrise = Math.max(0, (player.brushCooldowns.sunrise ?? 0) - dt);
 
       // Kitsune Tier 400 passive: gentle sacred regeneration (+2 HP/s) for all clan units
       if ((player.alignment ?? 0) >= 400) {
@@ -10070,6 +10131,8 @@ export class GameSimulation implements SimCommandHost {
           if (site.progress <= 0) {
             site.capturingTeam = null;
           }
+        } else if (site.ownerTeam !== null && site.progress < 1) {
+          site.progress = Math.min(1, site.progress + dt / 15);
         }
       }
 
@@ -10080,6 +10143,63 @@ export class GameSimulation implements SimCommandHost {
           owner.spirit = Math.min(owner.maxSpirit, owner.spirit + 0.6 * dt);
         }
       }
+    }
+
+    if (this.mode !== 'training' && this.activeTeams.length >= 2 && this.sacredSites.length >= 3) {
+      let dominantTeam: PlayableTeamId | null = null;
+      for (const team of this.activeTeams) {
+        if (this.players[team]?.defeated) continue;
+        let ownedUncontested = 0;
+        for (let i = 0; i < this.sacredSites.length; i++) {
+          const s = this.sacredSites[i]!;
+          if (s.ownerTeam === team && !s.contested && s.progress >= 1 - 1e-6) {
+            ownedUncontested++;
+          }
+        }
+        if (ownedUncontested === this.sacredSites.length) {
+          dominantTeam = team;
+          break;
+        }
+      }
+
+      if (dominantTeam !== null) {
+        if (this.sacredVictoryTeam !== dominantTeam) {
+          if (this.sacredVictoryTeam !== null) {
+            this.events.push({
+              type: 'sacred_victory_broken',
+              team: this.sacredVictoryTeam,
+              pos: { x: this.sacredSites[0]!.x, y: 0, z: this.sacredSites[0]!.z },
+              detail: '',
+            });
+          }
+          this.sacredVictoryTeam = dominantTeam;
+          this.sacredVictoryTimer = 180;
+          this.events.push({
+            type: 'sacred_victory_started',
+            team: dominantTeam,
+            pos: { x: this.sacredSites[0]!.x, y: 0, z: this.sacredSites[0]!.z },
+            detail: '180',
+          });
+        } else if (this.winner === null) {
+          this.sacredVictoryTimer = Math.max(0, this.sacredVictoryTimer - dt);
+          if (this.sacredVictoryTimer <= 0) {
+            this.winner = dominantTeam;
+            this.victoryReason = 'sacred';
+          }
+        }
+      } else if (this.sacredVictoryTeam !== null) {
+        this.events.push({
+          type: 'sacred_victory_broken',
+          team: this.sacredVictoryTeam,
+          pos: { x: this.sacredSites[0]!.x, y: 0, z: this.sacredSites[0]!.z },
+          detail: '',
+        });
+        this.sacredVictoryTeam = null;
+        this.sacredVictoryTimer = 0;
+      }
+    } else {
+      this.sacredVictoryTeam = null;
+      this.sacredVictoryTimer = 0;
     }
   }
 
@@ -11344,8 +11464,10 @@ export class GameSimulation implements SimCommandHost {
     }
     if (aliveTeams.length === 1) {
       this.winner = aliveTeams[0]!;
+      this.victoryReason = 'conquest';
     } else if (aliveTeams.length === 0) {
       this.winner = this.activeTeams[0] ?? 0;
+      this.victoryReason = 'conquest';
     }
   }
 

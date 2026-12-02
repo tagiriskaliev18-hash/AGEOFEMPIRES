@@ -11,6 +11,7 @@ import type {
   BuildingKind,
   CivId,
   FogState,
+  PlayableTeamId,
   PlayerState,
   ResourceNode,
   SimSnapshot,
@@ -4304,6 +4305,7 @@ export class WorldRenderer {
     this.activeBrushTarget = power;
     if (!power) {
       this.brushTargetGroup.visible = false;
+      this.brushTargetGroup.scale.setScalar(1);
       return;
     }
 
@@ -4311,7 +4313,28 @@ export class WorldRenderer {
     const y = this.map ? this.map.sampleHeight(x, z) : 0;
     this.brushTargetGroup.position.set(x, y + 0.14, z);
     this.brushTargetMesh.scale.setScalar(def.radius);
-    this.brushTargetMat.color.set(def.color);
+    switch (power) {
+      case 'bloom':
+        this.brushTargetMat.color.setHex(0xf2799b);
+        this.brushTargetMat.opacity = 0.92;
+        break;
+      case 'thunder':
+        this.brushTargetMat.color.setHex(0xe5b83b);
+        this.brushTargetMat.opacity = 0.92;
+        break;
+      case 'gale':
+        this.brushTargetMat.color.setHex(0x46b5a7);
+        this.brushTargetMat.opacity = 0.92;
+        break;
+      case 'sunrise':
+        this.brushTargetMat.color.setHex(0xffb838);
+        this.brushTargetMat.opacity = 0.98;
+        break;
+      default:
+        this.brushTargetMat.color.set(def.color);
+        this.brushTargetMat.opacity = 0.92;
+        break;
+    }
     this.brushTargetGroup.visible = true;
   }
 
@@ -4460,7 +4483,13 @@ export class WorldRenderer {
     }
 
     if (this.activeBrushTarget !== null && this.brushTargetGroup.visible) {
-      this.brushTargetMesh.rotation.y += clampedDt * 0.9;
+      this.brushTargetMesh.rotation.y += clampedDt * (this.activeBrushTarget === 'sunrise' ? 1.25 : 0.9);
+      if (this.activeBrushTarget === 'sunrise') {
+        const solarPulse = 1.0 + Math.sin(this.elapsedSeconds * 4.5) * 0.025;
+        this.brushTargetGroup.scale.setScalar(solarPulse);
+      } else {
+        this.brushTargetGroup.scale.setScalar(1);
+      }
     }
     if (this.heroSkillPreviewActive && this.heroSkillPreviewGroup.visible) {
       this.skillRangeRingMesh.rotation.y += clampedDt * 0.35;
@@ -4572,6 +4601,7 @@ export class WorldRenderer {
       this.syncSacredSites(
         (snapshot as { sacredSites?: SacredSiteSnapshotItem[] }).sacredSites ?? [],
         fog,
+        snapshot.sacredVictoryTeam ?? null,
       );
       this.syncQuestVisuals(snapshot, fog);
       shadowCount = this.syncAnimals(
@@ -9861,7 +9891,11 @@ export class WorldRenderer {
     };
   }
 
-  private syncSacredSites(sites: SacredSiteSnapshotItem[], fog: FogLike | null): void {
+  private syncSacredSites(
+    sites: SacredSiteSnapshotItem[],
+    fog: FogLike | null,
+    sacredVictoryTeam: PlayableTeamId | null = null,
+  ): void {
     this.seenSacredSiteIds.clear();
 
     for (let i = 0; i < sites.length; i++) {
@@ -9887,10 +9921,13 @@ export class WorldRenderer {
       const capturingHex =
         site.capturingTeam !== null ? (TEAM_COLORS[site.capturingTeam]?.hex ?? ownerHex) : ownerHex;
 
+      const isAscensionBlazing =
+        sacredVictoryTeam !== null && site.ownerTeam === sacredVictoryTeam && !site.contested;
+
       const prog = clamp(site.progress, 0, 1);
-      const bob = Math.sin(this.elapsedSeconds * 2.4 + site.id) * 0.16;
+      const bob = Math.sin(this.elapsedSeconds * (isAscensionBlazing ? 3.8 : 2.4) + site.id) * (isAscensionBlazing ? 0.24 : 0.16);
       vis.orbMesh.position.y = vis.orbBaseY + bob;
-      vis.orbMesh.rotation.y = this.elapsedSeconds * 0.8 + site.id;
+      vis.orbMesh.rotation.y = this.elapsedSeconds * (isAscensionBlazing ? 1.6 : 0.8) + site.id;
       vis.orbHalo.position.y = vis.orbMesh.position.y;
 
       const radiusScale = site.radius > 0 ? site.radius / vis.radius : 1;
@@ -9909,7 +9946,31 @@ export class WorldRenderer {
         vis.progressRing.scale.setScalar(radiusScale * (0.35 + 0.65 * prog) * (0.98 + 0.04 * flash));
         vis.progressRingMat.opacity = isVisible ? 0.52 + 0.36 * flash : 0.18;
         vis.orbMat.emissiveIntensity = isVisible ? 1.4 + 0.85 * flash : 0.55;
+        vis.orbHalo.scale.setScalar(1.0);
         vis.orbHaloMat.opacity = isVisible ? 0.32 + 0.22 * flash : 0.12;
+      } else if (isAscensionBlazing) {
+        const ascendPulse = 0.5 + 0.5 * Math.sin(this.elapsedSeconds * 5.2 + site.id);
+        this.tmpColor.setHex(ownerHex).lerp(ALLY_GOLD_COLOR, 0.5 + 0.32 * ascendPulse);
+        vis.outerRingMat.color.copy(this.tmpColor);
+        vis.progressRingMat.color.copy(this.tmpColor);
+        vis.orbMat.color.setHex(ownerHex);
+        vis.orbMat.emissive.copy(this.tmpColor);
+        vis.orbHaloMat.color.copy(this.tmpColor);
+
+        vis.outerRing.scale.setScalar(radiusScale * (1.0 + 0.045 * ascendPulse));
+        vis.outerRingMat.opacity = isVisible ? 0.84 + 0.15 * ascendPulse : 0.34;
+        vis.progressRing.scale.setScalar(radiusScale * (0.92 + 0.08 * ascendPulse));
+        vis.progressRingMat.opacity = isVisible ? 0.68 + 0.28 * ascendPulse : 0.24;
+        vis.orbMat.emissiveIntensity = isVisible ? 2.65 + 1.15 * ascendPulse : 0.9;
+        vis.orbHalo.scale.setScalar(1.6 + 0.45 * ascendPulse);
+        vis.orbHaloMat.opacity = isVisible ? 0.58 + 0.28 * ascendPulse : 0.22;
+
+        if (vis.toriiMats[0]) {
+          vis.toriiMats[0].emissiveIntensity = isVisible ? 1.05 + 0.45 * ascendPulse : 0.18;
+        }
+        if (vis.toriiMats[1]) {
+          vis.toriiMats[1].emissiveIntensity = isVisible ? 1.3 + 0.55 * ascendPulse : 0.16;
+        }
       } else {
         vis.outerRingMat.color.setHex(ownerHex);
         vis.progressRingMat.color.setHex(capturingHex);
@@ -9928,14 +9989,17 @@ export class WorldRenderer {
           vis.progressRingMat.opacity = isVisible ? 0.22 + 0.12 * pulse : 0.1;
         }
         vis.orbMat.emissiveIntensity = isVisible ? 1.55 + 0.35 * pulse : 0.5;
+        vis.orbHalo.scale.setScalar(1.0);
         vis.orbHaloMat.opacity = isVisible ? 0.3 + 0.12 * pulse : 0.12;
       }
 
-      if (vis.toriiMats[0]) {
-        vis.toriiMats[0].emissiveIntensity = isVisible ? 0.35 : 0.08;
-      }
-      if (vis.toriiMats[1]) {
-        vis.toriiMats[1].emissiveIntensity = isVisible ? 0.28 : 0.06;
+      if (!isAscensionBlazing) {
+        if (vis.toriiMats[0]) {
+          vis.toriiMats[0].emissiveIntensity = isVisible ? 0.35 : 0.08;
+        }
+        if (vis.toriiMats[1]) {
+          vis.toriiMats[1].emissiveIntensity = isVisible ? 0.28 : 0.06;
+        }
       }
     }
 

@@ -1248,7 +1248,7 @@ export class HudController {
       joinNameInput.select();
     }
     this.setMpStatus(
-      `Вас пригласили в комнату ${cleanCode}! Введите имя и нажмите «Подключиться».`,
+      `Вас пригласили в комнату ${cleanCode}! Введите имя и нажмите «Войти в комнату».`,
       'ok'
     );
   }
@@ -6287,6 +6287,51 @@ export class HudController {
       this.callbacks.onMpHostStop?.();
     });
 
+    const copyTextSafe = (text: string): void => {
+      if (!text) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            document.execCommand('copy');
+          } catch {
+            // Ignore
+          }
+          document.body.removeChild(ta);
+        });
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+        } catch {
+          // Ignore
+        }
+        document.body.removeChild(ta);
+      }
+    };
+
+    document.getElementById('btn-mp-copy-code')?.addEventListener('click', () => {
+      this.sound?.playUiClick();
+      const code =
+        this.lastMpLobbyView?.roomCode ||
+        document.getElementById('mp-room-code-big')?.textContent?.trim() ||
+        '';
+      if (code) {
+        copyTextSafe(code);
+        this.setMpStatus(`Код комнаты ${code} скопирован! Отправьте его друзьям.`, 'ok');
+      }
+    });
+
     document.getElementById('btn-mp-copy-addr')?.addEventListener('click', () => {
       this.sound?.playUiClick();
       const inviteOrAddr =
@@ -6294,8 +6339,8 @@ export class HudController {
         this.lastMpLobbyView?.hostAddress ||
         document.getElementById('mp-host-address-val')?.textContent?.trim() ||
         '';
-      if (inviteOrAddr && navigator.clipboard) {
-        void navigator.clipboard.writeText(inviteOrAddr).catch(() => {});
+      if (inviteOrAddr) {
+        copyTextSafe(inviteOrAddr);
         this.setMpStatus(
           this.lastMpLobbyView?.inviteUrl
             ? `Ссылка ${inviteOrAddr} скопирована в буфер обмена!`
@@ -6316,7 +6361,7 @@ export class HudController {
       this.callbacks.onMpChangeConfig?.(pCount, startAge);
     });
 
-    document.getElementById('btn-mp-connect')?.addEventListener('click', () => {
+    const triggerJoinRoom = () => {
       this.sound?.unlock();
       this.sound?.playUiClick();
       const name = (joinNameInput?.value.trim() || 'Самурай').slice(0, 20);
@@ -6324,6 +6369,26 @@ export class HudController {
       const addr = joinAddrInput?.value.trim() || fallbackAddr;
       const roomCode = joinRoomInput?.value.trim() || undefined;
       this.callbacks.onMpJoin?.(name, addr, roomCode);
+    };
+
+    document.getElementById('btn-mp-connect')?.addEventListener('click', triggerJoinRoom);
+
+    joinRoomInput?.addEventListener('input', () => {
+      const v = joinRoomInput.value;
+      if (!/^https?:\/\//i.test(v) && !v.includes('?room=')) {
+        const up = v.toUpperCase();
+        if (up !== v) {
+          const pos = joinRoomInput.selectionStart;
+          joinRoomInput.value = up;
+          if (pos !== null) joinRoomInput.setSelectionRange(pos, pos);
+        }
+      }
+    });
+    joinRoomInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') triggerJoinRoom();
+    });
+    joinNameInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') triggerJoinRoom();
     });
 
     document.getElementById('btn-mp-refresh-rooms')?.addEventListener('click', () => {
@@ -6450,10 +6515,15 @@ export class HudController {
     const btnStartHost = document.getElementById('btn-mp-start-host') as HTMLButtonElement | null;
     const btnStopHost = document.getElementById('btn-mp-stop-host') as HTMLButtonElement | null;
     const addrBox = document.getElementById('mp-host-address-box');
+    const roomCodeCard = document.getElementById('mp-room-code-card');
+    const roomCodeBig = document.getElementById('mp-room-code-big');
     const addrLabel = document.getElementById('mp-host-address-label');
     const roomBadge = document.getElementById('mp-room-code-badge');
     const addrVal = document.getElementById('mp-host-address-val');
     const browserHint = document.getElementById('mp-host-browser-hint');
+    const clientRoomBanner = document.getElementById('mp-client-room-banner');
+    const clientRoomCodeEl = document.getElementById('mp-client-room-code');
+    const lanDetails = document.getElementById('mp-lan-details') as HTMLDetailsElement | null;
     const btnConnect = document.getElementById('btn-mp-connect') as HTMLButtonElement | null;
     const btnDisconnect = document.getElementById('btn-mp-disconnect') as HTMLButtonElement | null;
     const btnLaunch = document.getElementById('btn-mp-launch') as HTMLButtonElement | null;
@@ -6464,42 +6534,54 @@ export class HudController {
     const isCloud = Boolean(view.isCloudMode);
 
     if (portWrap) portWrap.hidden = isCloud;
+    if (lanDetails && isCloud) {
+      lanDetails.open = false;
+    }
     if (btnStartHost) {
       btnStartHost.hidden = isHost;
       btnStartHost.textContent = isCloud
-        ? '▸ Создать комнату и получить ссылку'
-        : '▶ Создать сервер на этом ПК';
+        ? '▸ Создать комнату и получить код'
+        : '▸ Создать комнату (ПК / LAN)';
     }
     if (btnStopHost) {
       btnStopHost.hidden = !isHost;
-      btnStopHost.textContent = isCloud ? '■ Закрыть комнату' : '■ Остановить сервер';
+      btnStopHost.textContent = '■ Закрыть комнату';
     }
-    if (addrBox) addrBox.hidden = !isHost || (!view.inviteUrl && !view.hostAddress);
+    if (addrBox) addrBox.hidden = !isHost || (!view.roomCode && !view.inviteUrl && !view.hostAddress);
+    if (roomCodeCard) {
+      roomCodeCard.hidden = !isHost || !view.roomCode;
+    }
+    if (roomCodeBig && view.roomCode) {
+      roomCodeBig.textContent = view.roomCode;
+    }
     if (addrLabel) {
       addrLabel.textContent = isCloud
-        ? 'Ссылка-приглашение для друзей (Telegram / Discord):'
-        : 'Адрес для подключения друзей (LAN / Radmin / ZeroTier):';
+        ? 'Или отправьте ссылку-приглашение (вход в 1 клик):'
+        : 'Ссылка / адрес для LAN, Radmin или ZeroTier:';
     }
     if (roomBadge) {
-      roomBadge.hidden = !isHost || !view.roomCode;
-      if (view.roomCode) roomBadge.textContent = `Код: ${view.roomCode}`;
+      roomBadge.hidden = true;
     }
     if (addrVal) {
-      const displayVal = isCloud
-        ? (view.inviteUrl || view.hostAddress || '')
-        : (view.inviteUrl || view.hostAddress || '');
+      const displayVal = view.inviteUrl || view.hostAddress || '';
       if (displayVal) addrVal.textContent = displayVal;
     }
     if (browserHint) {
-      if (isCloud && view.inviteUrl) {
-        browserHint.textContent = view.roomCode
-          ? `Друзья могут перейти по этой ссылке или ввести код ${view.roomCode} во вкладке «Подключиться».`
-          : 'Отправьте эту ссылку друзьям для входа в комнату в 1 клик.';
+      if (isCloud && view.roomCode) {
+        browserHint.textContent = `Сообщите друзьям код ${view.roomCode} — они введут его во вкладке «Войти по коду» или перейдут по ссылке.`;
       } else if (view.browserUrl) {
-        browserHint.textContent = `Или откройте в браузере другого ПК: ${view.browserUrl}`;
+        browserHint.textContent = view.roomCode
+          ? `Код комнаты: ${view.roomCode} · Браузер в локальной сети: ${view.browserUrl}`
+          : `Или откройте в браузере другого ПК: ${view.browserUrl}`;
       } else {
         browserHint.textContent = '';
       }
+    }
+    if (clientRoomBanner) {
+      clientRoomBanner.hidden = !isClient || !view.roomCode;
+    }
+    if (clientRoomCodeEl && view.roomCode) {
+      clientRoomCodeEl.textContent = view.roomCode;
     }
 
     if (btnConnect) btnConnect.hidden = isClient;

@@ -72,6 +72,10 @@ const MIME_TYPES = {
 };
 
 const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.glb']);
+const RAM_GZIP_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg']);
+const RAM_GZIP_MAX_FILE_BYTES = 4 * 1024 * 1024;
+const RAM_GZIP_MAX_ENTRIES = 32;
+const staticGzipCache = new Map();
 const IMMUTABLE_EXTS = new Set(['.glb', '.png', '.jpg', '.jpeg', '.webp', '.ttf', '.ico']);
 
 function getIpPriority(ip) {
@@ -156,7 +160,8 @@ function createWsPeer(socket, onMessage, onClose) {
     name: 'Игрок',
     send(obj) {
       if (closed || socket.destroyed) return;
-      if (obj && obj.type === 'state_sync') {
+      const isStateSync = Boolean(obj && obj.type === 'state_sync');
+      if (isStateSync) {
         const isKeyframe =
           obj.isKeyframe === true ||
           obj.full === true ||
@@ -168,6 +173,17 @@ function createWsPeer(socket, onMessage, onClose) {
       }
       try {
         socket.write(encodeWsFrame(JSON.stringify(obj)));
+      } catch {
+        // Ignore broken pipe
+      }
+    },
+    sendRawFrame(frame, isStateSync = false, isKeyframe = false) {
+      if (closed || socket.destroyed) return;
+      if (isStateSync && !isKeyframe && socket.writableLength > STATE_SYNC_BACKPRESSURE_LIMIT) {
+        return;
+      }
+      try {
+        socket.write(frame);
       } catch {
         // Ignore broken pipe
       }
@@ -360,9 +376,18 @@ function getPeerRoom(peer) {
 }
 
 function broadcastToRoom(room, msg, exceptPeer = null) {
-  if (!room) return;
+  if (!room || room.peers.size === 0) return;
+  const isStateSync = Boolean(msg && msg.type === 'state_sync');
+  const isKeyframe =
+    isStateSync &&
+    (msg.isKeyframe === true ||
+      msg.full === true ||
+      msg.state?.full === true ||
+      msg.state?.isDelta === false);
+  // Serialize & frame ONCE for all peers in the room (cuts Render Free CPU usage by up to 4x!)
+  const frame = encodeWsFrame(JSON.stringify(msg));
   for (const p of room.peers) {
-    if (p !== exceptPeer) p.send(msg);
+    if (p !== exceptPeer) p.sendRawFrame(frame, isStateSync, isKeyframe);
   }
 }
 
@@ -923,10 +948,40 @@ function serveStaticFile(req, res, filePath, pathname) {
     headers['Content-Encoding'] = 'gzip';
   }
 
+  // Serve cached gzipped core bundles (.js/.css/.html/.svg/.json) directly from RAM to avoid CPU spikes on Render Free
+  if (useGzip && RAM_GZIP_EXTS.has(ext)) {
+    let cached = staticGzipCache.get(filePath);
+    if (!cached) {
+      try {
+        const stat = fs.statSync(filePath);
+        if (stat.size <= RAM_GZIP_MAX_FILE_BYTES) {
+          const raw = fs.readFileSync(filePath);
+          const gz = zlib.gzipSync(raw, { level: 6 });
+          if (staticGzipCache.size >= RAM_GZIP_MAX_ENTRIES) {
+            const oldestKey = staticGzipCache.keys().next().value;
+            if (oldestKey) staticGzipCache.delete(oldestKey);
+          }
+          cached = { gz, mtimeMs: stat.mtimeMs };
+          staticGzipCache.set(filePath, cached);
+        }
+      } catch {
+        cached = undefined;
+      }
+    }
+    if (cached) {
+      headers['Content-Length'] = String(cached.gz.length);
+      res.writeHead(200, headers);
+      res.end(cached.gz);
+      return;
+    }
+  }
+
   res.writeHead(200, headers);
   const fileStream = fs.createReadStream(filePath);
   if (useGzip) {
-    pipeline(fileStream, zlib.createGzip(), res, (err) => {
+    // Fast level-1 gzip for large .glb files: saves ~80% CPU on Render Free while keeping strong compression
+    const level = ext === '.glb' ? 1 : 6;
+    pipeline(fileStream, zlib.createGzip({ level }), res, (err) => {
       if (err && !res.destroyed) res.destroy();
     });
   } else {

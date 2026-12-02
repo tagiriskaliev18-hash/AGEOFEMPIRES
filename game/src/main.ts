@@ -515,9 +515,134 @@ async function bootstrap(): Promise<void> {
   const executeCommandForTeam = (team: PlayableTeamId, cmd: NetCommand): boolean =>
     executeCommandWithReason(team, cmd).ok;
 
+  const applyOptimisticRemoteOrderVisuals = (cmd: NetCommand): void => {
+    if (!remoteSnapshot) return;
+    let unitIds: number[] | null = null;
+    let targetX: number | null = null;
+    let targetZ: number | null = null;
+    let slots: Array<{ x: number; z: number }> | null = null;
+
+    switch (cmd.type) {
+      case 'move':
+      case 'patrol':
+      case 'build':
+        unitIds = cmd.unitIds;
+        targetX = cmd.x;
+        targetZ = cmd.z;
+        break;
+      case 'move_slots':
+        unitIds = cmd.unitIds;
+        slots = cmd.slots;
+        break;
+      case 'build_wall_line':
+        if (cmd.segments.length > 0) {
+          unitIds = cmd.unitIds;
+          targetX = cmd.segments[0]!.x;
+          targetZ = cmd.segments[0]!.z;
+        }
+        break;
+      case 'attack_unit': {
+        const t = remoteSnapshot.units.find((u) => u.id === cmd.targetId);
+        if (t) {
+          unitIds = cmd.unitIds;
+          targetX = t.x;
+          targetZ = t.z;
+        }
+        break;
+      }
+      case 'attack_building': {
+        const b = remoteSnapshot.buildings.find((item) => item.id === cmd.targetId);
+        if (b) {
+          unitIds = cmd.unitIds;
+          targetX = b.x;
+          targetZ = b.z;
+        }
+        break;
+      }
+      case 'repair':
+      case 'garrison': {
+        const b = remoteSnapshot.buildings.find((item) => item.id === cmd.buildingId);
+        if (b) {
+          unitIds = cmd.unitIds;
+          targetX = b.x;
+          targetZ = b.z;
+        }
+        break;
+      }
+      case 'gather': {
+        const r = remoteSnapshot.resources.find((item) => item.id === cmd.resourceId);
+        if (r) {
+          unitIds = cmd.unitIds;
+          targetX = r.x;
+          targetZ = r.z;
+        }
+        break;
+      }
+      case 'gather_farm':
+      case 'work_farm': {
+        const b = remoteSnapshot.buildings.find((item) => item.id === cmd.farmId);
+        if (b) {
+          unitIds = cmd.unitIds;
+          targetX = b.x;
+          targetZ = b.z;
+        }
+        break;
+      }
+      case 'hunt_animal': {
+        const a = remoteSnapshot.animals.find((item) => item.id === cmd.animalId);
+        if (a) {
+          unitIds = cmd.unitIds;
+          targetX = a.x;
+          targetZ = a.z;
+        }
+        break;
+      }
+      case 'stop': {
+        const idSet = new Set(cmd.unitIds);
+        for (let i = 0; i < remoteSnapshot.units.length; i++) {
+          const u = remoteSnapshot.units[i]!;
+          if (u.team === localTeam && idSet.has(u.id)) {
+            u.vx = 0;
+            u.vz = 0;
+            u.animState = 'Idle';
+          }
+        }
+        return;
+      }
+      default:
+        return;
+    }
+
+    if (!unitIds || unitIds.length === 0) return;
+    const idIndex = new Map<number, number>();
+    for (let i = 0; i < unitIds.length; i++) {
+      idIndex.set(unitIds[i]!, i);
+    }
+
+    for (let i = 0; i < remoteSnapshot.units.length; i++) {
+      const u = remoteSnapshot.units[i]!;
+      if (u.team !== localTeam) continue;
+      const idx = idIndex.get(u.id);
+      if (idx === undefined) continue;
+      const tx = slots ? (slots[Math.min(idx, slots.length - 1)]?.x ?? null) : targetX;
+      const tz = slots ? (slots[Math.min(idx, slots.length - 1)]?.z ?? null) : targetZ;
+      if (tx === null || tz === null) continue;
+      const dx = tx - u.x;
+      const dz = tz - u.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.35) {
+        u.rotation = Math.atan2(dx, dz);
+        if (u.animState === 'Idle') {
+          u.animState = 'Walk';
+        }
+      }
+    }
+  };
+
   const dispatchLocalCommand = (cmd: NetCommand): boolean => {
     if (isRemoteClient()) {
       mp.sendCommand(cmd);
+      applyOptimisticRemoteOrderVisuals(cmd);
       return true;
     }
     return executeCommandForTeam(localTeam, cmd);
@@ -706,6 +831,13 @@ async function bootstrap(): Promise<void> {
       const res = executeCommandWithReason(team, cmd);
       if (!res.ok && res.reason) {
         mp.sendCommandFeedback(team, false, res.reason);
+      } else if (res.ok && isMatchActive) {
+        const events = sim.drainEvents();
+        if (events.length > 0) {
+          mp.queueHostEvents(events);
+          handleSimEvents(events);
+        }
+        mp.flushImmediateDelta(sim.getSnapshot());
       }
     },
     onCommandFeedback: (msg) => {
@@ -1573,7 +1705,70 @@ async function bootstrap(): Promise<void> {
       hud.markDirty();
     },
     canPlaceBuilding: (kind, x, z) => {
-      if (isRemoteClient()) return true;
+      if (isRemoteClient()) {
+        const snap = remoteSnapshot;
+        if (!snap) return false;
+        const player = snap.players[localTeam];
+        const stats = BUILDINGS[kind];
+        if (!player || !stats) return false;
+        if (player.age < stats.ageReq) return false;
+        if (kind === 'shrine') {
+          const hasDemon = snap.buildings.some(
+            (b) => b.team === localTeam && b.kind === 'demon_barracks' && b.hp > 0
+          );
+          if (hasDemon) return false;
+        }
+        const reqOni = stats.requiredOniKarma ?? 0;
+        if (reqOni > 0 && Math.max(0, -(player.alignment ?? 0)) < reqOni) return false;
+
+        const map = sim.getMap();
+        const mapHalf = map.worldSize * 0.5;
+        const margin = stats.footprintRadius + 2.5;
+        if (Math.abs(x) > mapHalf - margin || Math.abs(z) > mapHalf - margin) return false;
+
+        const checkRadius = stats.footprintRadius * 0.8;
+        const offsets = [
+          [0, 0],
+          [checkRadius, 0],
+          [-checkRadius, 0],
+          [0, checkRadius],
+          [0, -checkRadius],
+        ] as const;
+        for (let i = 0; i < offsets.length; i++) {
+          const sx = x + offsets[i]![0];
+          const sz = z + offsets[i]![1];
+          if (map.isWater(sx, sz) || map.sampleHeight(sx, sz) < 0.15) return false;
+          if (map.sampleNormal(sx, sz).y < 0.8) return false;
+        }
+
+        const newIsWallOrGate = kind === 'wall' || kind === 'gate';
+        for (let i = 0; i < snap.buildings.length; i++) {
+          const b = snap.buildings[i]!;
+          if (b.hp <= 0) continue;
+          const existingIsWallOrGate = b.kind === 'wall' || b.kind === 'gate';
+          const wallToWall = kind === 'wall' && b.kind === 'wall';
+          const gateToGate = kind === 'gate' && b.kind === 'gate';
+          const wallGatePair = newIsWallOrGate && existingIsWallOrGate && !wallToWall && !gateToGate;
+          const wallToDefense = newIsWallOrGate && (b.kind === 'watch_tower' || b.kind === 'castle');
+          const minSep = wallToWall
+            ? 1.88
+            : gateToGate
+              ? 3.65
+              : wallGatePair
+                ? 3.15
+                : wallToDefense
+                  ? stats.footprintRadius + b.radius - 0.55
+                  : stats.footprintRadius + b.radius + 0.6;
+          if (Math.hypot(x - b.x, z - b.z) < minSep) return false;
+        }
+
+        for (let i = 0; i < snap.resources.length; i++) {
+          const r = snap.resources[i]!;
+          if (r.depleted || r.amount <= 0) continue;
+          if (Math.hypot(x - r.x, z - r.z) < stats.footprintRadius + r.radius + 0.3) return false;
+        }
+        return true;
+      }
       const ignoreAge = sandboxBuildKind !== null && sim.getMode() === 'training';
       return sim.canPlaceBuilding(localTeam, kind, x, z, ignoreAge).valid;
     },

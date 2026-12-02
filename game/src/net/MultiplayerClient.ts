@@ -163,6 +163,24 @@ function parseJoinInput(
     trimmed = isCloudMode && typeof window !== 'undefined' ? window.location.origin : '127.0.0.1:7777';
   }
 
+  let explicitClean = (explicitRoomCode ?? '').trim();
+  // Support pasting an entire invite URL directly into the Room Code input box
+  if (/^https?:\/\//i.test(explicitClean) || explicitClean.includes('?room=')) {
+    try {
+      const parsed = new URL(
+        /^https?:\/\//i.test(explicitClean) ? explicitClean : `https://${explicitClean}`
+      );
+      const fromParam = parsed.searchParams.get('room')?.trim() ?? '';
+      if (parsed.origin && parsed.origin !== 'null') {
+        trimmed = parsed.origin;
+      }
+      explicitClean = fromParam;
+    } catch {
+      const m = explicitClean.match(/[?&]room=([A-Za-z0-9_-]+)/i);
+      if (m?.[1]) explicitClean = m[1];
+    }
+  }
+
   let urlRoomParam = '';
   let cleanAddress = trimmed;
   const qIdx = trimmed.indexOf('?');
@@ -180,7 +198,7 @@ function parseJoinInput(
     cleanAddress = isCloudMode && typeof window !== 'undefined' ? window.location.origin : '127.0.0.1:7777';
   }
 
-  const roomCode = (explicitRoomCode ?? '').trim() || urlRoomParam || '';
+  const roomCode = (explicitClean || urlRoomParam || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '');
   return { cleanAddress, roomCode };
 }
 
@@ -207,7 +225,7 @@ function normalizeWsUrl(rawAddress: string): string {
 }
 
 const DEFAULT_LOBBY_CIVS: CivId[] = ['oda', 'takeda', 'tokugawa', 'iga', 'uesugi'];
-const SYNC_TIERS_MS = [85, 105, 130, 165] as const;
+const SYNC_TIERS_MS = [50, 70, 95, 130] as const;
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000] as const;
 
 const FNV1A_OFFSET = 0x811c9dc5;
@@ -344,8 +362,8 @@ export class MultiplayerSession {
   private prevRttSampleMs = 0;
   private jitterMs = 0;
   private clientRtts = new Map<number, number>();
-  private currentSyncIntervalMs = 85;
-  private lastSyncIntervalMs = 85;
+  private currentSyncIntervalMs = 50;
+  private lastSyncIntervalMs = 50;
   private consecutiveDownshiftSamples = 0;
   private consecutiveUpshiftSamples = 0;
   private consecutiveHighBufferSamples = 0;
@@ -587,8 +605,8 @@ export class MultiplayerSession {
     this.prevRttSampleMs = 0;
     this.jitterMs = 0;
     this.clientRtts.clear();
-    this.currentSyncIntervalMs = 85;
-    this.lastSyncIntervalMs = 85;
+    this.currentSyncIntervalMs = 50;
+    this.lastSyncIntervalMs = 50;
     this.consecutiveDownshiftSamples = 0;
     this.consecutiveUpshiftSamples = 0;
     this.consecutiveHighBufferSamples = 0;
@@ -785,14 +803,14 @@ export class MultiplayerSession {
   private updateAdaptiveSyncInterval(worstRtt: number): void {
     const effectiveRtt = worstRtt + Math.round(this.jitterMs * 0.5);
     let targetInterval: (typeof SYNC_TIERS_MS)[number];
-    if (effectiveRtt <= 60) {
-      targetInterval = 85;
-    } else if (effectiveRtt <= 130) {
-      targetInterval = 105;
-    } else if (effectiveRtt <= 220) {
-      targetInterval = 130;
+    if (effectiveRtt <= 65) {
+      targetInterval = 50;
+    } else if (effectiveRtt <= 140) {
+      targetInterval = 70;
+    } else if (effectiveRtt <= 230) {
+      targetInterval = 95;
     } else {
-      targetInterval = 165;
+      targetInterval = 130;
     }
 
     if (targetInterval > this.currentSyncIntervalMs) {
@@ -819,6 +837,19 @@ export class MultiplayerSession {
       this.consecutiveDownshiftSamples = 0;
       this.consecutiveUpshiftSamples = 0;
     }
+  }
+
+  /**
+   * Immediately flushes a compact delta right after executing a remote client command,
+   * eliminating up to 130ms of artificial waiting before friends see their order respond!
+   */
+  public flushImmediateDelta(snapshot: SimSnapshot): void {
+    if (this.role !== 'host' || this.ws?.readyState !== WebSocket.OPEN) return;
+    if (this.ws.bufferedAmount > 40_000) return;
+    const now = performance.now();
+    if (now - this.lastSyncSentMs < 20) return;
+    this.lastSyncSentMs = 0; // bypass cadence guard without forcing a heavy keyframe
+    this.maybeBroadcastState(snapshot, false);
   }
 
   public maybeBroadcastState(snapshot: SimSnapshot, force = false): void {
@@ -1057,8 +1088,8 @@ export class MultiplayerSession {
       this.prevRttSampleMs = 0;
       this.jitterMs = 0;
       this.clientRtts.clear();
-      this.currentSyncIntervalMs = 85;
-      this.lastSyncIntervalMs = 85;
+      this.currentSyncIntervalMs = 50;
+      this.lastSyncIntervalMs = 50;
       this.consecutiveDownshiftSamples = 0;
       this.consecutiveUpshiftSamples = 0;
       this.consecutiveHighBufferSamples = 0;
@@ -1303,8 +1334,8 @@ export class MultiplayerSession {
       this.prevRttSampleMs = 0;
       this.jitterMs = 0;
       this.clientRtts.clear();
-      this.currentSyncIntervalMs = 85;
-      this.lastSyncIntervalMs = 85;
+      this.currentSyncIntervalMs = 50;
+      this.lastSyncIntervalMs = 50;
       this.consecutiveDownshiftSamples = 0;
       this.consecutiveUpshiftSamples = 0;
       this.consecutiveHighBufferSamples = 0;

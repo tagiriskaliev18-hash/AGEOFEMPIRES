@@ -932,14 +932,14 @@
           <div class="hanko-stamp-sm">対</div>
           <div class="setup-header-text">
             <h1 class="setup-title">МУЛЬТИПЛЕЕР · 対戦</h1>
-            <p class="setup-subtitle">Создайте сервер на своём ПК или подключитесь по IP к хосту (2–5 игроков)</p>
+            <p class="setup-subtitle">Создайте комнату с кодом или войдите в комнату друга по коду (2–5 игроков)</p>
           </div>
           <div class="hanko-stamp-sm">戦</div>
         </header>
 
         <div class="mp-tabs" role="tablist">
-          <button id="mp-tab-host" class="mp-tab-btn is-active" type="button">Создать сервер (Хост)</button>
-          <button id="mp-tab-join" class="mp-tab-btn" type="button">Подключиться к хосту</button>
+          <button id="mp-tab-host" class="mp-tab-btn is-active" type="button">Создать комнату</button>
+          <button id="mp-tab-join" class="mp-tab-btn" type="button">Войти по коду</button>
         </div>
 
         <div class="mp-body">
@@ -948,11 +948,11 @@
             <div id="mp-host-pane" class="mp-pane">
               <div class="form-grid">
                 <label class="form-field">
-                  <span>Имя хоста</span>
+                  <span>Ваше имя (Хост)</span>
                   <input id="mp-host-name" type="text" value="Сёгун-Хост" maxlength="20" />
                 </label>
                 <label id="mp-host-port-wrap" class="form-field">
-                  <span>Порт сервера</span>
+                  <span>Порт (LAN)</span>
                   <input id="mp-host-port" type="number" value="7777" min="1024" max="65535" />
                 </label>
                 <label class="form-field">
@@ -975,12 +975,19 @@
                 </label>
               </div>
               <div class="mp-host-btns">
-                <button id="btn-mp-start-host" class="gold-cta-btn" type="button">▶ Создать сервер на этом ПК</button>
-                <button id="btn-mp-stop-host" class="menu-secondary-btn" type="button" hidden>■ Остановить сервер</button>
+                <button id="btn-mp-start-host" class="gold-cta-btn" type="button">▸ Создать комнату и получить код</button>
+                <button id="btn-mp-stop-host" class="menu-secondary-btn" type="button" hidden>■ Закрыть комнату</button>
               </div>
               <div id="mp-host-address-box" class="mp-address-box" hidden>
+                <div id="mp-room-code-card" class="mp-room-code-card" hidden>
+                  <div class="mp-room-code-label">КОД ВАШЕЙ КОМНАТЫ · 部屋コード</div>
+                  <div class="mp-room-code-main">
+                    <span id="mp-room-code-big" class="mp-room-code-big">ODA42</span>
+                    <button id="btn-mp-copy-code" class="gold-cta-btn mp-copy-code-btn" type="button">Копировать код</button>
+                  </div>
+                </div>
                 <div class="mp-address-head">
-                  <div id="mp-host-address-label" class="mp-address-label">Адрес для подключения друзей (LAN / Radmin / ZeroTier):</div>
+                  <div id="mp-host-address-label" class="mp-address-label">Или отправьте ссылку-приглашение (вход в 1 клик):</div>
                   <span id="mp-room-code-badge" class="mp-room-code-badge" hidden></span>
                 </div>
                 <div class="mp-address-row">
@@ -992,24 +999,31 @@
             </div>
 
             <div id="mp-join-pane" class="mp-pane" hidden>
-              <div class="form-grid">
+              <div class="mp-code-entry-box">
+                <label class="form-field mp-code-input-field">
+                  <span>Код комнаты</span>
+                  <input id="mp-join-room" type="text" placeholder="Например: ODA42" maxlength="96" autocomplete="off" spellcheck="false" />
+                </label>
                 <label class="form-field">
                   <span>Ваше имя</span>
                   <input id="mp-join-name" type="text" value="Самурай" maxlength="20" />
                 </label>
-                <label class="form-field">
-                  <span>Адрес хоста (IP:Порт)</span>
-                  <input id="mp-join-addr" type="text" value="127.0.0.1:7777" placeholder="192.168.1.10:7777" />
-                </label>
-                <label class="form-field mp-join-room-field">
-                  <span>Код комнаты</span>
-                  <input id="mp-join-room" type="text" placeholder="Код (например ODA42) — необязательно" maxlength="16" />
-                </label>
+              </div>
+              <div id="mp-client-room-banner" class="mp-client-room-banner" hidden>
+                <span>Вы подключены к комнате:</span>
+                <strong id="mp-client-room-code">ODA42</strong>
               </div>
               <div class="mp-host-btns">
-                <button id="btn-mp-connect" class="gold-cta-btn" type="button">Подключиться к хосту</button>
-                <button id="btn-mp-disconnect" class="menu-secondary-btn" type="button" hidden>✕ Отключиться</button>
+                <button id="btn-mp-connect" class="gold-cta-btn" type="button">▸ Войти в комнату</button>
+                <button id="btn-mp-disconnect" class="menu-secondary-btn" type="button" hidden>✕ Выйти из комнаты</button>
               </div>
+              <details id="mp-lan-details" class="mp-lan-details">
+                <summary>Другой сервер / Локальная сеть (LAN / Radmin IP)</summary>
+                <label class="form-field mp-lan-addr-field">
+                  <span>Адрес сервера (IP:Порт)</span>
+                  <input id="mp-join-addr" type="text" value="127.0.0.1:7777" placeholder="192.168.1.10:7777" />
+                </label>
+              </details>
               <div id="mp-open-rooms-wrap" class="mp-open-rooms-wrap">
                 <div class="mp-open-rooms-head">
                   <span class="mp-open-rooms-title">Открытые комнаты онлайн</span>
@@ -1021,7 +1035,7 @@
               </div>
             </div>
 
-            <div id="mp-status-bar" class="mp-status-bar">Сервер не запущен. Создайте сервер или введите IP хоста.</div>
+            <div id="mp-status-bar" class="mp-status-bar">Создайте комнату, чтобы получить код, или введите код комнаты друга.</div>
 
             <!-- Lobby Chat -->
             <div class="mp-chat-box">

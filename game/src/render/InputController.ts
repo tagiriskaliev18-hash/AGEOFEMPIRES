@@ -191,6 +191,8 @@ export class InputController {
     stone: 0,
   };
   private lastHoverCheckTime = 0;
+  private lastInteractivePreviewMs = 0;
+  private readonly formationIdScratch = new Set<number>();
 
   private readonly onMouseDownBound: (e: MouseEvent) => void;
   private readonly onMouseMoveBound: (e: MouseEvent) => void;
@@ -1014,7 +1016,11 @@ export class InputController {
     }
 
     if (this.armedHeroSkill !== null) {
-      this.updateHeroSkillPreviewAtCursor();
+      const now = performance.now();
+      if (now - this.lastInteractivePreviewMs >= 16) {
+        this.lastInteractivePreviewMs = now;
+        this.updateHeroSkillPreviewAtCursor();
+      }
       const spec = getHeroSkillProjectionSpec(this.armedHeroSkill.heroKind, this.armedHeroSkill.slot);
       this.setCursorClass(spec.shape === 'unit' || spec.shape === 'line' ? 'cursor-attack' : 'cursor-brush');
       this.world.setHoveredTarget(null);
@@ -1022,7 +1028,11 @@ export class InputController {
     }
 
     if (this.brushPower !== null) {
-      this.updateBrushTargetAtCursor();
+      const now = performance.now();
+      if (now - this.lastInteractivePreviewMs >= 16) {
+        this.lastInteractivePreviewMs = now;
+        this.updateBrushTargetAtCursor();
+      }
       this.setCursorClass('cursor-brush');
       this.world.setHoveredTarget(null);
       this.sink.onHoverTargetChanged?.(null);
@@ -1030,14 +1040,18 @@ export class InputController {
     }
 
     if (this.buildKind !== null) {
-      if (this.isDraggingWall && this.wallDragStart) {
-        const ndc = this.toNdc(e.clientX, e.clientY);
-        const wp = this.world.screenToWorld(ndc.x, ndc.y);
-        if (wp) {
-          this.updateWallDragPreview(wp.x, wp.z);
+      const now = performance.now();
+      if (now - this.lastInteractivePreviewMs >= 16) {
+        this.lastInteractivePreviewMs = now;
+        if (this.isDraggingWall && this.wallDragStart) {
+          const ndc = this.toNdc(e.clientX, e.clientY);
+          const wp = this.world.screenToWorld(ndc.x, ndc.y);
+          if (wp) {
+            this.updateWallDragPreview(wp.x, wp.z);
+          }
+        } else {
+          this.updateBuildGhostAtCursor();
         }
-      } else {
-        this.updateBuildGhostAtCursor();
       }
       this.setCursorClass('cursor-build');
       this.world.setHoveredTarget(null);
@@ -1054,6 +1068,11 @@ export class InputController {
         this.sink.onHoverTargetChanged?.(null);
       }
       if (this.isDraggingFormation) {
+        const now = performance.now();
+        if (now - this.lastInteractivePreviewMs < 16) {
+          return;
+        }
+        this.lastInteractivePreviewMs = now;
         const ndc = this.toNdc(e.clientX, e.clientY);
         const wp = this.world.screenToWorld(ndc.x, ndc.y);
         if (wp) {
@@ -1068,12 +1087,17 @@ export class InputController {
         }
         const playerUnitIds = this.getSelectedPlayerUnitIds();
         if (playerUnitIds.length >= 2 && this.formationDragPoints.length > 0 && this.snapshot) {
+          this.formationIdScratch.clear();
+          for (let i = 0; i < playerUnitIds.length; i++) {
+            this.formationIdScratch.add(playerUnitIds[i]!);
+          }
           let sumX = 0;
           let sumZ = 0;
           let count = 0;
-          for (let i = 0; i < playerUnitIds.length; i++) {
-            const u = this.snapshot.units.find((item) => item.id === playerUnitIds[i]);
-            if (u) {
+          const allUnits = this.snapshot.units;
+          for (let i = 0; i < allUnits.length; i++) {
+            const u = allUnits[i]!;
+            if (this.formationIdScratch.has(u.id)) {
               sumX += u.x;
               sumZ += u.z;
               count++;

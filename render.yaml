@@ -2,6 +2,7 @@ services:
   - type: web
     name: okami-age-of-shoguns
     runtime: node
+    region: frankfurt
     plan: free
     branch: main
     buildCommand: cd game && npm ci && npm run build

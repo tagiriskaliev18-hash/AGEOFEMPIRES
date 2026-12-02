@@ -1247,7 +1247,8 @@ export class WorldRenderer {
   private readonly wallGhostGroup = new THREE.Group();
   private readonly wallGhostPool: Array<{
     group: THREE.Group;
-    mats: THREE.MeshStandardMaterial[];
+    meshes: THREE.Mesh[];
+    lastValid: boolean | null;
   }> = [];
 
   private readonly unitVisuals = new Map<number, UnitVisual>();
@@ -1551,9 +1552,41 @@ export class WorldRenderer {
   private readonly cranes: ValleyCrane[] = [];
   private readonly craneDisposables: Array<{ dispose: () => void }> = [];
 
+  // Shared pre-allocated ghost materials (prevents per-building WebGL shader compile freezes)
+  private readonly sharedGhostMatOk = new THREE.MeshLambertMaterial({
+    color: 0x38d968,
+    emissive: 0x1e7a38,
+    emissiveIntensity: 0.45,
+    transparent: true,
+    opacity: 0.56,
+    depthWrite: false,
+  });
+  private readonly sharedGhostMatBad = new THREE.MeshLambertMaterial({
+    color: 0xe5484d,
+    emissive: 0x821e22,
+    emissiveIntensity: 0.48,
+    transparent: true,
+    opacity: 0.58,
+    depthWrite: false,
+  });
+  private readonly sharedGhostRingMatOk = new THREE.MeshBasicMaterial({
+    color: 0x38d968,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  private readonly sharedGhostRingMatBad = new THREE.MeshBasicMaterial({
+    color: 0xe5484d,
+    transparent: true,
+    opacity: 0.88,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
   private ghostCache = new Map<
     string,
-    { root: THREE.Object3D; ring: THREE.Mesh; mats: THREE.MeshStandardMaterial[] }
+    { root: THREE.Object3D; ring: THREE.Mesh; meshes: THREE.Mesh[]; lastValid: boolean | null }
   >();
   private activeGhostKey: string | null = null;
 
@@ -8335,7 +8368,7 @@ export class WorldRenderer {
       if (!entry) {
         const root = this.instantiateBuildingModel(civ, kind, null);
         this.fitBuildingModelToFootprint(root, kind);
-        const mats: THREE.MeshStandardMaterial[] = [];
+        const meshes: THREE.Mesh[] = [];
 
         root.traverse((obj) => {
           const m = obj as THREE.Mesh;
@@ -8346,34 +8379,21 @@ export class WorldRenderer {
           }
           m.castShadow = false;
           m.receiveShadow = false;
-          const ghostMat = new THREE.MeshStandardMaterial({
-            color: 0x38d968,
-            emissive: 0x1e7a38,
-            emissiveIntensity: 0.45,
-            transparent: true,
-            opacity: 0.56,
-            depthWrite: false,
-            roughness: 0.7,
-          });
-          m.material = ghostMat;
-          mats.push(ghostMat);
+          m.material = valid ? this.sharedGhostMatOk : this.sharedGhostMatBad;
+          meshes.push(m);
         });
 
         const r = BUILDINGS[kind].footprintRadius;
         const ringGeo = new THREE.RingGeometry(r * 0.94, r * 1.08, 40);
         ringGeo.rotateX(-Math.PI / 2);
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: 0x38d968,
-          transparent: true,
-          opacity: 0.85,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        });
-        const ring = new THREE.Mesh(ringGeo, ringMat);
+        const ring = new THREE.Mesh(
+          ringGeo,
+          valid ? this.sharedGhostRingMatOk : this.sharedGhostRingMatBad,
+        );
         ring.position.y = 0.08;
         ring.castShadow = false;
 
-        entry = { root, ring, mats };
+        entry = { root, ring, meshes, lastValid: valid };
         this.ghostCache.set(key, entry);
       }
 
@@ -8382,14 +8402,13 @@ export class WorldRenderer {
     }
 
     const active = this.ghostCache.get(key);
-    if (active) {
-      const col = valid ? 0x38d968 : 0xe5484d;
-      const em = valid ? 0x1e7a38 : 0x821e22;
-      for (const mat of active.mats) {
-        mat.color.setHex(col);
-        mat.emissive.setHex(em);
+    if (active && active.lastValid !== valid) {
+      const mat = valid ? this.sharedGhostMatOk : this.sharedGhostMatBad;
+      for (let i = 0; i < active.meshes.length; i++) {
+        active.meshes[i]!.material = mat;
       }
-      (active.ring.material as THREE.MeshBasicMaterial).color.setHex(col);
+      active.ring.material = valid ? this.sharedGhostRingMatOk : this.sharedGhostRingMatBad;
+      active.lastValid = valid;
     }
 
     const y = this.map ? this.map.sampleHeight(x, z) : 0;
@@ -8414,7 +8433,7 @@ export class WorldRenderer {
     while (this.wallGhostPool.length < segments.length) {
       const root = this.instantiateBuildingModel(civ, 'wall', null);
       this.fitBuildingModelToFootprint(root, 'wall');
-      const mats: THREE.MeshStandardMaterial[] = [];
+      const meshes: THREE.Mesh[] = [];
       root.traverse((obj) => {
         const m = obj as THREE.Mesh;
         if (!m.isMesh) return;
@@ -8424,22 +8443,13 @@ export class WorldRenderer {
         }
         m.castShadow = false;
         m.receiveShadow = false;
-        const gm = new THREE.MeshStandardMaterial({
-          color: 0x38d968,
-          emissive: 0x1e7a38,
-          emissiveIntensity: 0.45,
-          transparent: true,
-          opacity: 0.58,
-          depthWrite: false,
-          roughness: 0.7,
-        });
-        m.material = gm;
-        mats.push(gm);
+        m.material = this.sharedGhostMatOk;
+        meshes.push(m);
       });
       const holder = new THREE.Group();
       holder.add(root);
       this.wallGhostGroup.add(holder);
-      this.wallGhostPool.push({ group: holder, mats });
+      this.wallGhostPool.push({ group: holder, meshes, lastValid: true });
     }
 
     for (let i = 0; i < this.wallGhostPool.length; i++) {
@@ -8453,11 +8463,12 @@ export class WorldRenderer {
       slot.group.position.set(seg.x, y, seg.z);
       slot.group.rotation.y = seg.rotation;
       slot.group.visible = true;
-      const col = seg.valid ? 0x38d968 : 0xe5484d;
-      const em = seg.valid ? 0x1e7a38 : 0x821e22;
-      for (const mat of slot.mats) {
-        mat.color.setHex(col);
-        mat.emissive.setHex(em);
+      if (slot.lastValid !== seg.valid) {
+        const mat = seg.valid ? this.sharedGhostMatOk : this.sharedGhostMatBad;
+        for (let j = 0; j < slot.meshes.length; j++) {
+          slot.meshes[j]!.material = mat;
+        }
+        slot.lastValid = seg.valid;
       }
     }
   }
@@ -9227,11 +9238,13 @@ export class WorldRenderer {
     this.craneDisposables.length = 0;
 
     for (const entry of this.ghostCache.values()) {
-      for (const mat of entry.mats) mat.dispose();
       entry.ring.geometry.dispose();
-      (entry.ring.material as THREE.Material).dispose();
     }
     this.ghostCache.clear();
+    this.sharedGhostMatOk.dispose();
+    this.sharedGhostMatBad.dispose();
+    this.sharedGhostRingMatOk.dispose();
+    this.sharedGhostRingMatBad.dispose();
     for (const t of this.questGlyphTextures.values()) t.dispose();
     this.questGlyphTextures.clear();
     this.japaneseBuildings.dispose();

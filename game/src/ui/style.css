@@ -5959,13 +5959,35 @@ body.is-menu-open #time-banner {
 }
 .mp-body {
   display: grid;
-  grid-template-columns: 1.08fr 0.92fr;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
   gap: 18px;
 }
 .mp-col {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+@media (max-width: 820px) {
+  .mp-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .mp-address-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mp-slot-row {
+    grid-template-columns: 24px minmax(0, 1fr);
+  }
+  .mp-slot-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .mp-footer-actions {
+    flex-direction: column;
+  }
 }
 .mp-pane input[type='text'],
 .mp-pane input[type='number'] {
@@ -5990,11 +6012,102 @@ body.is-menu-open #time-banner {
 }
 .mp-address-box {
   margin-top: 10px;
-  padding: 9px 11px;
-  background: rgba(23, 40, 38, 0.92);
-  border: 2px solid #47f0d6;
+  padding: 10px 12px;
+  background: rgba(23, 28, 30, 0.94);
+  border: 2px solid #d4982a;
   border-radius: 3px;
-  color: #e4fffb;
+  color: #f9f0db;
+  box-shadow: 2.5px 2.5px 0 rgba(16, 11, 8, 0.78);
+}
+.mp-room-code-card {
+  margin-bottom: 10px;
+  padding: 9px 11px;
+  background: linear-gradient(180deg, rgba(46, 34, 18, 0.95) 0%, rgba(25, 19, 12, 0.96) 100%);
+  border: 1.8px solid #f0be55;
+  border-radius: 2px;
+}
+.mp-room-code-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #e9c97a;
+  margin-bottom: 6px;
+}
+.mp-room-code-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.mp-room-code-big {
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+  color: #ffe38e;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.7);
+  user-select: all;
+  padding: 2px 6px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px dashed rgba(240, 190, 85, 0.55);
+  border-radius: 2px;
+}
+.mp-copy-code-btn {
+  padding: 6px 12px !important;
+  font-size: 12px !important;
+  white-space: nowrap;
+}
+.mp-code-entry-box {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 8px;
+}
+.mp-code-input-field input {
+  font-family: 'Consolas', 'Courier New', monospace !important;
+  font-size: 16px !important;
+  font-weight: 900 !important;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-align: center;
+  border-color: #b57b1b !important;
+  background: #fffdf5 !important;
+}
+.mp-client-room-banner {
+  margin-top: 8px;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(25, 42, 34, 0.94);
+  border: 1.8px solid #48c78e;
+  border-radius: 2px;
+  color: #e6fff2;
+  font-size: 12px;
+}
+.mp-client-room-banner strong {
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 15px;
+  letter-spacing: 0.12em;
+  color: #ffe38e;
+}
+.mp-lan-details {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border: 1.5px dashed rgba(20, 16, 13, 0.45);
+  border-radius: 2px;
+  background: rgba(246, 237, 216, 0.65);
+  font-size: 11px;
+  color: #3d2c1e;
+}
+.mp-lan-details summary {
+  cursor: pointer;
+  font-weight: 700;
+  user-select: none;
+}
+.mp-lan-addr-field {
+  margin-top: 7px;
 }
 .mp-address-head {
   display: flex;

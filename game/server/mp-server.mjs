@@ -75,6 +75,8 @@ const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.sv
 const RAM_GZIP_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg']);
 const RAM_GZIP_MAX_FILE_BYTES = 4 * 1024 * 1024;
 const RAM_GZIP_MAX_ENTRIES = 32;
+const MAX_CONCURRENT_STREAM_GZIP = 6;
+let activeStreamGzips = 0;
 const staticGzipCache = new Map();
 const IMMUTABLE_EXTS = new Set(['.glb', '.png', '.jpg', '.jpeg', '.webp', '.ttf', '.ico']);
 
@@ -976,12 +978,27 @@ function serveStaticFile(req, res, filePath, pathname) {
     }
   }
 
+  const allowStreamGzip = useGzip && activeStreamGzips < MAX_CONCURRENT_STREAM_GZIP;
+  if (!allowStreamGzip && headers['Content-Encoding']) {
+    delete headers['Content-Encoding'];
+  }
+
   res.writeHead(200, headers);
   const fileStream = fs.createReadStream(filePath);
-  if (useGzip) {
-    // Fast level-1 gzip for large .glb files: saves ~80% CPU on Render Free while keeping strong compression
+  if (allowStreamGzip) {
+    activeStreamGzips++;
+    let released = false;
+    const releaseGzipSlot = () => {
+      if (!released) {
+        released = true;
+        activeStreamGzips = Math.max(0, activeStreamGzips - 1);
+      }
+    };
+    // Low-memory fast level-1 gzip for .glb: caps memory/CPU spikes under multi-user loads on Render
     const level = ext === '.glb' ? 1 : 6;
-    pipeline(fileStream, zlib.createGzip({ level }), res, (err) => {
+    const memLevel = ext === '.glb' ? 4 : 6;
+    pipeline(fileStream, zlib.createGzip({ level, memLevel }), res, (err) => {
+      releaseGzipSlot();
       if (err && !res.destroyed) res.destroy();
     });
   } else {
@@ -1091,6 +1108,14 @@ server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 
 server.on('upgrade', (req, socket) => {
+  // Attach error handler immediately before any write to prevent EPIPE/ECONNRESET crashes
+  socket.on('error', () => {
+    try {
+      socket.destroy();
+    } catch {
+      // Ignore
+    }
+  });
   socket.setNoDelay(true);
   let url;
   try {
@@ -1147,6 +1172,12 @@ function shutdown(signal) {
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('uncaughtException', (err) => {
+  console.error('[OKAMI MP Server] Uncaught exception (kept alive):', err?.message || err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[OKAMI MP Server] Unhandled rejection (kept alive):', reason);
+});
 
 server.listen(PORT, '0.0.0.0', () => {
   const ips = getLanIps();

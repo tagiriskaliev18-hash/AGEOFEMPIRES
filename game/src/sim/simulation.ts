@@ -1095,7 +1095,8 @@ export class GameSimulation implements SimCommandHost {
       hp: maxHp,
       maxHp,
       radius: stats.radius,
-      stance: kind === 'villager' ? 'defensive' : 'aggressive',
+      // Default to smart 'defensive' stance (AoE4 standard): holds line, engages threats, returns to post instead of suiciding across the map
+      stance: 'defensive',
       formation: 'line',
       animState: 'Idle',
       animTime: 0,
@@ -1860,7 +1861,7 @@ export class GameSimulation implements SimCommandHost {
     const guardKinds: UnitKind[] = [meleeKind, meleeKind, meleeKind, meleeKind, 'yumi', 'yumi'];
     const ringRadius = tc.radius + 2.2;
     const nearEnemy = this.findNearestHostileUnit(tc.x, tc.z, team, 32, 0, true);
-    const nearBeast = nearEnemy ? null : this.findNearestHostileAnimal(tc.x, tc.z, team, 32);
+    const nearBeast = nearEnemy ? null : this.findNearestHostileAnimal(tc.x, tc.z, team, 26, true);
 
     for (let i = 0; i < guardKinds.length; i++) {
       const kind = guardKinds[i]!;
@@ -3621,6 +3622,7 @@ export class GameSimulation implements SimCommandHost {
         kind: 'attack_animal',
         targetId: animal.id,
         targetPos: { x: animal.x, z: animal.z },
+        isManualTarget: true,
       };
       this.applyOrQueueOrder(u, order, queued, () => {
         this.cancelPendingAttack(u);
@@ -7052,9 +7054,9 @@ export class GameSimulation implements SimCommandHost {
       ? u.stance === 'stand_ground'
         ? effRange
         : u.stance === 'defensive'
-          ? Math.max(12.0, stats.los * 0.78, effRange + 4.0)
-          : Math.max(15.5, stats.los * 1.0, effRange + 6.0)
-      : Math.max(stats.los * 0.75, effRange + 4.5);
+          ? Math.max(10.5, stats.los * 0.68, effRange + 3.0)
+          : Math.max(14.0, stats.los * 0.88, effRange + 4.5)
+      : Math.max(stats.los * 0.65, effRange + 3.5);
 
     const targetUnit = this.findNearestHostileUnit(
       u.x,
@@ -7083,15 +7085,21 @@ export class GameSimulation implements SimCommandHost {
       return;
     }
 
+    // Only auto-engage wild creatures in self-defense (when they actively attack/aggro our team or belong to an enemy clan)
     if (isCombatUnit) {
-      const targetAnimal = this.findNearestHostileAnimal(u.x, u.z, u.team, aggroRange);
+      const animalDefenseRange = Math.min(aggroRange, 11.5);
+      const targetAnimal = this.findNearestHostileAnimal(u.x, u.z, u.team, animalDefenseRange, true);
       if (targetAnimal) {
         const distA = Math.hypot(targetAnimal.x - u.x, targetAnimal.z - u.z);
         if (u.stance !== 'stand_ground' || distA <= effRange + targetAnimal.radius + u.radius + 0.4) {
+          if (!u.leashOrigin) {
+            u.leashOrigin = { x: u.x, z: u.z };
+          }
           u.order = {
             kind: 'attack_animal',
             targetId: targetAnimal.id,
             targetPos: { x: targetAnimal.x, z: targetAnimal.z },
+            isManualTarget: false,
           };
           u.waypoints = u.stance === 'stand_ground' ? [] : this.findUnitPath(u, targetAnimal.x, targetAnimal.z);
           return;
@@ -7103,7 +7111,7 @@ export class GameSimulation implements SimCommandHost {
       u.stance === 'aggressive'
         ? aggroRange
         : u.stance === 'defensive'
-          ? Math.max(10.0, effRange + 3.0)
+          ? Math.max(9.0, effRange + 2.5)
           : effRange;
     const targetBldg = this.findNearestHostileBuilding(u.x, u.z, u.team, bldgAggroRange);
     if (targetBldg) {
@@ -7114,10 +7122,14 @@ export class GameSimulation implements SimCommandHost {
           return;
         }
       } else {
+        if (!u.leashOrigin) {
+          u.leashOrigin = { x: u.x, z: u.z };
+        }
         u.order = {
           kind: 'attack_building',
           targetId: targetBldg.id,
           targetPos: { x: targetBldg.x, z: targetBldg.z },
+          isManualTarget: false,
         };
         u.waypoints = this.findUnitPath(u, targetBldg.x, targetBldg.z);
         return;
@@ -7170,13 +7182,14 @@ export class GameSimulation implements SimCommandHost {
             return;
           }
         }
-        const hostileAnimal = this.findNearestHostileAnimal(u.x, u.z, u.team, scanRange);
+        const hostileAnimal = this.findNearestHostileAnimal(u.x, u.z, u.team, Math.min(scanRange, 11.5), true);
         if (hostileAnimal) {
           u.formationSpeedCap = undefined;
           u.order = {
             kind: 'attack_animal',
             targetId: hostileAnimal.id,
             targetPos: { x: hostileAnimal.x, z: hostileAnimal.z },
+            isManualTarget: false,
           };
           u.waypoints = this.findUnitPath(u, hostileAnimal.x, hostileAnimal.z);
           return;
@@ -7193,50 +7206,9 @@ export class GameSimulation implements SimCommandHost {
           this.moveUnitTowardPoint(u, enemyBldg.x, enemyBldg.z, dt, true);
           return;
         }
-      } else if (u.stance !== 'stand_ground') {
-        const distToDest = u.order.targetPos ? Math.hypot(u.order.targetPos.x - u.x, u.order.targetPos.z - u.z) : 0;
-        const nearlyArrived = u.waypoints.length <= 1 && distToDest < 6.0;
-        const isHurt = (u.hurtTimer ?? 0) > 0;
-        const isReturningFromLeash =
-          u.stance === 'defensive' &&
-          u.leashOrigin !== undefined &&
-          Math.hypot(u.x - u.leashOrigin.x, u.z - u.leashOrigin.z) >
-            Math.max(10.0, this.getEffectiveUnitRange(u) + 6.0) * 0.8;
-        if (!isReturningFromLeash && (isHurt || nearlyArrived)) {
-          const engageRange = isHurt ? Math.max(10.0, this.getEffectiveUnitRange(u) + 3.0) : 5.5;
-          const enemy = this.findNearestHostileUnit(
-            u.x,
-            u.z,
-            u.team,
-            engageRange,
-            0,
-            !this.isMeleeOnlyAttacker(u.kind),
-            u
-          );
-          if (enemy) {
-            u.formationSpeedCap = undefined;
-            u.order = {
-              kind: 'attack_unit',
-              targetId: enemy.id,
-              targetPos: { x: enemy.x, z: enemy.z },
-              isManualTarget: false,
-            };
-            u.waypoints = this.findUnitPath(u, enemy.x, enemy.z);
-            return;
-          }
-          const hostileAnimal = this.findNearestHostileAnimal(u.x, u.z, u.team, engageRange);
-          if (hostileAnimal) {
-            u.formationSpeedCap = undefined;
-            u.order = {
-              kind: 'attack_animal',
-              targetId: hostileAnimal.id,
-              targetPos: { x: hostileAnimal.x, z: hostileAnimal.z },
-            };
-            u.waypoints = this.findUnitPath(u, hostileAnimal.x, hostileAnimal.z);
-            return;
-          }
-        }
       }
+      // On plain right-click Move (attackMove=false), obey the player's march order strictly
+      // without breaking formation to chase stray creatures or enemies along the way!
     }
 
     const isFleeing = u.kind === 'peaceful_peasant' && (u.hurtTimer ?? 0) > 0;
@@ -7834,8 +7806,11 @@ export class GameSimulation implements SimCommandHost {
       return;
     }
 
-    if (u.stance === 'defensive' && !u.order.isManualTarget && u.leashOrigin) {
-      const maxLeash = Math.max(10.0, this.getEffectiveUnitRange(u) + 6.0);
+    if (!u.order.isManualTarget && u.leashOrigin && u.stance !== 'stand_ground') {
+      const maxLeash =
+        u.stance === 'defensive'
+          ? Math.max(12.5, this.getEffectiveUnitRange(u) + 6.0)
+          : Math.max(21.0, this.getEffectiveUnitRange(u) + 12.0);
       if (Math.hypot(u.x - u.leashOrigin.x, u.z - u.leashOrigin.z) > maxLeash) {
         this.cancelPendingAttack(u);
         u.assignedSlotTargetId = null;
@@ -7846,6 +7821,33 @@ export class GameSimulation implements SimCommandHost {
         };
         u.waypoints = this.findUnitPath(u, u.leashOrigin.x, u.leashOrigin.z);
         return;
+      }
+    }
+
+    // Smart auto-retarget: if chasing a distant target on auto-aggro while a closer enemy is fighting right next to us, switch to the closer threat!
+    if (!u.order.isManualTarget && u.pendingAttackTimer === undefined) {
+      const curDist = Math.hypot(target.x - u.x, target.z - u.z);
+      const effR = this.getEffectiveUnitRange(u) + target.radius + u.radius;
+      if (curDist > effR + 3.0) {
+        const closerThreat = this.findNearestHostileUnit(
+          u.x,
+          u.z,
+          u.team,
+          Math.max(4.5, effR + 1.5),
+          0,
+          !this.isMeleeOnlyAttacker(u.kind),
+          u
+        );
+        if (closerThreat && closerThreat.id !== target.id) {
+          const closerDist = Math.hypot(closerThreat.x - u.x, closerThreat.z - u.z);
+          if (closerDist + 2.0 < curDist) {
+            u.order.targetId = closerThreat.id;
+            u.order.targetPos = { x: closerThreat.x, z: closerThreat.z };
+            u.assignedSlotTargetId = null;
+            u.waypoints = this.findUnitPath(u, closerThreat.x, closerThreat.z);
+            return;
+          }
+        }
       }
     }
 
@@ -8084,6 +8086,19 @@ export class GameSimulation implements SimCommandHost {
         u.animState = 'Idle';
       }
       return;
+    }
+
+    if (u.order.isManualTarget === false && u.leashOrigin && u.kind !== 'villager') {
+      const maxAnimalLeash = u.stance === 'defensive' ? 12.0 : 18.0;
+      if (Math.hypot(u.x - u.leashOrigin.x, u.z - u.leashOrigin.z) > maxAnimalLeash) {
+        this.cancelPendingAttack(u);
+        u.order = {
+          kind: 'move',
+          targetPos: { x: u.leashOrigin.x, z: u.leashOrigin.z },
+        };
+        u.waypoints = this.findUnitPath(u, u.leashOrigin.x, u.leashOrigin.z);
+        return;
+      }
     }
 
     const isVillagerHunter = u.kind === 'villager';
@@ -11467,7 +11482,8 @@ export class GameSimulation implements SimCommandHost {
     x: number,
     z: number,
     myTeam: TeamId,
-    maxRange: number
+    maxRange: number,
+    onlyActivelyAttacking = false
   ): AnimalEntity | null {
     let best: AnimalEntity | null = null;
     let bestDist = Infinity;
@@ -11482,7 +11498,24 @@ export class GameSimulation implements SimCommandHost {
         continue;
       }
       const d = Math.hypot(a.x - x, a.z - z);
-      if (d <= maxRange + a.radius && d < bestDist) {
+      if (d > maxRange + a.radius) continue;
+
+      if (onlyActivelyAttacking && a.team === null) {
+        // Neutral wild creatures & treasure guardians are NEVER auto-attacked unless
+        // they are actively targeting one of our units or have lunged into immediate melee range (< 4.2m)!
+        let targetingUs = false;
+        if (a.targetUnitId !== null) {
+          const tv = this.units.find((u) => u.id === a.targetUnitId && u.hp > 0);
+          if (tv && tv.team === myTeam) {
+            targetingUs = true;
+          }
+        }
+        if (!targetingUs && d > 4.2 + a.radius) {
+          continue;
+        }
+      }
+
+      if (d < bestDist) {
         bestDist = d;
         best = a;
       }

@@ -43,7 +43,7 @@ import { WaterRenderer } from './WaterRenderer.ts';
 
 export type PickEntityType = 'unit' | 'building' | 'resource' | 'animal';
 
-export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'potato' | 'low' | 'medium' | 'high';
 
 export type TimeOfDayPhase = 'dawn' | 'day' | 'sunset' | 'night';
 
@@ -154,6 +154,15 @@ interface UnitVisual {
   y: number;
   z: number;
   rotation: number;
+  prevX: number;
+  prevY: number;
+  prevZ: number;
+  prevRot: number;
+  currX: number;
+  currY: number;
+  currZ: number;
+  currRot: number;
+  netBuf: Array<{ t: number; x: number; y: number; z: number; rot: number }>;
   dustTimer: number;
   /** Terracotta Warrior dedicated per-instance eye material & golden ignition flare */
   terracottaEyesMat?: THREE.MeshStandardMaterial;
@@ -317,6 +326,15 @@ interface AnimalVisual {
   y: number;
   z: number;
   rotation: number;
+  prevX: number;
+  prevY: number;
+  prevZ: number;
+  prevRot: number;
+  currX: number;
+  currY: number;
+  currZ: number;
+  currRot: number;
+  netBuf: Array<{ t: number; x: number; y: number; z: number; rot: number }>;
 }
 
 interface ValleyCrane {
@@ -1222,10 +1240,11 @@ export class WorldRenderer {
   private readonly fogColorTarget = new THREE.Color(0xffe9c7);
   private fogDensityTarget = 0.0016;
 
-  private shadowMapRes = 2048;
+  private shadowMapRes = 1536;
   private lastShadowCamX = 1e9;
   private lastShadowCamZ = 1e9;
   private shadowTimeAccum = 0;
+  private smoothRenderDt = 1 / 60;
   private lastShadowBuildingCount = -1;
   private quality: GraphicsQuality = 'high';
   private outlinesEnabled = true;
@@ -1278,6 +1297,12 @@ export class WorldRenderer {
   private selectedResourceId: number | null = null;
   private hasVillagerSelected = false;
   private localTeam: TeamId = 0;
+
+  // Exact tick interpolation (Solo/Host) & Snapshot Timeline Interpolation Buffer (MP Client)
+  private lastLocalSimTick = -1;
+  private lastRemoteTick = -1;
+  private remoteClock = 0;
+  private remoteClockInit = false;
 
   // Goddess Sunmo Protective Dome Shield over Edoia City + Floating Quest Beacons
   private sunmoShieldGroup: THREE.Group | null = null;
@@ -1729,10 +1754,10 @@ export class WorldRenderer {
     this.hemiLight = new THREE.HemisphereLight(0x78c6ff, 0x467838, 1.18);
     this.scene.add(this.hemiLight);
 
-    // 3 lightweight pooled PointLights for warm Night Lantern pools (village + 2 Drum Bridges)
+    // 3 lightweight pooled PointLights kept always visible (intensity=0 by day) to prevent 117ms shader-recompile hitches at sunset!
     for (let i = 0; i < 3; i++) {
       const pl = new THREE.PointLight(0xff9b42, 0, 26, 1.5);
-      pl.visible = false;
+      pl.visible = true;
       pl.castShadow = false;
       this.nightLanternLights.push(pl);
       this.scene.add(pl);
@@ -2258,10 +2283,46 @@ export class WorldRenderer {
     this.updateDayNightCycle(0);
   }
 
+  public detectRecommendedQuality(): GraphicsQuality {
+    const gpu = (this.cachedGpuName || '').toLowerCase();
+    const cores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 4) : 4;
+    const memGb =
+      typeof navigator !== 'undefined'
+        ? ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8)
+        : 8;
+
+    // Software WebGL renderers or ultra-constrained hardware -> potato immediately
+    if (/swiftshader|llvmpipe|software|basic render|microsoft basic/.test(gpu) || memGb <= 2 || cores <= 2) {
+      return 'potato';
+    }
+    // Older Intel HD / UHD / mobile GPUs / 4-core laptops -> start on low or medium for smooth 60 FPS
+    if (
+      /intel.*hd graphics|uhd graphics 6[012]|mali-g5|mali-t|adreno [345]|powervr/.test(gpu) ||
+      memGb <= 4
+    ) {
+      return 'low';
+    }
+    if (
+      /intel|iris|uhd|radeon\(tm\) graphics|vega [3678]|apple gpu|mali|adreno|angle/.test(gpu) &&
+      !/rtx|gtx|rx [56789]|radeon pro|arc|apple m[1234]/.test(gpu)
+    ) {
+      return 'medium';
+    }
+    if (cores <= 4) {
+      return 'medium';
+    }
+    return 'high';
+  }
+
+  public getQuality(): GraphicsQuality {
+    return this.quality;
+  }
+
   public setQuality(level: GraphicsQuality): void {
     this.quality = level;
     const dpr = window.devicePixelRatio || 1;
-    const maxDpr = level === 'high' ? 1.5 : level === 'medium' ? 1.25 : 1.0;
+    const maxDpr =
+      level === 'high' ? 1.5 : level === 'medium' ? 1.15 : level === 'low' ? 1.0 : 0.82;
     this.renderer.setPixelRatio(Math.min(dpr, maxDpr));
     this.renderer.setSize(
       this.renderer.domElement.clientWidth || window.innerWidth,
@@ -2269,11 +2330,11 @@ export class WorldRenderer {
       false,
     );
 
-    if (level === 'low') {
+    if (level === 'low' || level === 'potato') {
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
     } else {
-      const targetRes = level === 'high' ? 2048 : 1024;
+      const targetRes = level === 'high' ? 1536 : 1024;
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
       if (this.shadowMapRes !== targetRes) {
@@ -2285,11 +2346,13 @@ export class WorldRenderer {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    const density = level === 'high' ? 1.0 : level === 'medium' ? 0.6 : 0.25;
+    const density =
+      level === 'high' ? 0.9 : level === 'medium' ? 0.45 : level === 'low' ? 0.15 : 0.0;
     const applyDensity = (chunks: FoliageChunkEntry[]): void => {
       for (let i = 0; i < chunks.length; i++) {
         const c = chunks[i]!;
         c.mesh.count = Math.round(c.maxCount * density);
+        c.mesh.visible = c.mesh.count > 0;
       }
     };
     applyDensity(this.grassChunks);
@@ -2297,9 +2360,10 @@ export class WorldRenderer {
     applyDensity(this.reedsChunks);
     applyDensity(this.pebblesChunks);
     this.sakuraPetalMesh.count =
-      level === 'high' ? SAKURA_PETAL_COUNT : level === 'medium' ? 140 : 60;
+      level === 'high' ? 180 : level === 'medium' ? 100 : level === 'low' ? 40 : 0;
+    this.sakuraPetalMesh.visible = this.sakuraPetalMesh.count > 0;
 
-    this.outlinesEnabled = level !== 'low';
+    this.outlinesEnabled = level === 'high' || level === 'medium';
     this.syncOutlineVisibility();
   }
 
@@ -2788,10 +2852,8 @@ export class WorldRenderer {
       if (lanternPoolStrength > 0.01) {
         const flicker = 0.92 + 0.08 * Math.sin(this.elapsedSeconds * 5.2 + i * 2.1);
         pl.intensity = lanternPoolStrength * 6.5 * flicker;
-        pl.visible = true;
       } else {
         pl.intensity = 0;
-        pl.visible = false;
       }
     }
 
@@ -3356,6 +3418,10 @@ export class WorldRenderer {
   }
 
   public async setMap(map: TerrainMapLike): Promise<void> {
+    this.lastLocalSimTick = -1;
+    this.lastRemoteTick = -1;
+    this.remoteClock = 0;
+    this.remoteClockInit = false;
     this.clearVisualPools();
     this.clearMapDecor();
     this.setBuildGhost(null);
@@ -3650,7 +3716,7 @@ export class WorldRenderer {
     const grassGeo = createGrassTuftGeometry();
     const grassMat = this.createFoliageMaterial(0.085, 52, 82);
 
-    const grassTarget = 2200;
+    const grassTarget = 1400;
     const dummy = new THREE.Object3D();
     const grassItems: Array<{ matrix: THREE.Matrix4; color: THREE.Color; x: number; y: number; z: number }> = [];
     let attempts = 0;
@@ -4362,15 +4428,18 @@ export class WorldRenderer {
     fog: FogLike | null,
     simAlpha = 0,
     syncIntervalSec = 0.05,
+    isRemoteClient = false,
   ): void {
     const clampedDt = Math.min(dt, 0.05);
+    this.smoothRenderDt += (clampedDt - this.smoothRenderDt) * 0.28;
+    const camDt = Math.min(0.05, Math.max(0.004, this.smoothRenderDt));
     this.elapsedSeconds += clampedDt;
     this.frameCounter++;
 
     this.assetManager.update(this.elapsedSeconds);
     this.uFoliageTime.value = this.elapsedSeconds;
     this.updateDayNightCycle(clampedDt);
-    this.cameraController.update(clampedDt);
+    this.cameraController.update(camDt);
     this.updateSunShadowFollow();
     if (this.skyDomeMesh) {
       const camPos = this.cameraController.camera.position;
@@ -4446,6 +4515,26 @@ export class WorldRenderer {
         else this.buildingCommandFlashes.set(bid, next);
       }
 
+      const localTickChanged = !isRemoteClient && snapshot.tick !== this.lastLocalSimTick;
+      const localTickReset = !isRemoteClient && snapshot.tick < this.lastLocalSimTick;
+      const remoteTickChanged = isRemoteClient && snapshot.tick !== this.lastRemoteTick;
+      const remoteTickReset = isRemoteClient && snapshot.tick < this.lastRemoteTick;
+
+      if (isRemoteClient) {
+        const interpDelay = Math.max(0.085, syncIntervalSec * 1.55);
+        const targetClock = snapshot.elapsedSeconds - interpDelay;
+        if (!this.remoteClockInit || remoteTickReset || Math.abs(targetClock - this.remoteClock) > 0.65) {
+          this.remoteClock = targetClock;
+          this.remoteClockInit = true;
+        } else if (!snapshot.paused) {
+          const simRate = Math.max(0.25, snapshot.gameSpeed || 1);
+          const drift = clamp((targetClock - this.remoteClock) * 2.4, -0.14, 0.22);
+          this.remoteClock += clampedDt * simRate * (1.0 + drift);
+        }
+      } else {
+        this.remoteClockInit = false;
+      }
+
       let shadowCount = 0;
       shadowCount = this.syncUnits(
         clampedDt,
@@ -4454,7 +4543,12 @@ export class WorldRenderer {
         simAlpha,
         shadowCount,
         snapshot.players,
-        syncIntervalSec,
+        isRemoteClient,
+        snapshot.elapsedSeconds,
+        localTickChanged,
+        localTickReset,
+        remoteTickChanged,
+        remoteTickReset,
       );
       this.processRunawayHorseEvents(snapshot.events);
       this.updateRunawayHorses(clampedDt);
@@ -4473,13 +4567,26 @@ export class WorldRenderer {
         fog,
         simAlpha,
         shadowCount,
-        syncIntervalSec,
+        isRemoteClient,
+        snapshot.elapsedSeconds,
+        localTickChanged,
+        localTickReset,
+        remoteTickChanged,
+        remoteTickReset,
       );
+      if (isRemoteClient) {
+        this.lastRemoteTick = snapshot.tick;
+      } else {
+        this.lastLocalSimTick = snapshot.tick;
+      }
       this.contactShadowMesh.count = shadowCount;
       if (shadowCount > 0) {
         this.contactShadowMesh.instanceMatrix.needsUpdate = true;
       }
     } else {
+      this.lastLocalSimTick = -1;
+      this.lastRemoteTick = -1;
+      this.remoteClockInit = false;
       this.hasVillagerSelected = false;
       this.activeVillagerResourceIds.clear();
       this.hideAllResourceHighlights();
@@ -4493,17 +4600,17 @@ export class WorldRenderer {
 
     this.vfx.update(clampedDt, snapshot, (x, z) => this.sampleFogState(fog, x, z) === 2);
 
-    // Time-budgeted shadow cadence (144 Hz safe: ~24 Hz high, ~15 Hz medium/low, instant on camera pan or building change)
+    // Steady time-budgeted shadow cadence (prevents frame-pacing hitches during WASD camera panning!)
     if (this.renderer.shadowMap.enabled) {
       const target = this.cameraController.getTarget();
-      const camMoved =
-        Math.abs(target.x - this.lastShadowCamX) > 1.2 ||
-        Math.abs(target.z - this.lastShadowCamZ) > 1.2;
+      const camMovedFar =
+        Math.abs(target.x - this.lastShadowCamX) > 4.5 ||
+        Math.abs(target.z - this.lastShadowCamZ) > 4.5;
       const bldgCount = snapshot ? snapshot.buildings.length : 0;
       const bldgChanged = bldgCount !== this.lastShadowBuildingCount;
-      const shadowInterval = this.quality === 'high' ? 0.042 : 0.066;
+      const shadowInterval = this.quality === 'high' ? 0.066 : 0.11;
       this.shadowTimeAccum += clampedDt;
-      if (camMoved || bldgChanged || this.shadowTimeAccum >= shadowInterval || this.frameCounter <= 3) {
+      if (camMovedFar || bldgChanged || this.shadowTimeAccum >= shadowInterval || this.frameCounter <= 3) {
         this.shadowTimeAccum = 0;
         this.lastShadowCamX = target.x;
         this.lastShadowCamZ = target.z;
@@ -4627,6 +4734,168 @@ export class WorldRenderer {
     this.ribbonLastZ = tz;
   }
 
+  private updateInterpolatedPose(
+    vis: {
+      x: number;
+      y: number;
+      z: number;
+      rotation: number;
+      prevX: number;
+      prevY: number;
+      prevZ: number;
+      prevRot: number;
+      currX: number;
+      currY: number;
+      currZ: number;
+      currRot: number;
+      netBuf: Array<{ t: number; x: number; y: number; z: number; rot: number }>;
+    },
+    entX: number,
+    entY: number,
+    entZ: number,
+    entVx: number,
+    entVz: number,
+    entRot: number,
+    dt: number,
+    simAlpha: number,
+    isRemoteClient: boolean,
+    snapshotElapsed: number,
+    localTickChanged: boolean,
+    localTickReset: boolean,
+    remoteTickChanged: boolean,
+    remoteTickReset: boolean,
+    allowGroundSnap: boolean,
+  ): boolean {
+    let teleported = false;
+    let outX = vis.x;
+    let outY = vis.y;
+    let outZ = vis.z;
+    let outRot = vis.rotation;
+
+    if (!isRemoteClient) {
+      // Exact Fix-Your-Timestep interpolation between prev & curr 20 Hz simulation ticks (0% jitter at 60-240 FPS!)
+      if (localTickChanged) {
+        const dx = entX - vis.currX;
+        const dz = entZ - vis.currZ;
+        if (localTickReset || dx * dx + dz * dz > 36) {
+          vis.prevX = entX;
+          vis.prevY = entY;
+          vis.prevZ = entZ;
+          vis.prevRot = entRot;
+          vis.currX = entX;
+          vis.currY = entY;
+          vis.currZ = entZ;
+          vis.currRot = entRot;
+          teleported = true;
+        } else {
+          vis.prevX = vis.currX;
+          vis.prevY = vis.currY;
+          vis.prevZ = vis.currZ;
+          vis.prevRot = vis.currRot;
+          vis.currX = entX;
+          vis.currY = entY;
+          vis.currZ = entZ;
+          vis.currRot = entRot;
+        }
+      }
+      const a = clamp(simAlpha, 0, 1);
+      outX = vis.prevX + (vis.currX - vis.prevX) * a;
+      outY = vis.prevY + (vis.currY - vis.prevY) * a;
+      outZ = vis.prevZ + (vis.currZ - vis.prevZ) * a;
+      outRot = lerpAngle(vis.prevRot, vis.currRot, a);
+    } else {
+      // Snapshot Timeline Interpolation Buffer (zero rubber-banding & silky 60-144 FPS over internet jitter!)
+      const buf = vis.netBuf;
+      if (remoteTickChanged || buf.length === 0) {
+        const last = buf.length > 0 ? buf[buf.length - 1]! : null;
+        const bigJump = last ? (entX - last.x) * (entX - last.x) + (entZ - last.z) * (entZ - last.z) > 36 : false;
+        if (remoteTickReset || bigJump || (last && snapshotElapsed < last.t - 1e-4)) {
+          buf.length = 0;
+          teleported = bigJump;
+        }
+        if (buf.length > 0 && Math.abs(buf[buf.length - 1]!.t - snapshotElapsed) < 1e-4) {
+          const tail = buf[buf.length - 1]!;
+          tail.x = entX;
+          tail.y = entY;
+          tail.z = entZ;
+          tail.rot = entRot;
+        } else if (buf.length >= 8) {
+          const recycled = buf.shift()!;
+          recycled.t = snapshotElapsed;
+          recycled.x = entX;
+          recycled.y = entY;
+          recycled.z = entZ;
+          recycled.rot = entRot;
+          buf.push(recycled);
+        } else {
+          buf.push({ t: snapshotElapsed, x: entX, y: entY, z: entZ, rot: entRot });
+        }
+      }
+
+      const renderT = this.remoteClock;
+      if (buf.length >= 2) {
+        const first = buf[0]!;
+        const last = buf[buf.length - 1]!;
+        if (renderT <= first.t) {
+          outX = first.x;
+          outY = first.y;
+          outZ = first.z;
+          outRot = first.rot;
+        } else if (renderT >= last.t) {
+          const extra = Math.min(0.11, renderT - last.t);
+          const extX = last.x + entVx * extra;
+          const extZ = last.z + entVz * extra;
+          const blend = 1 - Math.exp(-16 * dt);
+          outX = vis.x + (extX - vis.x) * blend;
+          outY = vis.y + (last.y - vis.y) * blend;
+          outZ = vis.z + (extZ - vis.z) * blend;
+          outRot = lerpAngle(vis.rotation, last.rot, blend);
+        } else {
+          let segIdx = buf.length - 2;
+          for (let k = 0; k < buf.length - 1; k++) {
+            if (buf[k]!.t <= renderT && renderT <= buf[k + 1]!.t) {
+              segIdx = k;
+              break;
+            }
+          }
+          const p0 = buf[segIdx]!;
+          const p1 = buf[segIdx + 1]!;
+          const span = Math.max(1e-4, p1.t - p0.t);
+          const f = clamp((renderT - p0.t) / span, 0, 1);
+          outX = p0.x + (p1.x - p0.x) * f;
+          outY = p0.y + (p1.y - p0.y) * f;
+          outZ = p0.z + (p1.z - p0.z) * f;
+          outRot = lerpAngle(p0.rot, p1.rot, f);
+        }
+        // Preserve 0ms optimistic turn when stationary client unit just received a right-click order
+        if (entVx * entVx + entVz * entVz < 0.02 && Math.abs(angleDiff(entRot, last.rot)) > 0.2) {
+          outRot = lerpAngle(vis.rotation, entRot, 1 - Math.exp(-18 * dt));
+        }
+      } else if (buf.length === 1) {
+        const only = buf[0]!;
+        outX = only.x;
+        outY = only.y;
+        outZ = only.z;
+        outRot = only.rot;
+      }
+    }
+
+    vis.x = outX;
+    vis.z = outZ;
+    vis.rotation = outRot;
+    if (allowGroundSnap && this.map) {
+      const groundE = this.map.sampleHeight(entX, entZ);
+      if (Math.abs(entY - groundE) < 0.35) {
+        vis.y = this.map.sampleHeight(vis.x, vis.z);
+      } else {
+        vis.y = outY;
+      }
+    } else {
+      vis.y = outY;
+    }
+    return teleported;
+  }
+
   private syncUnits(
     dt: number,
     units: UnitEntity[],
@@ -4634,7 +4903,12 @@ export class WorldRenderer {
     simAlpha: number,
     shadowCursor: number,
     players: Record<TeamId, PlayerState>,
-    syncIntervalSec = 0.05,
+    isRemoteClient = false,
+    snapshotElapsed = 0,
+    localTickChanged = false,
+    localTickReset = false,
+    remoteTickChanged = false,
+    remoteTickReset = false,
   ): number {
     this.seenUnitIds.clear();
     this.unitById.clear();
@@ -4644,9 +4918,6 @@ export class WorldRenderer {
     }
     this.ribbonSegCursor = 0;
     this.ribbonNodeCursor = 0;
-    const posAlpha = 1 - Math.exp(-14 * dt);
-    const yawAlpha = 1 - Math.exp(-10 * dt);
-    const lead = clamp(simAlpha, 0, 1.25) * syncIntervalSec;
     const cam = this.cameraController.camera;
     const camPos = cam.position;
     const camQuat = cam.quaternion;
@@ -4719,23 +4990,28 @@ export class WorldRenderer {
         }
       }
 
-      // Velocity-predicted target for silky 60-144 FPS gliding between 20 Hz ticks
-      const targetX = u.x + u.vx * lead;
-      const targetZ = u.z + u.vz * lead;
-      const jumpDistSq = (targetX - vis.x) * (targetX - vis.x) + (targetZ - vis.z) * (targetZ - vis.z);
-      if (jumpDistSq > 36) {
-        vis.x = u.x;
-        vis.y = u.y;
-        vis.z = u.z;
-        vis.rotation = u.rotation;
+      const teleported = this.updateInterpolatedPose(
+        vis,
+        u.x,
+        u.y,
+        u.z,
+        u.vx,
+        u.vz,
+        u.rotation,
+        dt,
+        simAlpha,
+        isRemoteClient,
+        snapshotElapsed,
+        localTickChanged,
+        localTickReset,
+        remoteTickChanged,
+        remoteTickReset,
+        (u.suuibaLeapTimer ?? 0) <= 0,
+      );
+      if (teleported) {
         vis.prevYaw = u.rotation;
         vis.dragonBank = 0;
         vis.dragonPitch = 0;
-      } else {
-        vis.x += (targetX - vis.x) * posAlpha;
-        vis.y += (u.y - vis.y) * posAlpha;
-        vis.z += (targetZ - vis.z) * posAlpha;
-        vis.rotation = lerpAngle(vis.rotation, u.rotation, yawAlpha);
       }
 
       vis.group.position.set(vis.x, vis.y, vis.z);
@@ -4795,7 +5071,7 @@ export class WorldRenderer {
       this.updateUnitAnim(vis, u);
       vis.pendingAnimationDt += dt;
       const isDragonUnit = u.kind === 'hero_shiro' || u.kind === 'kansai_dragon';
-      if (isDragonUnit || distSq <= 58 * 58 || ((this.frameCounter + vis.id) & 1) === 0) {
+      if (isDragonUnit || distSq <= 135 * 135 || ((this.frameCounter + vis.id) & 1) === 0) {
         vis.mixer.update(vis.pendingAnimationDt);
         if (vis.siegeCrew) {
           for (let c = 0; c < vis.siegeCrew.length; c++) {
@@ -4832,8 +5108,9 @@ export class WorldRenderer {
         this.applyOutlineHighlight(vis.outlineEntries, nextHighlight);
       }
 
+      const outlineMaxDistSq = vis.outlineLodVisible ? 125 * 125 : 115 * 115;
       const showUnitOutline =
-        vis.highlightState !== null || (this.outlinesEnabled && !isStealthed && distSq <= 72 * 72);
+        vis.highlightState !== null || (this.outlinesEnabled && !isStealthed && distSq <= outlineMaxDistSq);
       if (vis.outlineLodVisible !== showUnitOutline || highlightChanged) {
         vis.outlineLodVisible = showUnitOutline;
         for (let oe = 0; oe < vis.outlineEntries.length; oe++) {
@@ -6357,6 +6634,15 @@ export class WorldRenderer {
       y: u.y,
       z: u.z,
       rotation: u.rotation,
+      prevX: u.x,
+      prevY: u.y,
+      prevZ: u.z,
+      prevRot: u.rotation,
+      currX: u.x,
+      currY: u.y,
+      currZ: u.z,
+      currRot: u.rotation,
+      netBuf: [],
       dustTimer: Math.random() * 0.16,
       terracottaEyesMat,
       terracottaEyesLit: Boolean(u.eyesAwakened),
@@ -7942,12 +8228,14 @@ export class WorldRenderer {
     fog: FogLike | null,
     simAlpha: number,
     shadowCursor: number,
-    syncIntervalSec = 0.05,
+    isRemoteClient = false,
+    snapshotElapsed = 0,
+    localTickChanged = false,
+    localTickReset = false,
+    remoteTickChanged = false,
+    remoteTickReset = false,
   ): number {
     this.seenAnimalIds.clear();
-    const posAlpha = 1 - Math.exp(-14 * dt);
-    const yawAlpha = 1 - Math.exp(-10 * dt);
-    const lead = clamp(simAlpha, 0, 1.25) * syncIntervalSec;
     const cam = this.cameraController.camera;
     const camPos = cam.position;
 
@@ -7971,20 +8259,24 @@ export class WorldRenderer {
         (isCarcassWithFood ? fogState >= 1 : fogState === 2);
       vis.group.visible = isVisible;
 
-      const targetX = a.x + a.vx * lead;
-      const targetZ = a.z + a.vz * lead;
-      const jumpDistSq = (targetX - vis.x) * (targetX - vis.x) + (targetZ - vis.z) * (targetZ - vis.z);
-      if (jumpDistSq > 36) {
-        vis.x = a.x;
-        vis.y = a.y;
-        vis.z = a.z;
-        vis.rotation = a.rotation;
-      } else {
-        vis.x += (targetX - vis.x) * posAlpha;
-        vis.y += (a.y - vis.y) * posAlpha;
-        vis.z += (targetZ - vis.z) * posAlpha;
-        vis.rotation = lerpAngle(vis.rotation, a.rotation, yawAlpha);
-      }
+      this.updateInterpolatedPose(
+        vis,
+        a.x,
+        a.y,
+        a.z,
+        a.vx,
+        a.vz,
+        a.rotation,
+        dt,
+        simAlpha,
+        isRemoteClient,
+        snapshotElapsed,
+        localTickChanged,
+        localTickReset,
+        remoteTickChanged,
+        remoteTickReset,
+        true,
+      );
 
       vis.group.position.set(vis.x, vis.y, vis.z);
       vis.modelRoot.rotation.y = vis.rotation;
@@ -8015,8 +8307,8 @@ export class WorldRenderer {
 
         if (vis.mixer) {
           vis.pendingAnimationDt += dt;
-          // Update mythic yokai animations EVERY frame for ultra-fluid skeletal motion!
-          if (vis.isMythic || distSq <= 64 * 64 || ((this.frameCounter + vis.id) & 1) === 0) {
+          // Update mythic yokai & visible animals EVERY frame for ultra-fluid skeletal motion!
+          if (vis.isMythic || distSq <= 120 * 120 || ((this.frameCounter + vis.id) & 1) === 0) {
             const animSpeedMult = a.kind === 'kappa' && a.grappleTargetId != null ? 1.7 : 1.0;
             vis.mixer.update(vis.pendingAnimationDt * animSpeedMult);
             vis.pendingAnimationDt = 0;
@@ -8310,6 +8602,15 @@ export class WorldRenderer {
       y: a.y,
       z: a.z,
       rotation: a.rotation,
+      prevX: a.x,
+      prevY: a.y,
+      prevZ: a.z,
+      prevRot: a.rotation,
+      currX: a.x,
+      currY: a.y,
+      currZ: a.z,
+      currRot: a.rotation,
+      netBuf: [],
     };
     this.updateAnimalAnim(vis, a.animState, true);
     return vis;

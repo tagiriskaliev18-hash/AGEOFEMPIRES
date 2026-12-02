@@ -44,7 +44,8 @@ import {
 } from './MinimapRenderer';
 
 export type ToastTone = 'info' | 'gold' | 'danger' | 'spirit';
-export type QualityPreset = 'high' | 'medium' | 'low';
+export type QualityPreset = 'potato' | 'low' | 'medium' | 'high';
+export type QualitySettingMode = 'auto' | QualityPreset;
 export type TimeOfDayPhase = 'dawn' | 'day' | 'sunset' | 'night';
 
 export interface MpLobbySlot {
@@ -132,6 +133,7 @@ export interface HudCallbacks {
   onCycleSpeed: () => void;
   onCycleQuality?: (quality: QualityPreset) => void;
   onQualityChange?: (quality: QualityPreset) => void;
+  onQualityModeChange?: (mode: QualitySettingMode) => void;
   onCycleTimeOfDay?: () => void;
   onSetTimeOfDay?: (phase: TimeOfDayPhase) => void;
   onToggleDayCycleAuto?: () => void;
@@ -184,7 +186,7 @@ interface CommandDeckMeta {
   rightTitle: string;
 }
 
-const HOTKEYS = ['Q', 'W', 'E', 'R', 'A', 'S', 'D', 'F', 'Z', 'X', 'C', 'V'] as const;
+const HOTKEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '', ''] as const;
 
 const BRUSH_SHORT_NAMES: Record<BrushPowerId, string> = {
   bloom: 'Цветение',
@@ -350,11 +352,12 @@ const BONUS_TARGET_LABELS: Record<BonusTarget, string> = {
   demon: 'демонов',
 };
 
-const QUALITY_CYCLE: QualityPreset[] = ['high', 'medium', 'low'];
+const QUALITY_CYCLE: QualityPreset[] = ['high', 'medium', 'low', 'potato'];
 const QUALITY_LABELS: Record<QualityPreset, { short: string; title: string }> = {
   high: { short: 'Выс', title: 'Качество графики: Высокое' },
   medium: { short: 'Сред', title: 'Качество графики: Среднее' },
   low: { short: 'Низ', title: 'Качество графики: Низкое' },
+  potato: { short: 'Мин', title: 'Качество графики: Минимальное (слабый ПК)' },
 };
 
 const RESOURCE_LABELS: Record<ResourceKind, string> = {
@@ -2565,7 +2568,24 @@ export class HudController {
     }
   }
 
+  private autoQualityMode = true;
+
+  public setAutoAppliedQuality(quality: QualityPreset, isAuto: boolean): void {
+    this.currentQuality = quality;
+    this.autoQualityMode = isAuto;
+    const meta = QUALITY_LABELS[quality];
+    this.btnQuality.textContent = isAuto ? `Авто·${meta.short}` : meta.short;
+    this.btnQuality.title = isAuto ? `Авто-графика (${meta.title})` : meta.title;
+    this.btnQuality.classList.toggle('is-active', quality !== 'high' || isAuto);
+    const activeKey = isAuto ? 'auto' : quality;
+    this.settingsQualityRow?.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset['quality'] === activeKey);
+    });
+    this.markDirty();
+  }
+
   private applyQualityPreset(quality: QualityPreset): void {
+    this.autoQualityMode = false;
     this.currentQuality = quality;
     const meta = QUALITY_LABELS[quality];
     this.btnQuality.textContent = meta.short;
@@ -2575,6 +2595,7 @@ export class HudController {
       btn.classList.toggle('is-active', btn.dataset['quality'] === quality);
     });
     this.markDirty();
+    this.callbacks.onQualityModeChange?.(quality);
     this.callbacks.onQualityChange?.(quality);
     this.callbacks.onCycleQuality?.(quality);
   }
@@ -2617,8 +2638,9 @@ export class HudController {
     this.syncAudioSliders();
     this.syncFullscreenState();
     this.syncSpeedButtons();
+    const activeQKey = this.autoQualityMode ? 'auto' : this.currentQuality;
     this.settingsQualityRow?.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((btn) => {
-      btn.classList.toggle('is-active', btn.dataset['quality'] === this.currentQuality);
+      btn.classList.toggle('is-active', btn.dataset['quality'] === activeQKey);
     });
     if (this.lastTimePhase) {
       this.settingsTimeRow?.querySelectorAll<HTMLButtonElement>('[data-phase]').forEach((btn) => {
@@ -2701,8 +2723,12 @@ export class HudController {
       btn.addEventListener('click', () => {
         this.sound?.unlock();
         this.sound?.playUiClick();
-        const q = btn.dataset['quality'] as QualityPreset | undefined;
-        if (q === 'low' || q === 'medium' || q === 'high') {
+        const q = btn.dataset['quality'] as QualitySettingMode | undefined;
+        if (q === 'auto') {
+          this.autoQualityMode = true;
+          this.setAutoAppliedQuality(this.currentQuality, true);
+          this.callbacks.onQualityModeChange?.('auto');
+        } else if (q === 'potato' || q === 'low' || q === 'medium' || q === 'high') {
           this.applyQualityPreset(q);
         }
       });
@@ -3838,19 +3864,14 @@ export class HudController {
         return;
       }
 
-      // Do not trigger Q/E/R command grid hotkeys while rotating a Wall or Gate placement preview!
-      if (
-        (this.lastActiveBuildKind === 'wall' || this.lastActiveBuildKind === 'gate') &&
-        (e.code === 'KeyQ' || e.code === 'KeyE' || e.code === 'KeyR')
-      ) {
-        return;
-      }
-
-      const upper = e.key.toUpperCase();
-      if (!HOTKEYS.includes(upper as (typeof HOTKEYS)[number])) return;
+      // Numeric command hotkeys (1..9, 0) for buildings, training, techs & villager construction.
+      // Q/W/E/R/A/S/D/F are NEVER intercepted here so WASD + Q/E camera control stays 100% conflict-free!
+      const digitMatch = /^Digit([0-9])$/.exec(e.code);
+      if (!digitMatch) return;
+      const digitKey = digitMatch[1]!;
 
       const idx = this.currentSlots.findIndex(
-        (s) => s !== null && s.hotkey.toUpperCase() === upper && s.hotkey !== 'Del'
+        (s) => s !== null && !s.isHeroSkill && s.hotkey === digitKey
       );
       if (idx === -1) return;
 
@@ -3858,6 +3879,7 @@ export class HudController {
       if (!slot) return;
 
       e.preventDefault();
+      e.stopImmediatePropagation();
       this.sound?.unlock();
       if (slot.disabled || slot.locked) {
         this.sound?.playError();
@@ -4864,7 +4886,7 @@ export class HudController {
         key: 'attack_move',
         title: 'Атака в движении',
         desc: 'Двигаться к указанной точке и сжигать любых врагов на пути.',
-        hotkey: HOTKEYS[4],
+        hotkey: '',
         glyph: '武',
         shortLabel: 'Атака',
         group: 'secondary',
@@ -4874,7 +4896,7 @@ export class HudController {
         key: 'stop_units',
         title: 'Стоп',
         desc: 'Немедленно остановить Героя.',
-        hotkey: HOTKEYS[5],
+        hotkey: '',
         glyph: '停',
         shortLabel: 'Стоп',
         group: 'secondary',
@@ -4884,7 +4906,7 @@ export class HudController {
         key: `stance:aggressive:${currentStance === 'aggressive'}`,
         title: 'Агрессивная стойка',
         desc: 'Герой преследует врагов в радиусе обзора.',
-        hotkey: HOTKEYS[6],
+        hotkey: '',
         glyph: '攻',
         shortLabel: 'Агрессия',
         group: 'secondary',
@@ -4895,7 +4917,7 @@ export class HudController {
         key: `stance:defensive:${currentStance === 'defensive'}`,
         title: 'Оборонительная стойка',
         desc: 'Герой защищает область рядом с позицией.',
-        hotkey: HOTKEYS[7],
+        hotkey: '',
         glyph: '守',
         shortLabel: 'Оборона',
         group: 'secondary',
@@ -4906,7 +4928,7 @@ export class HudController {
         key: `stance:stand_ground:${currentStance === 'stand_ground'}`,
         title: 'Удерживать позицию',
         desc: 'Герой стоит на месте и бьёт только в радиусе атаки.',
-        hotkey: HOTKEYS[8],
+        hotkey: '',
         glyph: '陣',
         shortLabel: 'Стоять',
         group: 'secondary',
@@ -4950,8 +4972,8 @@ export class HudController {
     slots[0] = {
       key: 'attack_move',
       title: 'Атака в движении',
-      desc: 'Двигаться к указанной точке и атаковать любых врагов на пути.',
-      hotkey: HOTKEYS[0],
+      desc: 'Двигаться к указанной точке и атаковать врагов на пути.',
+      hotkey: '',
       glyph: '武',
       shortLabel: 'Атака',
       group: 'primary',
@@ -4962,7 +4984,7 @@ export class HudController {
       key: 'stop_units',
       title: 'Стоп',
       desc: 'Немедленно остановить отряд.',
-      hotkey: HOTKEYS[1],
+      hotkey: '',
       glyph: '停',
       shortLabel: 'Стоп',
       group: 'primary',
@@ -5001,7 +5023,7 @@ export class HudController {
         key: `stance:${st.id}:${currentStance === st.id}`,
         title: st.name,
         desc: st.desc,
-        hotkey: HOTKEYS[slotIdx] ?? '',
+        hotkey: '',
         glyph: st.glyph,
         shortLabel: st.short,
         group: 'secondary',
@@ -5029,7 +5051,7 @@ export class HudController {
         key: `formation:${fm.id}:${currentFormation === fm.id}`,
         title: fm.name,
         desc: fm.desc,
-        hotkey: HOTKEYS[slotIdx] ?? '',
+        hotkey: '',
         glyph: fm.glyph,
         shortLabel: fm.name.replace('Строй: ', ''),
         group: 'secondary',

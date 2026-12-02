@@ -2249,14 +2249,8 @@ export class InputController {
       return;
     }
 
-    // Attack-Move cursor mode (A)
-    if (e.code === 'KeyA' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (this.getSelectedPlayerUnitIds().length > 0 && this.buildKind === null && this.brushPower === null) {
-        this.attackMoveMode = true;
-        this.setCursorClass('cursor-attack');
-      }
-      return;
-    }
+    // Letter hotkeys (WASD / Q / E) are strictly reserved for camera pan & orbit!
+    // Attack-Move is triggered via the HUD command button (never steals 'A' from WASD camera).
 
     if (e.code === 'F1') {
       e.preventDefault();

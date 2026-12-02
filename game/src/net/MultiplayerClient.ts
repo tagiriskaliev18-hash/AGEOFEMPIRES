@@ -250,12 +250,12 @@ function computeUnitSigHash(u: UnitEntity): number {
   let h1 = FNV1A_OFFSET;
   let h2 = 0x9e3779b9;
 
-  const qx = Math.round(u.x * 10);
-  const qy = Math.round(u.y * 10);
-  const qz = Math.round(u.z * 10);
-  const qvx = Math.round(u.vx * 10);
-  const qvz = Math.round(u.vz * 10);
-  const qrot = Math.round(u.rotation * 10);
+  const qx = Math.round(u.x * 25);
+  const qy = Math.round(u.y * 20);
+  const qz = Math.round(u.z * 25);
+  const qvx = Math.round(u.vx * 20);
+  const qvz = Math.round(u.vz * 20);
+  const qrot = Math.round(u.rotation * 20);
   const qhp = Math.round(u.hp);
 
   h1 = fnvMixInt(h1, qx);
@@ -803,11 +803,11 @@ export class MultiplayerSession {
   private updateAdaptiveSyncInterval(worstRtt: number): void {
     const effectiveRtt = worstRtt + Math.round(this.jitterMs * 0.5);
     let targetInterval: (typeof SYNC_TIERS_MS)[number];
-    if (effectiveRtt <= 65) {
+    if (effectiveRtt <= 135) {
       targetInterval = 50;
-    } else if (effectiveRtt <= 140) {
+    } else if (effectiveRtt <= 220) {
       targetInterval = 70;
-    } else if (effectiveRtt <= 230) {
+    } else if (effectiveRtt <= 320) {
       targetInterval = 95;
     } else {
       targetInterval = 130;

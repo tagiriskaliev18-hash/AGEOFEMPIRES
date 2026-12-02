@@ -35,7 +35,13 @@ import { InputController, type InputCommandSink, type SelectionTarget } from './
 import { WorldRenderer } from './render/WorldRenderer';
 import type { FogOfWar } from './sim/fog';
 import { GameSimulation, getHeroSkills } from './sim/simulation';
-import { HudController, type HudCallbacks, type QualityPreset, type TimeOfDayPhase } from './ui/HudController';
+import {
+  HudController,
+  type HudCallbacks,
+  type QualityPreset,
+  type QualitySettingMode,
+  type TimeOfDayPhase,
+} from './ui/HudController';
 
 const FIXED_DT = 0.05;
 const MAX_STEPS_PER_FRAME = 2;
@@ -97,7 +103,8 @@ interface ExtendedWorldRenderer {
     snapshot: SimSnapshot | null,
     fog: FogOfWar | null,
     simAlpha?: number,
-    syncIntervalSec?: number
+    syncIntervalSec?: number,
+    isRemoteClient?: boolean
   ) => void;
   prewarm?: () => void;
   setQuality?: (quality: QualityPreset) => void;
@@ -247,6 +254,13 @@ async function bootstrap(): Promise<void> {
   const assetManager = new AssetManager();
   const worldRenderer = new WorldRenderer(canvas, assetManager);
   const extRenderer = worldRenderer as unknown as ExtendedWorldRenderer;
+  canvas.addEventListener('webglcontextlost', (ev) => {
+    ev.preventDefault();
+    console.warn('[OKAMI] WebGL context lost — waiting for restore...');
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    console.info('[OKAMI] WebGL context restored.');
+  });
   const camera = worldRenderer.cameraController;
   const vfx = worldRenderer.vfx;
   const sound = new SoundEngine();
@@ -256,6 +270,27 @@ async function bootstrap(): Promise<void> {
     aiCiv: 'takeda',
     seed: pickFreshMapSeed(),
   });
+  const QUALITY_ORDER: readonly QualityPreset[] = ['potato', 'low', 'medium', 'high'];
+  const QUALITY_RU_NAME: Record<QualityPreset, string> = {
+    potato: 'Минимальная (слабый ПК)',
+    low: 'Низкая',
+    medium: 'Средняя',
+    high: 'Высокая',
+  };
+  let autoQualityEnabled = true;
+  const recommendedQuality = worldRenderer.detectRecommendedQuality();
+  let currentQualityLevel: QualityPreset = recommendedQuality;
+  const autoMaxQualityIdx = QUALITY_ORDER.indexOf(recommendedQuality);
+  let autoMatchWarmupSec = 0;
+  let autoWindowSec = 0;
+  let autoWindowFrames = 0;
+  const autoWindowFrameTimes: number[] = [];
+  let autoLowStreak = 0;
+  let autoHighStreak = 0;
+  let autoLastStepDownMs = 0;
+  let autoLastUpgradeMs = 0;
+  worldRenderer.setQuality(currentQualityLevel);
+
   let isMatchActive = false;
   let simAccumulator = 0;
   let sandboxBuildKind: BuildingKind | null = null;
@@ -807,7 +842,7 @@ async function bootstrap(): Promise<void> {
 
     applyLocalSelectionFlags(remoteSnapshot);
     sim.getFog().update(fogDt, remoteSnapshot.units, remoteSnapshot.buildings, false);
-    if (state.events.length > 0) {
+    if (state.events.length > 0 && !document.hidden) {
       handleSimEvents(state.events);
     }
     if (state.events.length > 0 || state.winner !== null || state.activeDialog?.id !== prevDialogId) {
@@ -1427,7 +1462,28 @@ async function bootstrap(): Promise<void> {
       sim.setGameSpeed(next);
     },
     onCycleQuality: (quality: QualityPreset) => {
+      currentQualityLevel = quality;
       extRenderer.setQuality?.(quality);
+    },
+    onQualityModeChange: (mode: QualitySettingMode) => {
+      if (mode === 'auto') {
+        autoQualityEnabled = true;
+        autoLowStreak = 0;
+        autoHighStreak = 0;
+        autoLastStepDownMs = 0;
+        autoWindowSec = 0;
+        autoWindowFrames = 0;
+        autoWindowFrameTimes.length = 0;
+        const rec = worldRenderer.detectRecommendedQuality();
+        currentQualityLevel = rec;
+        worldRenderer.setQuality(rec);
+        hud.setAutoAppliedQuality(rec, true);
+        hud.showToast('Авто-графика включена', `Подобрано: ${QUALITY_RU_NAME[rec]}`, 'info');
+      } else {
+        autoQualityEnabled = false;
+        currentQualityLevel = mode;
+        worldRenderer.setQuality(mode);
+      }
     },
     onCycleTimeOfDay: () => {
       worldRenderer.cycleTimeOfDay();
@@ -2556,6 +2612,9 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  // Sync initial GPU-detected Auto quality preset into HUD
+  hud.setAutoAppliedQuality(currentQualityLevel, autoQualityEnabled);
+
   // 3. Start main render + fixed-timestep simulation loop
   let lastTimeMs = performance.now();
   let lastControlGroupSyncMs = 0;
@@ -2614,9 +2673,84 @@ async function bootstrap(): Promise<void> {
         const gpuName = (worldRenderer as unknown as { getGpuName?: () => string }).getGpuName?.() ?? '';
         const gpuSuffix = gpuName ? ` | GPU: ${gpuName}` : '';
         qaTelemetryEl.textContent =
-          `FPS: ${Math.round(currentFps)} | Frame: ${avgMs}ms (max ${maxMs}ms) | Calls: ${info.calls} | Tris: ${info.triangles} | GLBs: ${animStats.loadedReal}/${totalAssets} (Fallbacks: ${animStats.fallbacks}) | Time: ${tod.phase}${gpuSuffix}\n` +
+          `FPS: ${Math.round(currentFps)} | Q: ${currentQualityLevel}${autoQualityEnabled ? '(auto)' : ''} | Frame: ${avgMs}ms (max ${maxMs}ms) | Calls: ${info.calls} | Tris: ${info.triangles} | GLBs: ${animStats.loadedReal}/${totalAssets} (Fallbacks: ${animStats.fallbacks}) | Time: ${tod.phase}${gpuSuffix}\n` +
           `Anim: ${animBreakdown || 'None'}`;
       }
+    }
+
+    // Live Auto-FPS Governor: automatically measures FPS & p95 frame time and scales graphics for smooth play on any hardware!
+    // Ignore isolated >120ms tab-switch/screenshot pauses so transient hiccups never cause false downgrades.
+    if (autoQualityEnabled && isMatchActive && !document.hidden && !getActiveSnapshot().paused && rawDtMs > 0 && rawDtMs <= 120) {
+      autoMatchWarmupSec += rawDt;
+      if (autoMatchWarmupSec >= 3.0) {
+        autoWindowSec += rawDt;
+        autoWindowFrames++;
+        autoWindowFrameTimes.push(rawDtMs);
+        if (autoWindowSec >= 2.0 && autoWindowFrames >= 10) {
+          const winFps = autoWindowFrames / autoWindowSec;
+          const winAvgMs = (autoWindowSec * 1000) / autoWindowFrames;
+          autoWindowFrameTimes.sort((a, b) => a - b);
+          const p95Ms = autoWindowFrameTimes[Math.min(autoWindowFrameTimes.length - 1, Math.floor(autoWindowFrameTimes.length * 0.95))] ?? winAvgMs;
+          const curIdx = QUALITY_ORDER.indexOf(currentQualityLevel);
+
+          // Respect clean 30 Hz VSync / battery-saver display caps: don't force below 'medium' unless truly struggling (<27 FPS or p95 > 42ms).
+          const isSteady30HzCap = winFps >= 28.5 && winFps <= 31.5 && p95Ms <= 37.5;
+          const shouldStepDown = isSteady30HzCap
+            ? curIdx > 2
+            : (winFps < 44 || winAvgMs > 23 || p95Ms > 34) && curIdx > 0;
+
+          if (shouldStepDown && nowMs - autoLastStepDownMs >= 6000) {
+            autoLowStreak++;
+            autoHighStreak = 0;
+            if (autoLowStreak >= 2) {
+              const nextQ = QUALITY_ORDER[curIdx - 1]!;
+              currentQualityLevel = nextQ;
+              worldRenderer.setQuality(nextQ);
+              hud.setAutoAppliedQuality(nextQ, true);
+              autoLowStreak = 0;
+              autoLastStepDownMs = nowMs;
+              autoLastUpgradeMs = nowMs;
+              hud.showToast(
+                'Авто-графика',
+                `${QUALITY_RU_NAME[nextQ]} — для плавной работы (было ${Math.round(winFps)} FPS)`,
+                'info'
+              );
+            }
+          } else if (
+            winFps >= 57 &&
+            winAvgMs < 13.5 &&
+            p95Ms < 20 &&
+            curIdx < autoMaxQualityIdx &&
+            nowMs - autoLastUpgradeMs >= 25000
+          ) {
+            autoHighStreak++;
+            autoLowStreak = 0;
+            if (autoHighStreak >= 5) {
+              const nextQ = QUALITY_ORDER[curIdx + 1]!;
+              currentQualityLevel = nextQ;
+              worldRenderer.setQuality(nextQ);
+              hud.setAutoAppliedQuality(nextQ, true);
+              autoHighStreak = 0;
+              autoLastUpgradeMs = nowMs;
+            }
+          } else {
+            autoLowStreak = 0;
+            autoHighStreak = 0;
+          }
+
+          autoWindowSec = 0;
+          autoWindowFrames = 0;
+          autoWindowFrameTimes.length = 0;
+        }
+      }
+    } else if (!isMatchActive) {
+      autoMatchWarmupSec = 0;
+      autoWindowSec = 0;
+      autoWindowFrames = 0;
+      autoWindowFrameTimes.length = 0;
+      autoLowStreak = 0;
+      autoHighStreak = 0;
+      autoLastStepDownMs = 0;
     }
 
     // Fixed-timestep simulation accumulator (runs only on Solo or Authoritative Host; Clients receive synced snapshots)
@@ -2660,7 +2794,8 @@ async function bootstrap(): Promise<void> {
       snapshot,
       fog,
       simAlpha,
-      isRemoteClient() ? Math.max(0.05, mp.getLastSyncIntervalMs() / 1000) : 0.05
+      isRemoteClient() ? Math.max(0.05, mp.getLastSyncIntervalMs() / 1000) : 0.05,
+      isRemoteClient()
     );
     syncTimeOfDayHud(false);
 

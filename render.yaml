@@ -3,7 +3,7 @@ services:
     name: okami-age-of-shoguns
     runtime: node
     region: frankfurt
-    plan: free
+    plan: starter
     branch: main
     buildCommand: cd game && npm ci && npm run build
     startCommand: node game/server/mp-server.mjs

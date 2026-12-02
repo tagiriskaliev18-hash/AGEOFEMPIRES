@@ -4359,7 +4359,10 @@ export class HudController {
     const statsSig = `su:${unit.id}:${unit.kind}:${unit.team}:${player.age}:${techSig}${heroSig}:${statusFlags}:${karmaTier}`;
     if (statsSig !== this.lastSelStatsSig) {
       this.lastSelStatsSig = statsSig;
-      const lvlAtkBonus = stats.isAltarHero && unit.heroLevel ? (unit.heroLevel - 1) * 5 : 0;
+      const lvlAtkBonus =
+        stats.isAltarHero && unit.heroLevel
+          ? (unit.heroLevel - 1) * (unit.kind === 'hero_shiro' ? 10 : 5)
+          : 0;
       const lvlArmorBonus = stats.isAltarHero && unit.heroLevel ? Math.floor((unit.heroLevel - 1) * 0.6) : 0;
       const attackTotal = this.getEffectiveUnitAttack(unit, player) + lvlAtkBonus;
       const armorBonus: [number, number] =

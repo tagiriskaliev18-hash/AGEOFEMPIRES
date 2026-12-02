@@ -97,8 +97,8 @@ export const HERO_ONIJUTSU_SKILLS: readonly HeroSkillMeta[] = [
     shortLabel: 'Терракота',
     iconPath: 'icons/skill_terracotta_horde.png',
     manaCost: 80,
-    cooldown: 28,
-    desc: 'Ударяет по земле — из трещин восстают 10 терракотовых статуй. У статуй по очереди вспыхивают золотые глаза, и они оживают в бою (32с, без лимита населения).',
+    cooldown: 120,
+    desc: 'Ударяет по земле — из трещин восстают 10 терракотовых статуй. У статуй по очереди вспыхивают золотые глаза, и они оживают в бою (32с, КД 2 мин, не более 1 Терракотовой армии на карте, без лимита населения).',
   },
   {
     slot: 2,
@@ -2256,9 +2256,9 @@ export class GameSimulation implements SimCommandHost {
         this.spawnProjectile({
           kind: 'dragon_fireball',
           team,
-          damage: 34 + lvl * 4,
+          damage: 68 + lvl * 8,
           damageType: 'spirit',
-          bonusVsBuilding: 12,
+          bonusVsBuilding: 24,
           splashRadius: 3.5,
           startPos: { x: origin.x + fwdX * 1.9, y: mouthY, z: origin.z + fwdZ * 1.9 },
           targetPos: { x: tx, y: ty, z: tz },
@@ -2339,8 +2339,8 @@ export class GameSimulation implements SimCommandHost {
 
         const nearbyArchers = nearbyArcherList.length;
         const totalArrows = Math.min(15, 5 + nearbyArchers);
-        // Balanced cumulative splash damage: each arrow adds +6 (+0.6/lvl) damage!
-        const perArrowDmg = 6 + Math.floor((lvl - 1) * 0.6);
+        // Balanced cumulative splash damage: each arrow adds +12 (+1.2/lvl) damage!
+        const perArrowDmg = 12 + Math.floor((lvl - 1) * 1.2);
         const totalSplashDamage = totalArrows * perArrowDmg;
         const hailRadius = 4.4;
 
@@ -2351,7 +2351,7 @@ export class GameSimulation implements SimCommandHost {
             const d = Math.hypot(enemy.x - tx, enemy.z - tz);
             if (d <= hailRadius + enemy.radius) {
               const falloff = 1.0 - (d / (hailRadius + enemy.radius)) * 0.35;
-              this.applyDamageToUnit(enemy, Math.max(6, Math.round(totalSplashDamage * falloff)), 'pierce', team, 0.22);
+              this.applyDamageToUnit(enemy, Math.max(12, Math.round(totalSplashDamage * falloff)), 'pierce', team, 0.22);
             }
           }
           for (let i = 0; i < this.buildings.length; i++) {
@@ -2525,6 +2525,15 @@ export class GameSimulation implements SimCommandHost {
 
     // ── SKILL 2 [2]: TERRACOTTA HORDE (Орда Терракоты — герой бьёт по земле, восстают 10 статуй и по очереди зажигают глаза!) ──
     if (slot === 1) {
+      const hasActiveTerracotta = this.units.some(
+        (u) =>
+          u.hp > 0 &&
+          (u.kind === 'terracotta_warrior' ||
+            (u.kind === 'hero_onijutsu' && (u.pendingSummonTimer ?? 0) > 0)),
+      );
+      if (hasActiveTerracotta) {
+        return { ok: false, reason: 'На карте уже призвана Терракотовая армия (макс. 1 на всю карту)!' };
+      }
       hero.heroMana = Math.max(0, mana - meta.manaCost);
       hero.heroSkillCooldowns[1] = meta.cooldown * cdMult;
       this.cancelPendingAttack(hero);
@@ -8469,7 +8478,7 @@ export class GameSimulation implements SimCommandHost {
             biteTarget = this.findNearestHostileUnit(u.x, u.z, u.team, meleeReach + 0.5, 0, false);
           }
           if (biteTarget && biteTarget.hp > 0) {
-            const biteDmg = 10 + Math.floor(((u.heroLevel ?? 1) - 1) * 1.5);
+            const biteDmg = 20 + Math.floor(((u.heroLevel ?? 1) - 1) * 3.0);
             this.applyDamageToUnit(biteTarget, biteDmg, 'melee', u.team, 0.2);
             this.events.push({
               type: 'melee_hit',
@@ -10552,8 +10561,8 @@ export class GameSimulation implements SimCommandHost {
       atk = Math.round(atk * CIVS[player.civ].modifiers.gunpowderAttackMultiplier);
     }
     if (stats.isAltarHero && attacker.heroLevel && attacker.heroLevel > 1) {
-      // Dota 2 Primary Fire Attribute damage scaling (+5 dmg per level!)
-      atk += (attacker.heroLevel - 1) * 5;
+      // Dota 2 Primary Attribute damage scaling (+5 dmg/lvl; +10 dmg/lvl for Shiro)
+      atk += (attacker.heroLevel - 1) * (attacker.kind === 'hero_shiro' ? 10 : 5);
     }
 
     for (const tid of player.researchedTechs) {

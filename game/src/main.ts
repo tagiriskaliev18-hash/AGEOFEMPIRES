@@ -277,9 +277,20 @@ async function bootstrap(): Promise<void> {
     medium: 'Средняя',
     high: 'Высокая',
   };
-  let autoQualityEnabled = true;
+  const QUALITY_STORAGE_KEY = 'okami_graphics_quality_v1';
+  let savedQualityMode: QualitySettingMode | null = null;
+  try {
+    const raw = window.localStorage.getItem(QUALITY_STORAGE_KEY);
+    if (raw === 'auto' || raw === 'potato' || raw === 'low' || raw === 'medium' || raw === 'high') {
+      savedQualityMode = raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  let autoQualityEnabled = savedQualityMode === null || savedQualityMode === 'auto';
   const recommendedQuality = worldRenderer.detectRecommendedQuality();
-  let currentQualityLevel: QualityPreset = recommendedQuality;
+  let currentQualityLevel: QualityPreset =
+    savedQualityMode && savedQualityMode !== 'auto' ? savedQualityMode : recommendedQuality;
   const autoMaxQualityIdx = QUALITY_ORDER.indexOf(recommendedQuality);
   let autoMatchWarmupSec = 0;
   let autoWindowSec = 0;
@@ -1466,6 +1477,11 @@ async function bootstrap(): Promise<void> {
       extRenderer.setQuality?.(quality);
     },
     onQualityModeChange: (mode: QualitySettingMode) => {
+      try {
+        window.localStorage.setItem(QUALITY_STORAGE_KEY, mode);
+      } catch {
+        // ignore storage access errors
+      }
       if (mode === 'auto') {
         autoQualityEnabled = true;
         autoLowStreak = 0;
@@ -1483,6 +1499,8 @@ async function bootstrap(): Promise<void> {
         autoQualityEnabled = false;
         currentQualityLevel = mode;
         worldRenderer.setQuality(mode);
+        hud.setAutoAppliedQuality(mode, false);
+        hud.showToast('Качество графики', `Применено: ${QUALITY_RU_NAME[mode]}`, 'info');
       }
     },
     onCycleTimeOfDay: () => {

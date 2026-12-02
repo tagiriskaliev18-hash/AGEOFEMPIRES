@@ -2595,9 +2595,13 @@ export class HudController {
       btn.classList.toggle('is-active', btn.dataset['quality'] === quality);
     });
     this.markDirty();
-    this.callbacks.onQualityModeChange?.(quality);
-    this.callbacks.onQualityChange?.(quality);
-    this.callbacks.onCycleQuality?.(quality);
+    if (this.callbacks.onQualityModeChange) {
+      this.callbacks.onQualityModeChange(quality);
+    } else if (this.callbacks.onQualityChange) {
+      this.callbacks.onQualityChange(quality);
+    } else {
+      this.callbacks.onCycleQuality?.(quality);
+    }
   }
 
   private syncMuteButtons(): void {

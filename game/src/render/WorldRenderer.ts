@@ -1248,6 +1248,7 @@ export class WorldRenderer {
   private lastShadowBuildingCount = -1;
   private quality: GraphicsQuality = 'high';
   private outlinesEnabled = true;
+  private shadowsActive = true;
 
   private map: TerrainMapLike | null = null;
   private terrainRenderer: TerrainRenderer | null = null;
@@ -2318,31 +2319,29 @@ export class WorldRenderer {
     return this.quality;
   }
 
-  public setQuality(level: GraphicsQuality): void {
+  public setQuality(level: GraphicsQuality, force = false): void {
     this.quality = level;
     const dpr = window.devicePixelRatio || 1;
     const maxDpr =
-      level === 'high' ? 1.5 : level === 'medium' ? 1.15 : level === 'low' ? 1.0 : 0.82;
-    this.renderer.setPixelRatio(Math.min(dpr, maxDpr));
-    this.renderer.setSize(
-      this.renderer.domElement.clientWidth || window.innerWidth,
-      this.renderer.domElement.clientHeight || window.innerHeight,
-      false,
-    );
+      level === 'high' ? 1.5 : level === 'medium' ? 1.15 : level === 'low' ? 0.95 : 0.72;
+    const targetDpr = Math.min(dpr, maxDpr);
+    if (Math.abs(targetDpr - this.renderer.getPixelRatio()) > 0.015) {
+      const w = this.renderer.domElement.clientWidth || window.innerWidth;
+      const h = this.renderer.domElement.clientHeight || window.innerHeight;
+      this.renderer.setPixelRatio(targetDpr);
+      this.renderer.setSize(w, h, false);
+    }
 
+    // Zero-recompile shadow toggle: keep shadowMap.enabled and sunLight.castShadow permanently true
+    // so Three.js never invalidates #define USE_SHADOWMAP / NUM_DIR_LIGHT_SHADOWS across ~90 materials.
     if (level === 'low' || level === 'potato') {
-      this.renderer.shadowMap.enabled = false;
-      this.sunLight.castShadow = false;
+      this.shadowsActive = false;
+      this.sunLight.shadow.intensity = 0;
+      this.renderer.shadowMap.needsUpdate = false;
     } else {
-      const targetRes = level === 'high' ? 1536 : 1024;
-      this.renderer.shadowMap.enabled = true;
-      this.sunLight.castShadow = true;
-      if (this.shadowMapRes !== targetRes) {
-        this.shadowMapRes = targetRes;
-        this.sunLight.shadow.mapSize.set(targetRes, targetRes);
-        this.sunLight.shadow.map?.dispose();
-        this.sunLight.shadow.map = null;
-      }
+      this.shadowsActive = true;
+      this.sunLight.shadow.intensity = level === 'high' ? 1.0 : 0.88;
+      this.shadowTimeAccum = 1.0;
       this.renderer.shadowMap.needsUpdate = true;
     }
 
@@ -2360,11 +2359,24 @@ export class WorldRenderer {
     applyDensity(this.reedsChunks);
     applyDensity(this.pebblesChunks);
     this.sakuraPetalMesh.count =
-      level === 'high' ? 180 : level === 'medium' ? 100 : level === 'low' ? 40 : 0;
+      level === 'high' ? 180 : level === 'medium' ? 90 : level === 'low' ? 30 : 0;
     this.sakuraPetalMesh.visible = this.sakuraPetalMesh.count > 0;
+    if (this.fireflyMesh) {
+      this.fireflyMesh.count =
+        level === 'high'
+          ? KAGURA_FIREFLY_COUNT
+          : level === 'medium'
+            ? Math.round(KAGURA_FIREFLY_COUNT * 0.5)
+            : 0;
+    }
 
-    this.outlinesEnabled = level === 'high' || level === 'medium';
-    this.syncOutlineVisibility();
+    const nextOutlines = level === 'high' || level === 'medium';
+    if (force || nextOutlines !== this.outlinesEnabled) {
+      this.outlinesEnabled = nextOutlines;
+      this.syncOutlineVisibility();
+    }
+
+    this.updateDayNightCycle(0);
   }
 
   public setHoveredTarget(target: HoverTarget | null): void {
@@ -2858,7 +2870,8 @@ export class WorldRenderer {
     }
 
     // Sync animated cloud shadows & sun direction across TerrainRenderer + AssetManager materials
-    const cloudStrength = clamp(1.0 - this.currentNightFactor * 1.15, 0.0, 0.52);
+    const qCloud = this.quality === 'high' ? 1.0 : this.quality === 'medium' ? 0.65 : 0.0;
+    const cloudStrength = clamp(1.0 - this.currentNightFactor * 1.15, 0.0, 0.52) * qCloud;
     this.assetManager.sharedSunDir.value.copy(this.sunDirection);
     this.assetManager.sharedCloudShadowStrength.value = cloudStrength;
     this.terrainRenderer?.update(this.elapsedSeconds, cloudStrength);
@@ -3458,7 +3471,7 @@ export class WorldRenderer {
 
     this.buildMapDecor(map);
     this.positionNightLanternLights(map);
-    this.setQuality(this.quality);
+    this.setQuality(this.quality, true);
     this.updateDayNightCycle(0);
 
     await terrain.loadTextures();
@@ -4278,7 +4291,7 @@ export class WorldRenderer {
     );
     this.uFireflyTime.value = this.elapsedSeconds;
     this.uFireflyNightGlow.value = glowFactor;
-    this.fireflyMesh.visible = glowFactor > 0.02;
+    this.fireflyMesh.visible = glowFactor > 0.02 && this.fireflyMesh.count > 0;
   }
 
   public resize(width: number, height: number): void {
@@ -4601,7 +4614,7 @@ export class WorldRenderer {
     this.vfx.update(clampedDt, snapshot, (x, z) => this.sampleFogState(fog, x, z) === 2);
 
     // Steady time-budgeted shadow cadence (prevents frame-pacing hitches during WASD camera panning!)
-    if (this.renderer.shadowMap.enabled) {
+    if (this.shadowsActive) {
       const target = this.cameraController.getTarget();
       const camMovedFar =
         Math.abs(target.x - this.lastShadowCamX) > 4.5 ||
@@ -4617,6 +4630,8 @@ export class WorldRenderer {
         this.lastShadowBuildingCount = bldgCount;
         this.renderer.shadowMap.needsUpdate = true;
       }
+    } else {
+      this.renderer.shadowMap.needsUpdate = false;
     }
 
     this.renderer.render(this.scene, this.cameraController.camera);
